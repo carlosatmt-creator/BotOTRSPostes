@@ -1,11 +1,13 @@
 import sys
-import traceback
 import logging
 import time
 import json
 import os
 import re
-from datetime import datetime
+import uuid
+import base64
+import mimetypes
+from datetime import datetime, timedelta
 from functools import wraps
 import streamlit as st
 
@@ -31,93 +33,79 @@ except ImportError as e:
 # 0. CONFIGURAÇÕES, LOGGING E FUNÇÕES AUXILIARES
 # ==============================================================================
 
-LOG_DIR = os.path.join(os.path.dirname(__file__), "logs")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+LOG_DIR = os.path.join(BASE_DIR, "logs")
 os.makedirs(LOG_DIR, exist_ok=True)
 
+# Carrega o .env cedo (antes do logging) só para saber se MODO_DEBUG está ligado.
+# O ConfigManager, mais abaixo, faz o carregamento "oficial" usado pelo resto do app.
+_env_path = os.path.join(BASE_DIR, ".env")
+if os.path.exists(_env_path):
+    load_dotenv(_env_path, override=True)
+_modo_debug = os.getenv("MODO_DEBUG", "True").strip().lower() in ("true", "1", "yes", "sim")
+
+def limpar_logs_antigos(dias=30):
+    """Remove arquivos de log com mais de `dias` dias para não acumular disco no servidor."""
+    limite = datetime.now() - timedelta(days=dias)
+    try:
+        for nome in os.listdir(LOG_DIR):
+            caminho = os.path.join(LOG_DIR, nome)
+            if os.path.isfile(caminho) and datetime.fromtimestamp(os.path.getmtime(caminho)) < limite:
+                os.remove(caminho)
+    except Exception:
+        pass  # limpeza de log nunca deve impedir o app de iniciar
+
 root_logger = logging.getLogger()
-for handler in root_logger.handlers[:]:
-    root_logger.removeHandler(handler)
+if not root_logger.handlers:
+    # Streamlit reexecuta o script inteiro a cada interação do usuário. Sem essa
+    # checagem, cada rerun criava um arquivo de log novo (vazio) e vazava o
+    # handler anterior, nunca fechado. Configurando só na 1ª vez do processo,
+    # fica 1 log por execução do app - evita acumular lixo em disco no servidor.
+    limpar_logs_antigos()
+    log_file = os.path.join(LOG_DIR, f"bot_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log")
+    file_handler = logging.FileHandler(log_file, encoding='utf-8')
+    file_handler.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
+    root_logger.addHandler(file_handler)
+    root_logger.setLevel(logging.DEBUG if _modo_debug else logging.INFO)
 
-log_file = os.path.join(LOG_DIR, f"bot_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log")
-file_handler = logging.FileHandler(log_file, encoding='utf-8')
-file_handler.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
-
-logging.basicConfig(level=logging.INFO, handlers=[file_handler])
 logger = logging.getLogger(__name__)
 
-# --- DICIONÁRIOS DE CIDADES ---
-CIDADES_ONNET = {
-    "Patrocínio": "Noroeste de Minas", "Abadia dos Dourados": "Noroeste de Minas",
-    "Araguari": "Noroeste de Minas", "Cruzeiro da Fortaleza": "Noroeste de Minas",
-    "Guimarânia": "Noroeste de Minas", "Iraí de Minas": "Noroeste de Minas",
-    "Monte Alegre de Minas": "Noroeste de Minas", "Prata": "Noroeste de Minas",
-    "Tupaciguara": "Noroeste de Minas", "Uberlândia": "Noroeste de Minas",
-    "Brejo Bonito": "Noroeste de Minas", "São João da Serra Negra": "Noroeste de Minas",
-    "Buritizeiro": "Alto Paranaíba", "João Pinheiro": "Alto Paranaíba",
-    "Patos de Minas": "Alto Paranaíba", "Pirapora": "Alto Paranaíba",
-    "Presidente Olegário": "Alto Paranaíba", "São Gonçalo do Abaeté": "Alto Paranaíba",
-    "Três Marias": "Alto Paranaíba", "Varjão de Minas": "Alto Paranaíba",
-    "Várzea da Palma": "Alto Paranaíba", "Lagoa Formosa": "Alto Paranaíba"
-}
+# --- CARREGAMENTO DE CIDADES (arquivo externo cidades.json) ---
+# As listas de cidades por empresa ficam em cidades.json, na mesma pasta deste
+# script. Isso facilita adicionar/remover cidades sem precisar mexer no código
+# (antes eram ~100 linhas de dicionário direto no app.py).
+CIDADES_JSON_PATH = os.path.join(BASE_DIR, "cidades.json")
 
-CIDADES_SEMPRE = {
-    "Abaeté": "Central Mineira", "Aguanil": "Centro Oeste", "Araçaí": "Metrop. Sub 3",
-    "Araújos": "Oeste de Minas", "Arcos": "Centro Oeste", "Baldim": "Metrop. Sub 3",
-    "Bambuí": "Oeste de Minas", "Barbacena": "Sul de Minas", "Barueri": "São Paulo",
-    "Belo Horizonte": "Metrop. Sub 1", "Belo Vale": "Metrop. Sub 2", "Betim": "Metrop. Sub 1",
-    "Biquinhas": "Central Mineira", "Boa Esperança": "Centro Oeste", "Bom Despacho": "Central Mineira",
-    "Bom Sucesso": "Sul de Minas", "Bonfim": "Metrop. Sub 2", "Brumadinho": "Metrop. Sub 2",
-    "Cachoeira da Prata": "Metrop. Sub 3", "Caetanópolis": "Metrop. Sub 3", "Camacho": "Oeste de Minas",
-    "Campo Belo": "Centro Oeste", "Cana Verde": "Centro Oeste", "Candeias": "Centro Oeste",
-    "Capim Branco": "Metrop. Sub 3", "Carmo da Cachoeira": "Sul de Minas", "Carmo da Mata": "Centro Oeste",
-    "Carmo do Cajuru": "Metrop. Sub 1", "Carmópolis de Minas": "Centro Oeste", "Carrancas": "Sul de Minas",
-    "Cedro do Abaeté": "Central Mineira", "Cláudio": "Oeste de Minas", "Conceição do Pará": "Central Mineira",
-    "Conselheiro Lafaiete": "Metrop. Sub 1", "Contagem": "Metrop. Sub 1", "Coqueiral": "Sul de Minas",
-    "Cordisburgo": "Metrop. Sub 3", "Cotia": "São Paulo", "Cristais": "Centro Oeste",
-    "Crucilândia": "Metrop. Sub 2", "Córrego Danta": "Central Mineira", "Córrego Fundo": "Centro Oeste",
-    "Divinópolis": "Oeste de Minas", "Dores do Indaiá": "Central Mineira", "Doresópolis": "Oeste de Minas",
-    "Esmeraldas": "Metrop. Sub 1", "Estrela do Indaiá": "Central Mineira", "Extrema": "Sul de Minas",
-    "Florestal": "Metrop. Sub 1", "Formiga": "Centro Oeste", "Fortuna de Minas": "Metrop. Sub 3",
-    "Funilândia": "Metrop. Sub 3", "Ibirité": "Metrop. Sub 2", "Ibituruna": "Sul de Minas",
-    "Igarapé": "Metrop. Sub 1", "Igaratinga": "Central Mineira", "Iguatama": "Oeste de Minas",
-    "Ijaci": "Sul de Minas", "Ingaí": "Sul de Minas", "Inhaúma": "Metrop. Sub 3",
-    "Itaguara": "Metrop. Sub 1", "Itapecerica": "Oeste de Minas", "Itatiaiuçu": "Metrop. Sub 1",
-    "Itaúna": "Metrop. Sub 1", "Itumirim": "Sul de Minas", "Itutinga": "Sul de Minas",
-    "Jaboticatubas": "Metrop. Sub 3", "Japaraíba": "Oeste de Minas", "Jequitibá": "Metrop. Sub 3",
-    "Juatuba": "Metrop. Sub 1", "Juiz de Fora": "Sul de Minas", "Lagoa Santa": "Metrop. Sub 3",
-    "Lagoa da Prata": "Oeste de Minas", "Lavras": "Sul de Minas", "Leandro Ferreira": "Central Mineira",
-    "Luminárias": "Sul de Minas", "Luz": "Central Mineira", "Maravilhas": "São Paulo",
-    "Martinho Campos": "Central Mineira", "Mateus Leme": "Metrop. Sub 1", "Matozinhos": "Metrop. Sub 3",
-    "Matutina": "Central Mineira", "Moeda": "Metrop. Sub 2", "Moema": "Oeste de Minas",
-    "Morada Nova de Minas": "Central Mineira", "Mário Campos": "Metrop. Sub 2", "Nazareno": "Sul de Minas",
-    "Nepomuceno": "Sul de Minas", "Nova Lima": "Metrop. Sub 2", "Nova Serrana": "Central Mineira",
-    "Oliveira": "Centro Oeste", "Onça de Pitangui": "Central Mineira", "Paineiras": "Central Mineira",
-    "Pains": "Centro Oeste", "Paraopeba": "Metrop. Sub 3", "Pará de Minas": "Central Mineira",
-    "Passa Tempo": "Centro Oeste", "Pedra do Indaiá": "Oeste de Minas", "Perdigão": "Oeste de Minas",
-    "Perdões": "Sul de Minas", "Piedade dos Gerais": "Metrop. Sub 2", "Pimenta": "Oeste de Minas",
-    "Piracema": "Metrop. Sub 1", "Pitangui": "Central Mineira", "Piumhi": "Oeste de Minas",
-    "Pompéu": "Central Mineira", "Pouso Alegre": "Sul de Minas", "Prudente de Morais": "Metrop. Sub 3",
-    "Quartel Geral": "Central Mineira", "Ribeirão Vermelho": "Sul de Minas", "Rio Manso": "Metrop. Sub 2",
-    "Sabará": "Metrop. Sub 1", "Santana de Pirapama": "Metrop. Sub 3", "Santana do Jacaré": "Centro Oeste",
-    "Santo Antônio do Amparo": "Sul de Minas", "Santo Antônio do Monte": "Oeste de Minas",
-    "Sarzedo": "Metrop. Sub 2", "Serra da Saudade": "Central Mineira", "Sete Lagoas": "Metrop. Sub 3",
-    "São Bento Abade": "Sul de Minas", "São Francisco de Paula": "Centro Oeste", "São Gonçalo do Pará": "Central Mineira",
-    "São Gotardo": "Central Mineira", "São Joaquim de Bicas": "Metrop. Sub 1", "São José da Varginha": "Central Mineira",
-    "São João del Rei": "Sul de Minas", "São Paulo": "São Paulo", "São Roque de Minas": "Centro Oeste",
-    "São Sebastião do Oeste": "Centro Oeste", "São Thomé das Letras": "Sul de Minas", "São Tiago": "Sul de Minas",
-    "Tiros": "Central Mineira", "Três Corações": "Sul de Minas", "Vargem Bonita": "Centro Oeste"
-}
+def carregar_cidades_por_empresa():
+    try:
+        with open(CIDADES_JSON_PATH, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        logger.error(f"❌ Arquivo cidades.json não encontrado em {CIDADES_JSON_PATH}")
+        st.error(
+            "⚠️ Arquivo `cidades.json` não encontrado. Ele precisa estar na mesma pasta "
+            "do `app.py`. O app não pode continuar sem essa lista de cidades."
+        )
+        st.stop()
+    except json.JSONDecodeError as e:
+        logger.error(f"❌ cidades.json inválido: {e}")
+        st.error(f"⚠️ O arquivo `cidades.json` está com um erro de formatação: {e}")
+        st.stop()
 
-CIDADES_POR_EMPRESA = {
-    "OnNet": CIDADES_ONNET,
-    "Sempre": CIDADES_SEMPRE,
-}
+CIDADES_POR_EMPRESA = carregar_cidades_por_empresa()
 
 def obter_cidades_empresa(empresa):
-    return sorted(CIDADES_POR_EMPRESA.get(empresa, CIDADES_ONNET).keys())
+    return sorted(CIDADES_POR_EMPRESA.get(empresa, {}).keys())
 
 def obter_regiao_cidade(empresa, city):
-    return CIDADES_POR_EMPRESA.get(empresa, CIDADES_ONNET).get(city, "")
+    return CIDADES_POR_EMPRESA.get(empresa, {}).get(city, "")
+
+@st.cache_resource(show_spinner=False)
+def obter_caminho_chromedriver():
+    # Cacheado por processo (st.cache_resource) para não checar/baixar o driver
+    # de novo a cada clique em "Iniciar Automação" - importante em ambientes
+    # Docker/ZimaOS onde a saída de rede pode ser restrita ou lenta.
+    return ChromeDriverManager().install()
 
 def retry(max_attempts=None, delay=None):
     def decorator(func):
@@ -146,7 +134,8 @@ def retry(max_attempts=None, delay=None):
 
 def validar_dados(dados):
     erros = []
-    if not dados.get('assunto') or len(dados['assunto'].strip()) == 0:
+    assunto = dados.get('assunto', '') or ''
+    if not assunto.strip():
         erros.append("Assunto é obrigatório")
     if not dados.get('localizacao') or len(dados['localizacao'].strip()) == 0:
         erros.append("Localização é obrigatória")
@@ -156,15 +145,55 @@ def validar_dados(dados):
     if not city:
         erros.append("Cidade deve ser selecionada")
     else:
-        cidades_validas = CIDADES_POR_EMPRESA.get(empresa, CIDADES_ONNET)
+        cidades_validas = CIDADES_POR_EMPRESA.get(empresa, CIDADES_POR_EMPRESA.get("OnNet", {}))
         if city not in cidades_validas:
             erros.append(f"A cidade '{city}' não é válida para a empresa '{empresa}'.")
-            
-    if len(dados['assunto']) < 5:
+
+    if len(assunto) < 5:
         erros.append("Assunto deve ter no mínimo 5 caracteres")
-    if len(dados['assunto']) > 200:
+    if len(assunto) > 200:
         erros.append("Assunto não pode exceder 200 caracteres")
     return erros
+
+# --- BLOQUEIO DE TENTATIVAS DO PAINEL ADMIN (persistido em disco) ---
+# Usar apenas st.session_state não funciona como trava: um F5 no navegador
+# cria uma sessão nova e zera o contador. Persistindo em arquivo, o bloqueio
+# sobrevive a reloads da página e a reinícios do processo do Streamlit.
+LOCKOUT_FILE = os.path.join(BASE_DIR, ".painel_lockout.json")
+LOCKOUT_MAX_TENTATIVAS = 5
+LOCKOUT_DURACAO_MINUTOS = 15
+
+def _ler_lockout():
+    try:
+        with open(LOCKOUT_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {"tentativas": 0, "bloqueado_ate": None}
+
+def _salvar_lockout(estado):
+    with open(LOCKOUT_FILE, "w", encoding="utf-8") as f:
+        json.dump(estado, f)
+
+def _registrar_tentativa_falha_painel():
+    estado = _ler_lockout()
+    estado["tentativas"] = estado.get("tentativas", 0) + 1
+    if estado["tentativas"] >= LOCKOUT_MAX_TENTATIVAS:
+        estado["bloqueado_ate"] = (datetime.now() + timedelta(minutes=LOCKOUT_DURACAO_MINUTOS)).isoformat()
+    _salvar_lockout(estado)
+
+def _resetar_lockout_painel():
+    _salvar_lockout({"tentativas": 0, "bloqueado_ate": None})
+
+def _painel_esta_bloqueado():
+    bloqueado_ate = _ler_lockout().get("bloqueado_ate")
+    if bloqueado_ate:
+        try:
+            data_limite = datetime.fromisoformat(bloqueado_ate)
+            if datetime.now() < data_limite:
+                return True, data_limite
+        except ValueError:
+            pass
+    return False, None
 
 # ==============================================================================
 # 1. GERENCIADOR DE CONFIGURAÇÃO (.env)
@@ -179,7 +208,8 @@ class ConfigManager:
             "TIMEOUT_LOGIN": "15", "TIMEOUT_NAVEGACAO": "10",
             "MODO_HEADLESS": "True", "MODO_DEBUG": "True",
             "NUMERO_TENTATIVAS": "3", "DELAY_ENTRE_TENTATIVAS": "2",
-            "URL_SISTEMA": "https://atende.sempre.net.br/"
+            "URL_SISTEMA": "https://atende.sempre.net.br/",
+            "SENHA_PAINEL_ADMIN": "",  # senha da aba de config; fica só no .env, nunca no código
         }
         self.load()
 
@@ -245,8 +275,8 @@ class OTRSRobot:
             wait_ajax = WebDriverWait(self.driver, timeout)
             wait_ajax.until(lambda d: d.execute_script("return typeof jQuery === 'undefined' || jQuery.active === 0"))
             time.sleep(0.5)
-        except Exception:
-            logger.warning("⚠️ Tempo limite do AJAX atingido.")
+        except Exception as e:
+            logger.warning(f"⚠️ Tempo limite do AJAX atingido ({type(e).__name__}).")
 
     @retry()
     def selecionar_item(self, nome_campo, seletor_css, texto_busca, num_setas, scroll=False, wait_obj=None):
@@ -280,9 +310,12 @@ class OTRSRobot:
     def executar(self, dados):
         self.driver = None
         timeout_padrao = int(self.config.get("TIMEOUT_PADRAO", "20"))
+        timeout_login = int(self.config.get("TIMEOUT_LOGIN", "15"))
+        timeout_navegacao = int(self.config.get("TIMEOUT_NAVEGACAO", "10"))
         url_sistema = self.config.get("URL_SISTEMA", "https://atende.sempre.net.br/")
         usuario = self.config.get("USUARIO", "")
         senha = self.config.get("SENHA", "")
+        headless = str(self.config.get("MODO_HEADLESS", "True")).strip().lower() in ("true", "1", "yes", "sim")
 
         try:
             erros = validar_dados(dados)
@@ -290,13 +323,17 @@ class OTRSRobot:
                 self.log_status(f"❌ Validação falhou: {', '.join(erros)}")
                 return False
             
-            self.log_status(f"📱 Abrindo Chrome em modo isolado (Docker Headless) para [{dados['empresa']}]...")
+            modo_desc = "headless (sem interface gráfica)" if headless else "com interface gráfica"
+            self.log_status(f"📱 Abrindo Chrome em modo {modo_desc} para [{dados['empresa']}]...")
             
-            service = Service(ChromeDriverManager().install())
+            service = Service(obter_caminho_chromedriver())
             options = webdriver.ChromeOptions()
             
-            # Configurações brutas obrigatórias para não quebrar no Docker/Headless
-            options.add_argument("--headless=new")
+            # Em servidores/Docker/ZimaOS sem monitor, headless precisa ficar ligado -
+            # sem isso o Chrome não consegue abrir e o robô quebra. Só desligue via
+            # MODO_HEADLESS=False se estiver rodando localmente com ambiente gráfico.
+            if headless:
+                options.add_argument("--headless=new")
             options.add_argument("--no-sandbox")
             options.add_argument("--disable-dev-shm-usage")
             options.add_argument("--disable-gpu")
@@ -304,16 +341,18 @@ class OTRSRobot:
             
             self.driver = webdriver.Chrome(service=service, options=options)
             wait = WebDriverWait(self.driver, timeout_padrao)
+            wait_login = WebDriverWait(self.driver, timeout_login)
+            wait_nav = WebDriverWait(self.driver, timeout_navegacao)
             
             # --- A. LOGIN ---
             self.log_status(f"🔐 Acessando {url_sistema}...")
             self.driver.get(url_sistema)
             
             try:
-                wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, "#User"))).send_keys(usuario)
+                wait_login.until(EC.presence_of_element_located((By.CSS_SELECTOR, "#User"))).send_keys(usuario)
                 self.driver.find_element(By.CSS_SELECTOR, "#Password").send_keys(senha)
                 self.driver.find_element(By.CSS_SELECTOR, "#LoginButton").click()
-                wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, "#nav-Tickets")))
+                wait_login.until(EC.presence_of_element_located((By.CSS_SELECTOR, "#nav-Tickets")))
                 self.log_status("✅ Login efetuado com sucesso!")
             except TimeoutException:
                 self.log_status("❌ Falha no Login. Verifique as credenciais.")
@@ -321,8 +360,8 @@ class OTRSRobot:
             
             # --- B. NAVEGAÇÃO ---
             self.log_status("📋 Navegando para Novo Ticket...")
-            wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "#nav-Tickets > a > span"))).click()
-            wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "#nav-Tickets-Newemailticket > a"))).click()
+            wait_nav.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "#nav-Tickets > a > span"))).click()
+            wait_nav.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "#nav-Tickets-Newemailticket > a"))).click()
             
             # --- C. PREENCHIMENTO DOS CAMPOS ---
             self.log_status("📋 Preenchendo campos dinâmicos do formulário...")
@@ -372,9 +411,6 @@ class OTRSRobot:
                 
                 if dados['arquivos']:
                     self.log_status("🖼️ Embutindo imagens base64 no documento...")
-                    import base64
-                    import mimetypes
-                    
                     html_imagens = "<br/><br/><div style='display: block; width: 100%;'>"
                     for idx, arq in enumerate(dados['arquivos']):
                         if os.path.exists(arq):
@@ -393,7 +429,8 @@ class OTRSRobot:
                         "while (div.firstChild) { document.body.appendChild(div.firstChild); }", html_imagens
                     )
                 self.driver.switch_to.default_content()
-            except Exception:
+            except Exception as e:
+                logger.warning(f"⚠️ Editor rich-text (iframe) não encontrado, usando campo de texto simples como fallback: {e}")
                 self.driver.switch_to.default_content()
                 campo_simples = self.driver.find_element(By.CSS_SELECTOR, "#RichText")
                 campo_simples.clear()
@@ -426,7 +463,8 @@ class OTRSRobot:
             self.log_status("✂️ Localizando a opção 'Dividir'...")
             try:
                 wait.until(EC.element_to_be_clickable((By.LINK_TEXT, "Dividir"))).click()
-            except Exception:
+            except Exception as e:
+                logger.info(f"Link exato 'Dividir' não encontrado ({type(e).__name__}), tentando correspondência parcial...")
                 wait.until(EC.element_to_be_clickable((By.PARTIAL_LINK_TEXT, "Dividir"))).click()
             self.esperar_ajax()
 
@@ -510,7 +548,7 @@ if "config_mgr" not in st.session_state:
 config_mgr = st.session_state.config_mgr
 
 st.title("🔧 SOLICITAÇÃO DE POSTES")
-st.caption("Automação Homologada OTRS — Versão Web Headless (ZimaOS)")
+st.caption("Automação OTRS — Versão 1.0")
 
 tab_solicitacao, tab_config = st.tabs(["📝 Formulário de Solicitação", "⚙️ Parâmetros do .env"])
 
@@ -524,7 +562,7 @@ with tab_solicitacao:
     
     col1, col2 = st.columns(2)
     with col1:
-        data_input = st.date_input("Data da troca de Postes:", datetime.now())
+        data_input = st.date_input("Data da troca de Postes:", datetime.now(), format="DD/MM/YYYY")
         data_sel = data_input.strftime("%d/%m/%Y")
     with col2:
         horario_sel = st.text_input("Horário:", datetime.now().strftime("%H:%M"))
@@ -537,7 +575,7 @@ with tab_solicitacao:
             st.text_input("Quantidade de Postes:", value="Não informada", disabled=True)
             qtd_postes_sel = "Não informada"
         else:
-            qtd_postes_sel = st.text_input("Quantidade de Postes:", value="1")
+            qtd_postes_sel = str(st.number_input("Quantidade de Postes:", min_value=1, step=1, value=1))
 
     # Autocomplete Nativo Inteligente com Selectbox pesquisável
     lista_cidades = obter_cidades_empresa(empresa_sel)
@@ -557,17 +595,21 @@ with tab_solicitacao:
     assunto_sel = st.text_input("Assunto do Ticket:", value=assunto_padrao)
     
     texto_sel = st.text_area("Detalhes adicionais da solicitação:", placeholder="Digite aqui os detalhes adicionais...")
-    local_sel = st.text_input("Link ou Geolocalização da Obra:")
+    local_sel = st.text_input("Link ou Geolocalização:")
     
     # Tratamento de Anexos Nativo do Streamlit
-    arquivos_carregados = st.file_uploader("📎 Adicione imagens para embutir e anexar (PNG/JPG):", accept_multiple_files=True, type=["png", "jpg", "jpeg"])
+    arquivos_carregados = st.file_uploader("📎 Adicione imagens (PNG/JPG):", accept_multiple_files=True, type=["png", "jpg", "jpeg"])
     
     caminhos_temporarios = []
     if arquivos_carregados:
-        temp_dir = os.path.join(os.path.dirname(__file__), "temp_uploads")
+        temp_dir = os.path.join(BASE_DIR, "temp_uploads")
         os.makedirs(temp_dir, exist_ok=True)
         for arq in arquivos_carregados:
-            p_completo = os.path.join(temp_dir, arq.name)
+            # Gera um nome de arquivo seguro (evita usar o nome original direto no
+            # disco, que poderia conter caracteres estranhos ou path traversal).
+            extensao = os.path.splitext(arq.name)[1].lower()
+            nome_seguro = f"{uuid.uuid4().hex}{extensao}"
+            p_completo = os.path.join(temp_dir, nome_seguro)
             with open(p_completo, "wb") as f:
                 f.write(arq.getbuffer())
             caminhos_temporarios.append(p_completo)
@@ -577,7 +619,7 @@ with tab_solicitacao:
     # Caixa dinâmica de log em tempo real
     status_container = st.empty()
     
-    if st.button("▶ INICIAR AUTOMAÇÃO AUTOMÁTICA", type="primary", use_container_width=True):
+    if st.button("▶ INICIAR AUTOMAÇÃO", type="primary", use_container_width=True):
         dados_input = {
             "empresa": empresa_sel, "assunto": assunto_sel, "texto": texto_sel,
             "localizacao": local_sel, "cidade": cidade_sel, "regiao": regiao_sel,
@@ -609,55 +651,81 @@ with tab_solicitacao:
 
 with tab_config:
     st.markdown("### 🔒 Acesso Restrito")
-    
-    # --- DEFINA SUA SENHA DE ACESSO AQUI ---
-    # Altere "admin123" para a senha que você quiser usar para liberar essa aba
-    SENHA_MASTER_CORRETA = "admin123" 
-    
-    # Campo para digitar a senha master
-    senha_master_digitada = st.text_input(
-        "Digite a senha de administrador para acessar os parâmetros do .env:", 
-        type="password", 
-        key="senha_master_painel"
-    )
 
-    # Só mostra as configurações se a senha estiver correta
-    if senha_master_digitada == SENHA_MASTER_CORRETA:
-        st.success("🔓 Acesso liberado!")
-        st.markdown("---")
-        
-        st.markdown("### 🔐 Credenciais do OTRS")
-        u_env = st.text_input("Usuário:", value=config_mgr.get("USUARIO", ""))
-        s_env = st.text_input("Senha:", value=config_mgr.get("SENHA", ""), type="password")
-        url_env = st.text_input("URL do OTRS:", value=config_mgr.get("URL_SISTEMA", ""))
-        
-        st.markdown("### ⏳ Controle de Fluxo e Timeouts")
-        col_t1, col_t2, col_t3 = st.columns(3)
-        with col_t1:
-            t_padrao = st.text_input("Timeout Padrão:", value=config_mgr.get("TIMEOUT_PADRAO", "20"))
-        with col_t2:
-            t_login = st.text_input("Timeout Login:", value=config_mgr.get("TIMEOUT_LOGIN", "15"))
-        with col_t3:
-            t_nav = st.text_input("Timeout Navegação:", value=config_mgr.get("TIMEOUT_NAVEGACAO", "10"))
-            
-        col_r1, col_r2 = st.columns(2)
-        with col_r1:
-            n_tentativas = st.text_input("Nº Max de Retentativas:", value=config_mgr.get("NUMERO_TENTATIVAS", "3"))
-        with col_r2:
-            d_tentativas = st.text_input("Delay entre Retries (s):", value=config_mgr.get("DELAY_ENTRE_TENTATIVAS", "2"))
-            
-        if st.button("💾 Gravar alterações no .env", type="secondary"):
-            config_mgr.set("USUARIO", u_env)
-            config_mgr.set("SENHA", s_env)
-            config_mgr.set("URL_SISTEMA", url_env)
-            config_mgr.set("TIMEOUT_PADRAO", t_padrao)
-            config_mgr.set("TIMEOUT_LOGIN", t_login)
-            config_mgr.set("TIMEOUT_NAVEGACAO", t_nav)
-            config_mgr.set("NUMERO_TENTATIVAS", n_tentativas)
-            config_mgr.set("DELAY_ENTRE_TENTATIVAS", d_tentativas)
-            config_mgr.save()
-            st.success("Configurações atualizadas no arquivo físico `.env` com sucesso!")
-            
-    elif senha_master_digitada != "":
-        # Se digitou algo e não confere com a senha master
-        st.error("❌ Senha incorreta! Acesso negado às configurações do sistema.")
+    senha_master_configurada = config_mgr.get("SENHA_PAINEL_ADMIN", "")
+
+    if not senha_master_configurada:
+        st.warning(
+            "⚠️ Nenhuma senha de administrador foi configurada ainda, então esta aba "
+            "está bloqueada por padrão. Para liberar o acesso, adicione a linha "
+            "`SENHA_PAINEL_ADMIN=sua_senha_aqui` no arquivo `.env` (na mesma pasta do "
+            "`app.py`) e reinicie o app."
+        )
+    else:
+        bloqueado, bloqueado_ate = _painel_esta_bloqueado()
+        if bloqueado:
+            st.error(
+                f"❌ Muitas tentativas incorretas. Painel bloqueado até "
+                f"{bloqueado_ate.strftime('%d/%m/%Y %H:%M:%S')}."
+            )
+        else:
+            senha_master_digitada = st.text_input(
+                "Digite a senha de administrador para acessar os parâmetros do .env:",
+                type="password",
+                key="senha_master_painel"
+            )
+
+            if senha_master_digitada and senha_master_digitada == senha_master_configurada:
+                _resetar_lockout_painel()
+                st.success("🔓 Acesso liberado!")
+                st.markdown("---")
+
+                st.markdown("### 🔐 Credenciais do OTRS")
+                u_env = st.text_input("Usuário:", value=config_mgr.get("USUARIO", ""))
+                s_env = st.text_input(
+                    "Nova senha do OTRS:", value="", type="password",
+                    help="Deixe em branco para manter a senha atual sem alterações. "
+                         "O valor salvo não é reexibido aqui por segurança."
+                )
+                url_env = st.text_input("URL do OTRS:", value=config_mgr.get("URL_SISTEMA", ""))
+
+                st.markdown("### ⏳ Controle de Fluxo e Timeouts")
+                col_t1, col_t2, col_t3 = st.columns(3)
+                with col_t1:
+                    t_padrao = st.text_input("Timeout Padrão:", value=config_mgr.get("TIMEOUT_PADRAO", "20"))
+                with col_t2:
+                    t_login = st.text_input("Timeout Login:", value=config_mgr.get("TIMEOUT_LOGIN", "15"))
+                with col_t3:
+                    t_nav = st.text_input("Timeout Navegação:", value=config_mgr.get("TIMEOUT_NAVEGACAO", "10"))
+
+                col_r1, col_r2 = st.columns(2)
+                with col_r1:
+                    n_tentativas = st.text_input("Nº Max de Retentativas:", value=config_mgr.get("NUMERO_TENTATIVAS", "3"))
+                with col_r2:
+                    d_tentativas = st.text_input("Delay entre Retries (s):", value=config_mgr.get("DELAY_ENTRE_TENTATIVAS", "2"))
+
+                modo_headless_atual = str(config_mgr.get("MODO_HEADLESS", "True")).strip().lower() in ("true", "1", "yes", "sim")
+                headless_novo = st.checkbox(
+                    "Executar Chrome em modo headless (sem interface gráfica)",
+                    value=modo_headless_atual,
+                    help="Mantenha LIGADO em servidores/Docker/ZimaOS sem monitor - sem isso o "
+                         "Chrome não abre. Só desligue se estiver rodando localmente com ambiente gráfico."
+                )
+
+                if st.button("💾 Gravar alterações no .env", type="secondary"):
+                    config_mgr.set("USUARIO", u_env)
+                    if s_env:  # só sobrescreve a senha se algo novo foi digitado
+                        config_mgr.set("SENHA", s_env)
+                    config_mgr.set("URL_SISTEMA", url_env)
+                    config_mgr.set("TIMEOUT_PADRAO", t_padrao)
+                    config_mgr.set("TIMEOUT_LOGIN", t_login)
+                    config_mgr.set("TIMEOUT_NAVEGACAO", t_nav)
+                    config_mgr.set("NUMERO_TENTATIVAS", n_tentativas)
+                    config_mgr.set("DELAY_ENTRE_TENTATIVAS", d_tentativas)
+                    config_mgr.set("MODO_HEADLESS", str(headless_novo))
+                    config_mgr.save()
+                    st.success("Configurações atualizadas no arquivo físico `.env` com sucesso!")
+
+            elif senha_master_digitada:
+                _registrar_tentativa_falha_painel()
+                st.error("❌ Senha incorreta! Acesso negado às configurações do sistema.")

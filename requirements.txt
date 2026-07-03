@@ -1,5 +1,9 @@
-selenium
-webdriver-manager
-python-dotenv
-streamlit
-packaging
+# Versoes travadas para evitar que uma atualizacao futura mude o comportamento
+# do Selenium/Streamlit sem voce perceber. Depois de instalar e confirmar que
+# tudo funciona no seu ambiente, considere rodar `pip freeze > requirements-lock.txt`
+# para travar tambem as dependencias indiretas (Tornado, urllib3, etc.).
+selenium>=4.44.0,<5.0.0
+webdriver-manager>=4.0.0,<5.0.0
+python-dotenv>=1.0.0,<2.0.0
+streamlit>=1.50.0,<2.0.0
+packaging>=24.0

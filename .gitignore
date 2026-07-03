@@ -1,0 +1,26 @@
+# === Credenciais e segredos — NUNCA versionar ===
+.env
+.painel_lockout.json
+
+# === Gerados em runtime ===
+logs/
+temp_uploads/
+historico.db
+*.db
+
+# === Python ===
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# === Streamlit ===
+.streamlit/
+
+# === Config local de máquina (Claude Code) ===
+.claude/settings.local.json
+
+# === Arquivos de outras ferramentas/sessões que não pertencem a este projeto ===
+CTOs Mana.xlsx
+*.xlsx
+fotos_ctos/
