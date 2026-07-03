@@ -9,7 +9,7 @@ import sqlite3
 import uuid
 import base64
 import mimetypes
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 import streamlit as st
 
@@ -45,6 +45,15 @@ _env_path = os.path.join(BASE_DIR, ".env")
 if os.path.exists(_env_path):
     load_dotenv(_env_path, override=True)
 _modo_debug = os.getenv("MODO_DEBUG", "True").strip().lower() in ("true", "1", "yes", "sim")
+
+# Fuso de Brasília fixo (UTC-3, sem horário de verão desde 2019). O container
+# roda em UTC por padrão, então sem isso os horários mostrados na tela e
+# gravados no histórico ficavam 3h à frente do horário real (ex: 14:16 virava
+# 17:16 no formulário e no chamado do OTRS).
+FUSO_BRASIL = timezone(timedelta(hours=-3))
+
+def agora_br():
+    return datetime.now(FUSO_BRASIL)
 
 def limpar_logs_antigos(dias=30):
     """Remove arquivos de log com mais de `dias` dias para não acumular disco no servidor."""
@@ -191,7 +200,7 @@ def _registrar_tentativa_falha_painel():
     estado = _ler_lockout()
     estado["tentativas"] = estado.get("tentativas", 0) + 1
     if estado["tentativas"] >= LOCKOUT_MAX_TENTATIVAS:
-        estado["bloqueado_ate"] = (datetime.now() + timedelta(minutes=LOCKOUT_DURACAO_MINUTOS)).isoformat()
+        estado["bloqueado_ate"] = (agora_br() + timedelta(minutes=LOCKOUT_DURACAO_MINUTOS)).isoformat()
     _salvar_lockout(estado)
 
 def _resetar_lockout_painel():
@@ -202,9 +211,12 @@ def _painel_esta_bloqueado():
     if bloqueado_ate:
         try:
             data_limite = datetime.fromisoformat(bloqueado_ate)
-            if datetime.now() < data_limite:
+            if agora_br() < data_limite:
                 return True, data_limite
-        except ValueError:
+        except (ValueError, TypeError):
+            # TypeError cobre um `bloqueado_ate` naive salvo por uma versão
+            # anterior do código (antes do fuso fixo) - melhor destravar do
+            # que quebrar a aba inteira comparando aware com naive.
             pass
     return False, None
 
@@ -231,7 +243,7 @@ def salvar_chamado_historico(assunto, chamado_pai, chamado_filho):
     with _conexao_historico() as conn:
         conn.execute(
             "INSERT INTO chamados (data_criacao, assunto, chamado_pai, chamado_filho) VALUES (?, ?, ?, ?)",
-            (datetime.now().strftime("%d/%m/%Y %H:%M:%S"), assunto, chamado_pai, chamado_filho),
+            (agora_br().strftime("%d/%m/%Y %H:%M:%S"), assunto, chamado_pai, chamado_filho),
         )
 
 def listar_chamados_historico():
@@ -637,7 +649,7 @@ with tab_solicitacao:
 
     col1, col2 = st.columns(2)
     with col1:
-        data_input = st.date_input("Data da troca de Postes:", datetime.now(), format="DD/MM/YYYY", key=f"data_input_{_form_versao}")
+        data_input = st.date_input("Data da troca de Postes:", agora_br(), format="DD/MM/YYYY", key=f"data_input_{_form_versao}")
         data_sel = data_input.strftime("%d/%m/%Y")
     with col2:
         # `key` versionada é essencial aqui: sem ela, como o valor padrão (hora
@@ -645,7 +657,7 @@ with tab_solicitacao:
         # a cada interação em qualquer outro campo do formulário e o texto
         # digitado pelo usuário era descartado, revertendo para a hora do
         # rerun mais recente (era isso que aparecia errado no chamado do OTRS).
-        horario_sel = st.text_input("Horário:", datetime.now().strftime("%H:%M"), key=f"horario_input_{_form_versao}")
+        horario_sel = st.text_input("Horário:", agora_br().strftime("%H:%M"), key=f"horario_input_{_form_versao}")
 
     col3, col4 = st.columns([1, 2])
     with col3:
