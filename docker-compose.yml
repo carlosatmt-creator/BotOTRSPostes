@@ -1,0 +1,36 @@
+name: otrsbot
+services:
+    main_app:
+        image: cimg/python:3.11-browsers
+        pull_policy: never
+        container_name: otrs_streamlit_app
+        user: root
+        network_mode: host
+        working_dir: /app
+        volumes:
+            - /DATA/AppData/otrs-bot:/app
+        entrypoint:
+            - /docker-entrypoint.sh
+        command:
+            - sh
+            - -c
+            - " pip install --no-cache-dir -r requirements.txt && streamlit run app.py --server.port=4500 --server.address=0.0.0.0 --server.headless=true --browser.gatherUsageStats=false "
+        labels:
+            icon: "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQl5f1iUPB-sW1AtIuFF_1auQXErXKYEVaL4m_n0UnflA&s=10"
+            name: "OTRS-Troca-Postes"
+        restart: unless-stopped
+networks:
+    default:
+        name: otrsbot_default
+x-casaos:
+    author: self
+    category: self
+    hostname: ""
+    icon: "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQl5f1iUPB-sW1AtIuFF_1auQXErXKYEVaL4m_n0UnflA&s=10"
+    index: /
+    is_uncontrolled: false
+    port_map: "4500"
+    scheme: http
+    store_app_id: otrsbot
+    title:
+        custom: OTRS-Troca-Postes
