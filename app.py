@@ -782,4 +782,64 @@ with tab_config:
                 f"❌ Muitas tentativas incorretas. Painel bloqueado até "
                 f"{bloqueado_ate.strftime('%d/%m/%Y %H:%M:%S')}."
             )
-      
+        else:
+            senha_master_digitada = st.text_input(
+                "Digite a senha de administrador para acessar os parâmetros do .env:",
+                type="password",
+                key="senha_master_painel"
+            )
+
+            if senha_master_digitada and senha_master_digitada == senha_master_configurada:
+                _resetar_lockout_painel()
+                st.success("🔓 Acesso liberado!")
+                st.markdown("---")
+
+                st.markdown("### 🔐 Credenciais do OTRS")
+                u_env = st.text_input("Usuário:", value=config_mgr.get("USUARIO", ""))
+                s_env = st.text_input(
+                    "Nova senha do OTRS:", value="", type="password",
+                    help="Deixe em branco para manter a senha atual sem alterações. "
+                         "O valor salvo não é reexibido aqui por segurança."
+                )
+                url_env = st.text_input("URL do OTRS:", value=config_mgr.get("URL_SISTEMA", ""))
+
+                st.markdown("### ⏳ Controle de Fluxo e Timeouts")
+                col_t1, col_t2, col_t3 = st.columns(3)
+                with col_t1:
+                    t_padrao = st.text_input("Timeout Padrão:", value=config_mgr.get("TIMEOUT_PADRAO", "20"))
+                with col_t2:
+                    t_login = st.text_input("Timeout Login:", value=config_mgr.get("TIMEOUT_LOGIN", "15"))
+                with col_t3:
+                    t_nav = st.text_input("Timeout Navegação:", value=config_mgr.get("TIMEOUT_NAVEGACAO", "10"))
+
+                col_r1, col_r2 = st.columns(2)
+                with col_r1:
+                    n_tentativas = st.text_input("Nº Max de Retentativas:", value=config_mgr.get("NUMERO_TENTATIVAS", "3"))
+                with col_r2:
+                    d_tentativas = st.text_input("Delay entre Retries (s):", value=config_mgr.get("DELAY_ENTRE_TENTATIVAS", "2"))
+
+                modo_headless_atual = str(config_mgr.get("MODO_HEADLESS", "True")).strip().lower() in ("true", "1", "yes", "sim")
+                headless_novo = st.checkbox(
+                    "Executar Chrome em modo headless (sem interface gráfica)",
+                    value=modo_headless_atual,
+                    help="Mantenha LIGADO em servidores/Docker/ZimaOS sem monitor - sem isso o "
+                         "Chrome não abre. Só desligue se estiver rodando localmente com ambiente gráfico."
+                )
+
+                if st.button("💾 Gravar alterações no .env", type="secondary"):
+                    config_mgr.set("USUARIO", u_env)
+                    if s_env:  # só sobrescreve a senha se algo novo foi digitado
+                        config_mgr.set("SENHA", s_env)
+                    config_mgr.set("URL_SISTEMA", url_env)
+                    config_mgr.set("TIMEOUT_PADRAO", t_padrao)
+                    config_mgr.set("TIMEOUT_LOGIN", t_login)
+                    config_mgr.set("TIMEOUT_NAVEGACAO", t_nav)
+                    config_mgr.set("NUMERO_TENTATIVAS", n_tentativas)
+                    config_mgr.set("DELAY_ENTRE_TENTATIVAS", d_tentativas)
+                    config_mgr.set("MODO_HEADLESS", str(headless_novo))
+                    config_mgr.save()
+                    st.success("Configurações atualizadas no arquivo físico `.env` com sucesso!")
+
+            elif senha_master_digitada:
+                _registrar_tentativa_falha_painel()
+                st.error("❌ Senha incorreta! Acesso negado às configurações do sistema.")
