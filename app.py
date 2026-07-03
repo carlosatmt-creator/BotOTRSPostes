@@ -4,6 +4,7 @@ import time
 import json
 import os
 import re
+import sqlite3
 import uuid
 import base64
 import mimetypes
@@ -195,6 +196,40 @@ def _painel_esta_bloqueado():
             pass
     return False, None
 
+# --- HISTÓRICO DE CHAMADOS (SQLite) ---
+# O banco fica dentro de LOG_DIR de propósito: essa pasta já é montada como
+# volume no docker-compose (./logs:/app/logs), então o histórico sobrevive a
+# reinícios/rebuilds do container sem precisar mexer no compose.
+HISTORICO_DB_PATH = os.path.join(LOG_DIR, "historico.db")
+
+def _conexao_historico():
+    conn = sqlite3.connect(HISTORICO_DB_PATH)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS chamados (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            data_criacao TEXT NOT NULL,
+            assunto TEXT NOT NULL,
+            chamado_pai TEXT,
+            chamado_filho TEXT
+        )
+    """)
+    return conn
+
+def salvar_chamado_historico(assunto, chamado_pai, chamado_filho):
+    with _conexao_historico() as conn:
+        conn.execute(
+            "INSERT INTO chamados (data_criacao, assunto, chamado_pai, chamado_filho) VALUES (?, ?, ?, ?)",
+            (datetime.now().strftime("%d/%m/%Y %H:%M:%S"), assunto, chamado_pai, chamado_filho),
+        )
+
+def listar_chamados_historico():
+    with _conexao_historico() as conn:
+        conn.row_factory = sqlite3.Row
+        cursor = conn.execute(
+            "SELECT data_criacao, assunto, chamado_pai, chamado_filho FROM chamados ORDER BY id DESC"
+        )
+        return [dict(row) for row in cursor.fetchall()]
+
 # ==============================================================================
 # 1. GERENCIADOR DE CONFIGURAÇÃO (.env)
 # ==============================================================================
@@ -321,7 +356,7 @@ class OTRSRobot:
             erros = validar_dados(dados)
             if erros:
                 self.log_status(f"❌ Validação falhou: {', '.join(erros)}")
-                return False
+                return False, None, None
             
             modo_desc = "headless (sem interface gráfica)" if headless else "com interface gráfica"
             self.log_status(f"📱 Abrindo Chrome em modo {modo_desc} para [{dados['empresa']}]...")
@@ -356,7 +391,7 @@ class OTRSRobot:
                 self.log_status("✅ Login efetuado com sucesso!")
             except TimeoutException:
                 self.log_status("❌ Falha no Login. Verifique as credenciais.")
-                return False
+                return False, None, None
             
             # --- B. NAVEGAÇÃO ---
             self.log_status("📋 Navegando para Novo Ticket...")
@@ -524,13 +559,22 @@ class OTRSRobot:
             time.sleep(0.5)
             btn_enviar_filho.click()
             self.esperar_ajax()
+
+            num_chamado_filho = None
+            try:
+                link_notificacao_filho = wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".MessageBox.Notice p a")))
+                num_chamado_filho = "".join(re.findall(r"\d+", link_notificacao_filho.text))
+                self.log_status(f"🎉 Chamado filho {num_chamado_filho} criado com sucesso!")
+            except Exception as e:
+                logger.warning(f"⚠️ Não foi possível capturar o número do chamado filho: {e}")
+
             self.log_status("🎉 [SUCESSO] Processo concluído de ponta a ponta com sucesso!")
-            return True
-            
+            return True, num_chamado, num_chamado_filho
+
         except Exception as e:
             logger.error(f"❌ Erro crítico: {str(e)}", exc_info=True)
             self.log_status(f"❌ Erro crítico na execução: {str(e)}")
-            return False
+            return False, None, None
         finally:
             if self.driver:
                 try: self.driver.quit()
@@ -547,59 +591,101 @@ if "config_mgr" not in st.session_state:
 
 config_mgr = st.session_state.config_mgr
 
+# Reset do formulário após uma automação concluída com sucesso.
+# Importante: só remover a chave do session_state NÃO é suficiente - o
+# Streamlit/React não força a reaplicação do valor padrão num widget que o
+# usuário já editou, porque o id do elemento no frontend continua o mesmo.
+# A forma que funciona de verdade é versionar a `key` de cada widget
+# (form_versao_N): ao incrementar a versão, cada widget vira um elemento
+# novo aos olhos do frontend, e aí sim volta limpo para o valor padrão.
+_form_versao = st.session_state.get("_form_versao", 0)
+if st.session_state.get("_resetar_formulario"):
+    st.session_state["_form_versao"] = _form_versao + 1
+    _form_versao += 1
+    st.session_state.pop("_empresa_anterior", None)
+    st.session_state["_resetar_formulario"] = False
+
+if st.session_state.get("_ultimo_sucesso_msg"):
+    st.toast(st.session_state.pop("_ultimo_sucesso_msg"), icon="🎉")
+
 st.title("🔧 SOLICITAÇÃO DE POSTES")
 st.caption("Automação OTRS — Versão 1.0")
 
-tab_solicitacao, tab_config = st.tabs(["📝 Formulário de Solicitação", "⚙️ Parâmetros do .env"])
+tab_solicitacao, tab_historico, tab_config = st.tabs(
+    ["📝 Formulário de Solicitação", "📜 Histórico", "⚙️ Parâmetros do .env"]
+)
 
 with tab_solicitacao:
     # Card Empresa
     st.markdown("### 🏢 Empresa alvo")
-    empresa_sel = st.selectbox("Selecione a Empresa:", ["OnNet", "Sempre"])
-    
+    empresa_sel = st.selectbox("Selecione a Empresa:", ["OnNet", "Sempre"], key=f"empresa_sel_{_form_versao}")
+
     st.markdown("---")
     st.markdown("### 📅 Data e Localização")
-    
+
     col1, col2 = st.columns(2)
     with col1:
-        data_input = st.date_input("Data da troca de Postes:", datetime.now(), format="DD/MM/YYYY")
+        data_input = st.date_input("Data da troca de Postes:", datetime.now(), format="DD/MM/YYYY", key=f"data_input_{_form_versao}")
         data_sel = data_input.strftime("%d/%m/%Y")
     with col2:
-        horario_sel = st.text_input("Horário:", datetime.now().strftime("%H:%M"))
-        
+        # `key` versionada é essencial aqui: sem ela, como o valor padrão (hora
+        # atual) muda a cada rerun do Streamlit, o widget é tratado como "novo"
+        # a cada interação em qualquer outro campo do formulário e o texto
+        # digitado pelo usuário era descartado, revertendo para a hora do
+        # rerun mais recente (era isso que aparecia errado no chamado do OTRS).
+        horario_sel = st.text_input("Horário:", datetime.now().strftime("%H:%M"), key=f"horario_input_{_form_versao}")
+
     col3, col4 = st.columns([1, 2])
     with col3:
-        qtd_nao_informada = st.checkbox("Qtd. Não Informada", value=False)
+        qtd_nao_informada = st.checkbox("Qtd. Não Informada", value=False, key=f"qtd_nao_informada_{_form_versao}")
     with col4:
         if qtd_nao_informada:
             st.text_input("Quantidade de Postes:", value="Não informada", disabled=True)
             qtd_postes_sel = "Não informada"
         else:
-            qtd_postes_sel = str(st.number_input("Quantidade de Postes:", min_value=1, step=1, value=1))
+            qtd_postes_sel = str(st.number_input("Quantidade de Postes:", min_value=1, step=1, value=1, key=f"qtd_postes_input_{_form_versao}"))
 
-    # Autocomplete Nativo Inteligente com Selectbox pesquisável
+    # Autocomplete Nativo Inteligente com Selectbox pesquisável.
+    # Como "cidade_sel" agora tem `key` fixa dentro de cada versão do form
+    # (necessário para o reset pós-sucesso), é preciso limpá-la manualmente
+    # sempre que a empresa mudar - senão a cidade selecionada para a empresa
+    # anterior pode não existir na lista da nova empresa, e o Streamlit
+    # lançaria um erro (valor fora das opções).
+    if st.session_state.get("_empresa_anterior") != empresa_sel:
+        st.session_state.pop(f"cidade_sel_{_form_versao}", None)
+        st.session_state["_empresa_anterior"] = empresa_sel
+
     lista_cidades = obter_cidades_empresa(empresa_sel)
-    cidade_sel = st.selectbox("Selecione a Cidade:", lista_cidades)
-    
+    cidade_sel = st.selectbox("Selecione a Cidade:", lista_cidades, key=f"cidade_sel_{_form_versao}")
+
     # Busca a região em tempo real baseado no dicionário original
     regiao_sel = obter_regiao_cidade(empresa_sel, cidade_sel)
     st.text_input("Região identificada pelo sistema:", value=regiao_sel, disabled=True)
-    
+
     st.markdown("---")
     st.markdown("### 📱 Detalhes do Chamado")
-    
-    origem_sel = st.radio("Origem da Solicitação:", ["💬 Grupo WhatsApp", "📧 E-mail"], horizontal=True)
-    
-    # Atualiza o padrão do assunto dinamicamente igual ao comportamento antigo
+
+    origem_sel = st.radio("Origem da Solicitação:", ["💬 Grupo WhatsApp", "📧 E-mail"], horizontal=True, key=f"origem_sel_{_form_versao}")
+
+    # Atualiza o padrão do assunto dinamicamente igual ao comportamento antigo.
+    # Sem `key` aqui de propósito: como o valor padrão é recalculado a partir de
+    # data_sel/cidade_sel/origem_sel (que já são "estáveis" entre reruns não
+    # relacionados), o Streamlit só troca o texto quando esses campos realmente
+    # mudam - e como no reset pós-sucesso eles voltam ao padrão, o assunto
+    # acompanha automaticamente, sem precisar de uma chave própria para limpar.
     assunto_padrao = f"Troca de postes {data_sel} - {cidade_sel}" if "WhatsApp" in origem_sel else ""
     assunto_sel = st.text_input("Assunto do Ticket:", value=assunto_padrao)
-    
-    texto_sel = st.text_area("Detalhes adicionais da solicitação:", placeholder="Digite aqui os detalhes adicionais...")
-    local_sel = st.text_input("Link ou Geolocalização:")
-    
-    # Tratamento de Anexos Nativo do Streamlit
-    arquivos_carregados = st.file_uploader("📎 Adicione imagens (PNG/JPG):", accept_multiple_files=True, type=["png", "jpg", "jpeg"])
-    
+
+    texto_sel = st.text_area("Detalhes adicionais da solicitação:", placeholder="Digite aqui os detalhes adicionais...", key=f"texto_input_{_form_versao}")
+    local_sel = st.text_input("Link ou Geolocalização:", key=f"local_input_{_form_versao}")
+
+    # Tratamento de Anexos Nativo do Streamlit - mesma versão do form: ao
+    # resetar, vira um uploader novo e a lista de arquivos anexados some.
+    arquivos_carregados = st.file_uploader(
+        "📎 Adicione imagens (PNG/JPG):", accept_multiple_files=True, type=["png", "jpg", "jpeg"],
+        key=f"uploader_{_form_versao}"
+    )
+
     caminhos_temporarios = []
     if arquivos_carregados:
         temp_dir = os.path.join(BASE_DIR, "temp_uploads")
@@ -635,19 +721,47 @@ with tab_solicitacao:
                 # Passa a caixinha de log diretamente como callback
                 def render_status(mensagem):
                     status_container.code(f"🤖 [STATUS BOT]: {mensagem}")
-                
+
                 robot = OTRSRobot(config_mgr, status_callback=render_status)
-                resultado = robot.executar(dados_input)
-                
-                if resultado:
+                sucesso, chamado_pai, chamado_filho = robot.executar(dados_input)
+
+                if sucesso:
+                    salvar_chamado_historico(dados_input["assunto"], chamado_pai, chamado_filho)
                     st.success("🎉 Processo concluído com êxito! Os chamados foram abertos e divididos corretamentes no OTRS.")
                 else:
                     st.error("❌ A automação falhou. Verifique os logs gerados na tela para identificar o ponto crítico.")
-                    
+
             # Limpa arquivos temporários após o processamento
             for cp in caminhos_temporarios:
                 if os.path.exists(cp):
                     os.remove(cp)
+
+            if sucesso:
+                # Prepara o reset do formulário para a próxima solicitação e
+                # reexecuta o script - o toast com o resumo aparece após o rerun.
+                st.session_state["_resetar_formulario"] = True
+                st.session_state["_ultimo_sucesso_msg"] = (
+                    f"Chamados criados! Pai: {chamado_pai or '?'} / Filho: {chamado_filho or '?'}"
+                )
+                st.rerun()
+
+with tab_historico:
+    st.markdown("### 📜 Histórico de Chamados Abertos")
+    registros = listar_chamados_historico()
+    if not registros:
+        st.info("Nenhum chamado registrado ainda. Ele aparece aqui automaticamente após uma automação concluída com sucesso.")
+    else:
+        st.dataframe(
+            registros,
+            column_config={
+                "data_criacao": "Data de Criação",
+                "assunto": "Assunto",
+                "chamado_pai": "Chamado Pai",
+                "chamado_filho": "Chamado Filho",
+            },
+            hide_index=True,
+            use_container_width=True,
+        )
 
 with tab_config:
     st.markdown("### 🔒 Acesso Restrito")
@@ -668,64 +782,4 @@ with tab_config:
                 f"❌ Muitas tentativas incorretas. Painel bloqueado até "
                 f"{bloqueado_ate.strftime('%d/%m/%Y %H:%M:%S')}."
             )
-        else:
-            senha_master_digitada = st.text_input(
-                "Digite a senha de administrador para acessar os parâmetros do .env:",
-                type="password",
-                key="senha_master_painel"
-            )
-
-            if senha_master_digitada and senha_master_digitada == senha_master_configurada:
-                _resetar_lockout_painel()
-                st.success("🔓 Acesso liberado!")
-                st.markdown("---")
-
-                st.markdown("### 🔐 Credenciais do OTRS")
-                u_env = st.text_input("Usuário:", value=config_mgr.get("USUARIO", ""))
-                s_env = st.text_input(
-                    "Nova senha do OTRS:", value="", type="password",
-                    help="Deixe em branco para manter a senha atual sem alterações. "
-                         "O valor salvo não é reexibido aqui por segurança."
-                )
-                url_env = st.text_input("URL do OTRS:", value=config_mgr.get("URL_SISTEMA", ""))
-
-                st.markdown("### ⏳ Controle de Fluxo e Timeouts")
-                col_t1, col_t2, col_t3 = st.columns(3)
-                with col_t1:
-                    t_padrao = st.text_input("Timeout Padrão:", value=config_mgr.get("TIMEOUT_PADRAO", "20"))
-                with col_t2:
-                    t_login = st.text_input("Timeout Login:", value=config_mgr.get("TIMEOUT_LOGIN", "15"))
-                with col_t3:
-                    t_nav = st.text_input("Timeout Navegação:", value=config_mgr.get("TIMEOUT_NAVEGACAO", "10"))
-
-                col_r1, col_r2 = st.columns(2)
-                with col_r1:
-                    n_tentativas = st.text_input("Nº Max de Retentativas:", value=config_mgr.get("NUMERO_TENTATIVAS", "3"))
-                with col_r2:
-                    d_tentativas = st.text_input("Delay entre Retries (s):", value=config_mgr.get("DELAY_ENTRE_TENTATIVAS", "2"))
-
-                modo_headless_atual = str(config_mgr.get("MODO_HEADLESS", "True")).strip().lower() in ("true", "1", "yes", "sim")
-                headless_novo = st.checkbox(
-                    "Executar Chrome em modo headless (sem interface gráfica)",
-                    value=modo_headless_atual,
-                    help="Mantenha LIGADO em servidores/Docker/ZimaOS sem monitor - sem isso o "
-                         "Chrome não abre. Só desligue se estiver rodando localmente com ambiente gráfico."
-                )
-
-                if st.button("💾 Gravar alterações no .env", type="secondary"):
-                    config_mgr.set("USUARIO", u_env)
-                    if s_env:  # só sobrescreve a senha se algo novo foi digitado
-                        config_mgr.set("SENHA", s_env)
-                    config_mgr.set("URL_SISTEMA", url_env)
-                    config_mgr.set("TIMEOUT_PADRAO", t_padrao)
-                    config_mgr.set("TIMEOUT_LOGIN", t_login)
-                    config_mgr.set("TIMEOUT_NAVEGACAO", t_nav)
-                    config_mgr.set("NUMERO_TENTATIVAS", n_tentativas)
-                    config_mgr.set("DELAY_ENTRE_TENTATIVAS", d_tentativas)
-                    config_mgr.set("MODO_HEADLESS", str(headless_novo))
-                    config_mgr.save()
-                    st.success("Configurações atualizadas no arquivo físico `.env` com sucesso!")
-
-            elif senha_master_digitada:
-                _registrar_tentativa_falha_painel()
-                st.error("❌ Senha incorreta! Acesso negado às configurações do sistema.")
+      
