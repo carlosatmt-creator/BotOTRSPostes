@@ -1,5 +1,6 @@
 import sys
 import logging
+from logging.handlers import RotatingFileHandler
 import time
 import json
 import os
@@ -64,12 +65,23 @@ if not root_logger.handlers:
     # fica 1 log por execução do app - evita acumular lixo em disco no servidor.
     limpar_logs_antigos()
     log_file = os.path.join(LOG_DIR, f"bot_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log")
-    file_handler = logging.FileHandler(log_file, encoding='utf-8')
+    # RotatingFileHandler com teto de tamanho: um log verboso descontrolado já
+    # gerou um arquivo de >18GB e lotou o disco do servidor (100% cheio,
+    # derrubando outros serviços no mesmo host). Isso trava o crescimento.
+    file_handler = RotatingFileHandler(log_file, maxBytes=20 * 1024 * 1024, backupCount=3, encoding='utf-8')
     file_handler.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
     root_logger.addHandler(file_handler)
-    root_logger.setLevel(logging.DEBUG if _modo_debug else logging.INFO)
+    # O logger raiz fica em INFO mesmo com MODO_DEBUG=True: colocar o root em
+    # DEBUG também liga o log ultra-verboso de bibliotecas de terceiros
+    # (Selenium despeja cada request/response HTTP com o navegador em DEBUG) -
+    # foi exatamente isso que causou o arquivo de 18GB acima. Só o NOSSO
+    # logger, abaixo, sobe para DEBUG quando solicitado.
+    root_logger.setLevel(logging.INFO)
+    for _lib_barulhenta in ("selenium", "urllib3", "webdriver_manager", "watchdog"):
+        logging.getLogger(_lib_barulhenta).setLevel(logging.WARNING)
 
 logger = logging.getLogger(__name__)
+logger.setLevel(logging.DEBUG if _modo_debug else logging.INFO)
 
 # --- CARREGAMENTO DE CIDADES (arquivo externo cidades.json) ---
 # As listas de cidades por empresa ficam em cidades.json, na mesma pasta deste
