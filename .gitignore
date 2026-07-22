@@ -20,7 +20,8 @@ venv/
 # === Config local de máquina (Claude Code) ===
 .claude/settings.local.json
 
-# === Arquivos de outras ferramentas/sessões que não pertencem a este projeto ===
-CTOs Mana.xlsx
+# === Rede de segurança contra arquivos de outras sessões nesta mesma pasta ===
+# (esta pasta de trabalho é compartilhada com outras sessões que às vezes
+#  geram planilhas/fotos que não pertencem a este projeto)
 *.xlsx
 fotos_ctos/
