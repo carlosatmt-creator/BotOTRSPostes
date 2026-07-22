@@ -1,0 +1,52 @@
+# CLAUDE.md
+
+Guia para desenvolvimento assistido neste repositório.
+
+## O que é
+
+Aplicação **Streamlit + Selenium** que automatiza a abertura de chamados de troca de postes no **OTRS/Znuny** das empresas **OnNet** e **Sempre** (provedores em Minas Gerais). Não há acesso a API REST nem ao backend Perl do OTRS — a automação dirige a **interface web** do OTRS via cliques/teclas simuladas. Portanto, a robustez depende de seletores CSS e da ordem de itens em dropdowns; mudanças na UI do OTRS podem quebrar o robô.
+
+## Arquitetura (arquivo único: `app.py`)
+
+`app.py` é um monólito organizado em seções numeradas:
+
+- **0. Config, logging e auxiliares** — carregamento de `.env`, logging, carga de `cidades.json`, `validar_dados()`, bloqueio do painel admin, camada de histórico SQLite.
+- **1. `ConfigManager`** — lê/grava o `.env`.
+- **2. `OTRSRobot`** — o robô Selenium. `executar(dados)` faz o fluxo completo e retorna `(sucesso, chamado_pai, chamado_filho)`.
+- **3. Interface Streamlit** — 3 abas: **Formulário de Solicitação**, **Histórico**, **Parâmetros do .env**.
+
+Dados de apoio:
+- `cidades.json` — mapa `empresa → { cidade → regional }`. Editar aqui (não no código) para adicionar/remover cidades.
+- `logs/historico.db` — SQLite com os chamados abertos (colunas: data, assunto, chamado pai, chamado filho). Fica em `logs/` de propósito, pois essa pasta é volume persistente no Docker.
+
+## Como rodar / testar
+
+```bash
+pip install -r requirements.txt
+streamlit run app.py           # usa .env local
+python -m py_compile app.py     # checagem rápida de sintaxe
+```
+
+Para verificação de UI use o preview do Streamlit e cheque o campo pelo `aria-label`.
+
+## Convenções importantes (aprendidas na prática)
+
+1. **Fuso horário**: sempre use o helper `agora_br()` (UTC-3 fixo) para qualquer hora exibida ao usuário ou gravada. `datetime.now()` puro devolve UTC no container e mostra 3h a mais.
+2. **Logging**: o **logger raiz deve ficar em `INFO`**, mesmo com `MODO_DEBUG=True` — só o logger da aplicação sobe para DEBUG. Colocar o root em DEBUG liga o log HTTP verboso do Selenium/urllib3 e **já lotou o disco do servidor** (ver `discovery-notes.md`). O handler é `RotatingFileHandler` (teto 20MB) — não troque por `FileHandler` simples.
+3. **Widgets Streamlit com `key`**: campos que precisam sobreviver a reruns (ex. Horário) ou ser limpos no reset usam `key` **versionada** (`{nome}_{_form_versao}`). Só apagar do `session_state` não força o valor padrão de volta — é preciso trocar a versão da key.
+4. **Compatibilidade com Znuny**: não alterar a lógica de estados/transições/permissões nem a ordem de navegação dos dropdowns sem testar de ponta a ponta — o robô depende de contagens de setas (`num_setas`) e da ordem dos itens.
+5. **Segredos**: `.env` e `.painel_lockout.json` estão no `.gitignore`. Nunca versione credenciais.
+
+## Deploy (produção)
+
+Servidor **ZimaOS** (CasaOS) em `10.10.10.10`, pasta `/DATA/AppData/otrs-bot/`. Container `otrs_streamlit_app` (imagem `cimg/python:3.11-browsers`) na porta **4500**.
+
+> ⚠️ **Drift de infra**: o `Dockerfile` do repo (`python:3.11-slim`, porta 4000) **não** é o que roda em produção — o container real foi criado pelo Portainer/CasaOS via `docker-compose.yml` (porta 4500, imagem `cimg`). Um `docker compose build` produziria uma imagem diferente da que está no ar.
+
+Processo de deploy que funciona (sem rebuild):
+1. Backup do `app.py` remoto (`.bak-<motivo>-<timestamp>`).
+2. Enviar arquivos para `/DATA/AppData/otrs-bot/` e `docker cp` para dentro do container.
+3. `docker restart otrs_streamlit_app`.
+4. Verificar: `curl localhost:4500` (HTTP 200), logs sem `traceback`/`no space`.
+
+Antes de qualquer deploy, faça `df -h /DATA` — o disco já encheu por causa de log verboso.
