@@ -37,9 +37,17 @@ Lê e grava o `.env` preservando comentários/linhas. Chaves: `USUARIO`, `SENHA`
 - **Sensível à UI**: contagens de setas (`num_setas`, `mapa_setas_regionais`) e seletores CSS dependem da versão/ordem do OTRS.
 
 ### 2.3 Camada de histórico (SQLite)
-- Tabela `chamados(id, data_criacao, assunto, chamado_pai, chamado_filho)`.
-- `salvar_chamado_historico()`, `listar_chamados_historico()`.
+- Tabela `chamados(id, data_criacao, assunto, chamado_pai, chamado_filho, status_pai, estado_pai, status_filho, estado_filho, status_verificado_em)`.
+- `salvar_chamado_historico()`, `listar_chamados_historico()`, `atualizar_status_no_historico()`, `numeros_para_verificar()`.
+- **Migração de schema**: `_conexao_historico()` roda `ALTER TABLE` condicional para cada coluna declarada em `_COLUNAS_STATUS` — idempotente e preserva os dados de produção.
 - Banco em `logs/` (volume persistente no container).
+
+### 2.5 Consulta de status dos chamados (somente leitura)
+- `OTRSRobot.consultar_status_chamados(numeros) -> {numero: texto_estado}`.
+- Abre `index.pl?Action=AgentTicketZoom;TicketNumber=<num>` e lê o selo `span.Value.pill[class*="StateID-"]`.
+- `classificar_estado_otrs(texto)` converte para **Aberto/Fechado/Desconhecido** usando o texto (prefixos `fechado`/`closed`/`mesclado`/`merged`/`removido`/`cancelad` ⇒ Fechado; o resto ⇒ Aberto). O `StateID` numérico **não** é usado como critério porque os estados do Znuny são configuráveis por instalação.
+- Falha em um chamado (inexistente, sem permissão, tela diferente) é registrada no log e **não** aborta a atualização dos demais.
+- Por padrão só consulta chamados que ainda não constam como Fechado.
 
 ### 2.4 Bloqueio do painel admin
 - Persistido em `.painel_lockout.json` (resiste a F5/restart). `LOCKOUT_MAX_TENTATIVAS=5`, `LOCKOUT_DURACAO_MINUTOS=15`.
@@ -55,6 +63,8 @@ Lê e grava o `.env` preservando comentários/linhas. Chaves: `USUARIO`, `SENHA`
 | `st.cache_resource` no ChromeDriver | Evita rebaixar/rechecar o driver a cada execução. |
 | Cidades em `cidades.json` | Manutenção sem mexer no código. |
 | Nomes de upload via `uuid4` | Evita path traversal / caracteres estranhos. |
+| Status lido por raspagem, não por API | O GenericInterface do Znuny não tem web service configurado (ver `discovery-notes.md` §6). |
+| Classificar estado pelo texto, não pelo `StateID` | Os estados do Znuny são configuráveis por instalação; o ID não é portável. |
 
 ## 4. Configuração de execução
 

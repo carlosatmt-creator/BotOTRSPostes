@@ -31,13 +31,24 @@
 ### Fuso horário (v1.4.0)
 - [x] Helper `agora_br()` (UTC-3) no formulário, histórico e bloqueio do painel
 
-### Versionamento (atual)
+### Status dos chamados no histórico (v1.5.0)
+- [x] Investigar viabilidade da API do Znuny (concluído: GenericInterface sem web service configurado)
+- [x] Migração automática do banco (novas colunas de status, preservando registros)
+- [x] `OTRSRobot.consultar_status_chamados()` — leitura do estado via `AgentTicketZoom` (somente leitura)
+- [x] Classificação Aberto/Fechado pelo texto do estado (resiliente a estados customizados)
+- [x] Colunas de status (pai e filho) + estado original do OTRS na aba Histórico
+- [x] Botão "Atualizar status no OTRS" com contadores e opção de reverificar fechados
+- [x] Otimização: pular chamados já fechados na atualização
+
+### Versionamento
 - [x] Inicializar git com histórico fiel dos estados reais
 - [x] Publicar no GitHub como `BotOTRSPostes`
 - [x] Documentação: PRD, spec, plano, tarefas, changelog, notas de descoberta, CLAUDE.md
 
 ## 🔜 Backlog
 
+- [ ] Se houver acesso admin ao OTRS: criar web service GenericInterface (`TicketGet`) e trocar a raspagem de tela por chamada de API na consulta de status
+- [ ] Atualização de status automática/agendada (hoje é sob demanda, por botão)
 - [ ] Alinhar/remover o `Dockerfile` legado (drift porta 4000×4500, imagem slim×cimg)
 - [ ] Deploy por chave SSH em vez de senha; senha do painel admin com hash
 - [ ] Centralizar seletores CSS e contagens de setas (`num_setas`, regionais)

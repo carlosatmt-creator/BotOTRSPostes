@@ -40,10 +40,28 @@ O container real usa `network_mode: host`, monta `/DATA/AppData/otrs-bot:/app` e
 
 O container roda em **UTC**; Brasília é **UTC-3** (sem horário de verão desde 2019). A hora exibida/gravada saía 3h à frente (14:16 → 17:16). Corrigido com `agora_br()` (fuso fixo UTC-3) em todos os pontos voltados ao usuário.
 
-## 6. Higiene do repositório
+## 6. A API do Znuny **não** serve para este caso (investigado em 27/07/2026)
+
+Avaliamos usar a API do Znuny para ler o status dos chamados em vez de raspar a tela. Conclusão: **não é viável hoje**, por dois motivos independentes:
+
+1. **A documentação em `doc.znuny.org/znuny-dev-api/` é da API Perl interna** (`Kernel::System::*`) — módulos que só podem ser chamados por código rodando **dentro** do servidor Znuny. Não são endpoints HTTP; um cliente Python externo não consegue usá-los.
+2. **O GenericInterface (que seria a via REST/SOAP) não tem web service configurado.** Todos os nomes usuais retornam 404:
+   `GenericTicketConnectorREST`, `GenericTicketConnector`, `TicketConnector`, `Ticket`, `REST`.
+   Um web service precisa ser criado por um admin do OTRS em *Admin → Web Services*, expondo operações como `TicketGet`/`TicketSearch` — é configuração no lado do OTRS, não algo que se resolva no código deste projeto.
+
+**Se um dia houver acesso admin ao OTRS**, criar esse web service seria bem melhor que raspar a tela: uma chamada `TicketGet` retorna o estado direto, sem abrir navegador. Ficaria como refactor natural de `OTRSRobot.consultar_status_chamados()`.
+
+Descoberta de caminho relevante: a instância roda em **`/znuny/index.pl`**, não em `/otrs/`. O path `/otrs/` serve arquivos `.pl` como **texto** (código-fonte do OTRS/Znuny, que é GPL público — não vaza segredo). Confirmado que `Kernel/Config.pm` e `ZZZAAuto.pm` retornam **404**, ou seja, **sem exposição de credenciais**. Ainda assim, é uma cópia estática obsoleta que idealmente deveria ser removida do servidor web.
+
+### Como o status é lido hoje
+- `AgentTicketZoom` aceita o número do chamado direto na URL: `index.pl?Action=AgentTicketZoom;TicketNumber=<num>`.
+- O estado fica num selo: `span.Value.pill` com classe `StateID-<n>`. Valores confirmados na instância: `StateID-1` = *"novo"*, `StateID-2` = *"fechado com êxito"*.
+- A classificação Aberto/Fechado é feita **pelo texto**, não pelo `StateID` — os estados do Znuny são configuráveis por instalação, então o ID numérico não é confiável entre ambientes. Estado desconhecido é tratado como **Aberto** (padrão seguro para uma tela de "o que falta resolver").
+
+## 7. Higiene do repositório
 
 A pasta de trabalho acumulou arquivos de **outras sessões** que não pertencem ao bot (`CTOs Mana.xlsx`, `fotos_ctos/` com dezenas de fotos). Foram excluídos via `.gitignore` para não poluir o repositório. O `.env` (senhas reais do OTRS e do painel admin) e o `.painel_lockout.json` também estão no `.gitignore` e nunca são versionados.
 
-## 7. Sobre o histórico de commits deste repositório
+## 8. Sobre o histórico de commits deste repositório
 
 Os commits `v1.0.0`→`v1.4.0` foram reconstruídos a partir de **snapshots reais** do `app.py` preservados como backups no servidor de produção (`app.py.bak-*`), em ordem cronológica pelos timestamps reais dos deploys. Não é uma história fabricada: cada commit é um estado que efetivamente rodou em produção. A partir do commit de documentação, as datas são as reais da publicação no GitHub.

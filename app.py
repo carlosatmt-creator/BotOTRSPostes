@@ -226,6 +226,17 @@ def _painel_esta_bloqueado():
 # reinícios/rebuilds do container sem precisar mexer no compose.
 HISTORICO_DB_PATH = os.path.join(LOG_DIR, "historico.db")
 
+# Colunas de status acrescentadas depois da criação original da tabela. Como já
+# existe banco em produção com o schema antigo (4 colunas), a migração é feita
+# com ALTER TABLE condicional a cada abertura de conexão - barato e idempotente.
+_COLUNAS_STATUS = {
+    "status_pai": "TEXT",          # "Aberto" / "Fechado" / "Desconhecido"
+    "estado_pai": "TEXT",          # texto cru do OTRS, ex. "fechado com êxito"
+    "status_filho": "TEXT",
+    "estado_filho": "TEXT",
+    "status_verificado_em": "TEXT",
+}
+
 def _conexao_historico():
     conn = sqlite3.connect(HISTORICO_DB_PATH)
     conn.execute("""
@@ -237,22 +248,84 @@ def _conexao_historico():
             chamado_filho TEXT
         )
     """)
+    existentes = {linha[1] for linha in conn.execute("PRAGMA table_info(chamados)")}
+    for coluna, tipo in _COLUNAS_STATUS.items():
+        if coluna not in existentes:
+            conn.execute(f"ALTER TABLE chamados ADD COLUMN {coluna} {tipo}")
     return conn
+
+def classificar_estado_otrs(texto_estado):
+    """Converte o estado do OTRS (texto livre, configurável) em Aberto/Fechado.
+
+    A lista de estados do Znuny é configurável por instalação, então em vez de
+    depender do StateID numérico classificamos pelo texto. Só é considerado
+    fechado o que claramente encerra o chamado; qualquer outra coisa (novo,
+    aberto, pendente, ou um estado customizado desconhecido) conta como Aberto,
+    que é o padrão seguro para uma tela de "o que ainda precisa de atenção".
+    """
+    t = (texto_estado or "").strip().lower()
+    if not t:
+        return "Desconhecido"
+    encerrados = ("fechado", "closed", "mesclado", "merged", "removido", "removed", "cancelad")
+    return "Fechado" if t.startswith(encerrados) else "Aberto"
 
 def salvar_chamado_historico(assunto, chamado_pai, chamado_filho):
     with _conexao_historico() as conn:
         conn.execute(
-            "INSERT INTO chamados (data_criacao, assunto, chamado_pai, chamado_filho) VALUES (?, ?, ?, ?)",
-            (agora_br().strftime("%d/%m/%Y %H:%M:%S"), assunto, chamado_pai, chamado_filho),
+            "INSERT INTO chamados (data_criacao, assunto, chamado_pai, chamado_filho,"
+            " status_pai, status_filho) VALUES (?, ?, ?, ?, ?, ?)",
+            (agora_br().strftime("%d/%m/%Y %H:%M:%S"), assunto, chamado_pai, chamado_filho,
+             # Recém-criado no OTRS nasce aberto; a verificação real vem depois.
+             "Aberto" if chamado_pai else None,
+             "Aberto" if chamado_filho else None),
         )
 
 def listar_chamados_historico():
     with _conexao_historico() as conn:
         conn.row_factory = sqlite3.Row
         cursor = conn.execute(
-            "SELECT data_criacao, assunto, chamado_pai, chamado_filho FROM chamados ORDER BY id DESC"
+            "SELECT data_criacao, assunto, chamado_pai, chamado_filho, status_pai, estado_pai,"
+            " status_filho, estado_filho, status_verificado_em FROM chamados ORDER BY id DESC"
         )
         return [dict(row) for row in cursor.fetchall()]
+
+def numeros_para_verificar(somente_pendentes=True):
+    """Números de chamado que precisam ter o status consultado no OTRS.
+
+    Por padrão pula os que já constam como Fechado: chamado encerrado raramente
+    reabre e cada consulta custa um carregamento de página no OTRS.
+    """
+    numeros = set()
+    for reg in listar_chamados_historico():
+        for campo_num, campo_status in (("chamado_pai", "status_pai"), ("chamado_filho", "status_filho")):
+            num = (reg.get(campo_num) or "").strip()
+            if not num:
+                continue
+            if somente_pendentes and reg.get(campo_status) == "Fechado":
+                continue
+            numeros.add(num)
+    return sorted(numeros)
+
+def atualizar_status_no_historico(mapa_estados):
+    """Grava os estados consultados. `mapa_estados` = {numero_chamado: texto_estado}."""
+    if not mapa_estados:
+        return 0
+    carimbo = agora_br().strftime("%d/%m/%Y %H:%M:%S")
+    alterados = 0
+    with _conexao_historico() as conn:
+        for numero, texto_estado in mapa_estados.items():
+            simples = classificar_estado_otrs(texto_estado)
+            for campo_num, campo_status, campo_estado in (
+                ("chamado_pai", "status_pai", "estado_pai"),
+                ("chamado_filho", "status_filho", "estado_filho"),
+            ):
+                cur = conn.execute(
+                    f"UPDATE chamados SET {campo_status} = ?, {campo_estado} = ?,"
+                    f" status_verificado_em = ? WHERE {campo_num} = ?",
+                    (simples, texto_estado, carimbo, numero),
+                )
+                alterados += cur.rowcount
+    return alterados
 
 # ==============================================================================
 # 1. GERENCIADOR DE CONFIGURAÇÃO (.env)
@@ -366,6 +439,99 @@ class OTRSRobot:
             logger.error(f"❌ ERRO em {nome_campo}: {str(e)}")
             raise
 
+    def _criar_driver(self, headless):
+        """Cria o Chrome com as opções usadas tanto na automação quanto na consulta de status."""
+        options = webdriver.ChromeOptions()
+        # "normal" já é o padrão do Selenium; declarar explicitamente é inofensivo e
+        # evita um bug de ambiente: em Python 3.14/3.15 o str-enum do Selenium é
+        # serializado como "PageLoadStrategy.normal" e o chromedriver rejeita a
+        # sessão. Em produção (Python 3.11) não muda nada.
+        options.set_capability("pageLoadStrategy", "normal")
+        # Em servidores/Docker/ZimaOS sem monitor, headless precisa ficar ligado -
+        # sem isso o Chrome não consegue abrir e o robô quebra. Só desligue via
+        # MODO_HEADLESS=False se estiver rodando localmente com ambiente gráfico.
+        if headless:
+            options.add_argument("--headless=new")
+        options.add_argument("--no-sandbox")
+        options.add_argument("--disable-dev-shm-usage")
+        options.add_argument("--disable-gpu")
+        options.add_argument("--window-size=1920,1080")
+        return webdriver.Chrome(service=Service(obter_caminho_chromedriver()), options=options)
+
+    def _fazer_login(self, wait_login, url_sistema, usuario, senha):
+        """Login no OTRS. Retorna a URL base do index.pl (varia por instalação)."""
+        self.driver.get(url_sistema)
+        wait_login.until(EC.presence_of_element_located((By.CSS_SELECTOR, "#User"))).send_keys(usuario)
+        self.driver.find_element(By.CSS_SELECTOR, "#Password").send_keys(senha)
+        self.driver.find_element(By.CSS_SELECTOR, "#LoginButton").click()
+        wait_login.until(EC.presence_of_element_located((By.CSS_SELECTOR, "#nav-Tickets")))
+        return self.driver.current_url.split("?")[0]
+
+    def consultar_status_chamados(self, numeros):
+        """Consulta o estado atual de cada chamado no OTRS. SOMENTE LEITURA.
+
+        Abre a tela de detalhes (AgentTicketZoom aceita TicketNumber na URL) e lê
+        o "selo" de estado do chamado. Não altera estado, fila, dono nem nada -
+        apenas visualiza, então é seguro rodar quantas vezes quiser.
+
+        Retorna {numero: texto_do_estado}. Números não encontrados ficam de fora.
+        """
+        resultados = {}
+        if not numeros:
+            return resultados
+
+        timeout_login = int(self.config.get("TIMEOUT_LOGIN", "15"))
+        timeout_navegacao = int(self.config.get("TIMEOUT_NAVEGACAO", "10"))
+        url_sistema = self.config.get("URL_SISTEMA", "https://atende.sempre.net.br/")
+        usuario = self.config.get("USUARIO", "")
+        senha = self.config.get("SENHA", "")
+        headless = str(self.config.get("MODO_HEADLESS", "True")).strip().lower() in ("true", "1", "yes", "sim")
+
+        self.driver = None
+        try:
+            self.log_status(f"🔎 Consultando status de {len(numeros)} chamado(s) no OTRS...")
+            self.driver = self._criar_driver(headless)
+            wait_login = WebDriverWait(self.driver, timeout_login)
+            wait_estado = WebDriverWait(self.driver, timeout_navegacao)
+
+            try:
+                base_index = self._fazer_login(wait_login, url_sistema, usuario, senha)
+            except TimeoutException:
+                self.log_status("❌ Falha no login ao consultar status. Verifique as credenciais.")
+                return resultados
+
+            for pos, numero in enumerate(numeros, start=1):
+                self.log_status(f"🔎 ({pos}/{len(numeros)}) Chamado {numero}...")
+                try:
+                    self.driver.get(f"{base_index}?Action=AgentTicketZoom;TicketNumber={numero}")
+                    # O estado aparece num selo com classe "StateID-<n>" na coluna lateral.
+                    selo = wait_estado.until(EC.presence_of_element_located(
+                        (By.CSS_SELECTOR, 'span.Value.pill[class*="StateID-"]')
+                    ))
+                    texto = (selo.text or "").strip()
+                    if texto:
+                        resultados[numero] = texto
+                        logger.info(f"Status do chamado {numero}: {texto}")
+                    else:
+                        logger.warning(f"⚠️ Selo de estado vazio para o chamado {numero}.")
+                except Exception as e:
+                    # Chamado inexistente/sem permissão/tela diferente: registra e segue
+                    # em frente, para um chamado problemático não abortar a atualização toda.
+                    logger.warning(f"⚠️ Não foi possível ler o status do chamado {numero}: {type(e).__name__}")
+
+            self.log_status(f"✅ Status atualizado para {len(resultados)} de {len(numeros)} chamado(s).")
+            return resultados
+        except Exception as e:
+            logger.error(f"❌ Erro ao consultar status: {e}", exc_info=True)
+            self.log_status(f"❌ Erro ao consultar status: {e}")
+            return resultados
+        finally:
+            if self.driver:
+                try:
+                    self.driver.quit()
+                except Exception:
+                    pass
+
     def executar(self, dados):
         self.driver = None
         timeout_padrao = int(self.config.get("TIMEOUT_PADRAO", "20"))
@@ -385,20 +551,7 @@ class OTRSRobot:
             modo_desc = "headless (sem interface gráfica)" if headless else "com interface gráfica"
             self.log_status(f"📱 Abrindo Chrome em modo {modo_desc} para [{dados['empresa']}]...")
             
-            service = Service(obter_caminho_chromedriver())
-            options = webdriver.ChromeOptions()
-            
-            # Em servidores/Docker/ZimaOS sem monitor, headless precisa ficar ligado -
-            # sem isso o Chrome não consegue abrir e o robô quebra. Só desligue via
-            # MODO_HEADLESS=False se estiver rodando localmente com ambiente gráfico.
-            if headless:
-                options.add_argument("--headless=new")
-            options.add_argument("--no-sandbox")
-            options.add_argument("--disable-dev-shm-usage")
-            options.add_argument("--disable-gpu")
-            options.add_argument("--window-size=1920,1080")
-            
-            self.driver = webdriver.Chrome(service=service, options=options)
+            self.driver = self._criar_driver(headless)
             wait = WebDriverWait(self.driver, timeout_padrao)
             wait_login = WebDriverWait(self.driver, timeout_login)
             wait_nav = WebDriverWait(self.driver, timeout_navegacao)
@@ -772,20 +925,85 @@ with tab_solicitacao:
 with tab_historico:
     st.markdown("### 📜 Histórico de Chamados Abertos")
     registros = listar_chamados_historico()
+
     if not registros:
         st.info("Nenhum chamado registrado ainda. Ele aparece aqui automaticamente após uma automação concluída com sucesso.")
     else:
-        st.dataframe(
-            registros,
-            column_config={
-                "data_criacao": "Data de Criação",
-                "assunto": "Assunto",
-                "chamado_pai": "Chamado Pai",
-                "chamado_filho": "Chamado Filho",
-            },
-            hide_index=True,
-            use_container_width=True,
+        _SELO_STATUS = {"Aberto": "🟢 Aberto", "Fechado": "🔴 Fechado"}
+
+        def _selo(status):
+            return _SELO_STATUS.get(status, "⚪ —")
+
+        # Monta as linhas exibidas: status em selo colorido e, ao lado, o texto
+        # original do OTRS (ex. "fechado com êxito"), que carrega a nuance real.
+        linhas, abertos, fechados = [], 0, 0
+        for reg in registros:
+            for st_key in ("status_pai", "status_filho"):
+                if reg.get(st_key) == "Aberto":
+                    abertos += 1
+                elif reg.get(st_key) == "Fechado":
+                    fechados += 1
+            linhas.append({
+                "Data de Criação": reg.get("data_criacao"),
+                "Assunto": reg.get("assunto"),
+                "Chamado Pai": reg.get("chamado_pai"),
+                "Status Pai": _selo(reg.get("status_pai")),
+                "Chamado Filho": reg.get("chamado_filho"),
+                "Status Filho": _selo(reg.get("status_filho")),
+                "Estado no OTRS": " | ".join(
+                    p for p in (reg.get("estado_pai"), reg.get("estado_filho")) if p
+                ) or "—",
+            })
+
+        col_m1, col_m2, col_m3 = st.columns(3)
+        col_m1.metric("🟢 Abertos", abertos)
+        col_m2.metric("🔴 Fechados", fechados)
+        col_m3.metric("📋 Solicitações", len(registros))
+
+        ultima_verificacao = next(
+            (r.get("status_verificado_em") for r in registros if r.get("status_verificado_em")), None
         )
+        col_b1, col_b2 = st.columns([2, 3])
+        with col_b1:
+            reverificar_tudo = st.checkbox(
+                "Reverificar também os fechados",
+                value=False,
+                help="Por padrão os chamados já fechados são pulados, para a consulta ser mais rápida.",
+            )
+        with col_b2:
+            st.caption(
+                f"Última verificação: {ultima_verificacao}" if ultima_verificacao
+                else "Status ainda não verificado no OTRS — clique no botão abaixo."
+            )
+
+        status_hist_container = st.empty()
+
+        if st.button("🔄 Atualizar status no OTRS", use_container_width=True):
+            numeros = numeros_para_verificar(somente_pendentes=not reverificar_tudo)
+            if not numeros:
+                st.info("Nada a verificar: todos os chamados registrados já constam como fechados.")
+            else:
+                with st.spinner(f"Consultando {len(numeros)} chamado(s) no OTRS..."):
+                    def _render_status_hist(msg):
+                        status_hist_container.code(f"🤖 [STATUS BOT]: {msg}")
+
+                    robo_status = OTRSRobot(config_mgr, status_callback=_render_status_hist)
+                    estados = robo_status.consultar_status_chamados(numeros)
+
+                if estados:
+                    atualizar_status_no_historico(estados)
+                    st.session_state["_msg_status_hist"] = f"Status atualizado para {len(estados)} chamado(s)."
+                    st.rerun()
+                else:
+                    st.error(
+                        "Não foi possível ler o status de nenhum chamado. "
+                        "Verifique as credenciais do OTRS na aba de parâmetros e os logs."
+                    )
+
+        if st.session_state.get("_msg_status_hist"):
+            st.success(st.session_state.pop("_msg_status_hist"))
+
+        st.dataframe(linhas, hide_index=True, use_container_width=True)
 
 with tab_config:
     st.markdown("### 🔒 Acesso Restrito")

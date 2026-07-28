@@ -5,6 +5,21 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.5.0] — 2026-07-27
+
+### Adicionado
+- **Status dos chamados no histórico**: cada solicitação agora mostra se o chamado **pai** e o **filho** estão 🟢 Abertos ou 🔴 Fechados, além do texto original do estado no OTRS (ex.: *"fechado com êxito"*, *"novo"*).
+- Botão **"🔄 Atualizar status no OTRS"** na aba Histórico, que consulta o estado atual de cada chamado. A consulta é **somente leitura** — abre a tela de detalhes e lê o selo de estado, sem alterar chamado algum.
+- Contadores no topo do histórico: total de abertos, fechados e de solicitações.
+- Opção *"Reverificar também os fechados"*; por padrão os já fechados são pulados, deixando a atualização bem mais rápida.
+
+### Alterado
+- Schema do histórico ganhou as colunas `status_pai`, `estado_pai`, `status_filho`, `estado_filho` e `status_verificado_em`. A migração é automática e idempotente (`ALTER TABLE` condicional), preservando os registros existentes.
+- Criação do driver do Chrome extraída para o helper `_criar_driver()`, reaproveitado pela automação e pela consulta de status.
+
+### Corrigido
+- Capability `pageLoadStrategy` declarada explicitamente: em Python 3.14/3.15 o `str`-enum do Selenium era serializado como `"PageLoadStrategy.normal"` e o chromedriver recusava a sessão. Sem efeito em produção (Python 3.11).
+
 ## [1.4.0] — 2026-07-03
 
 ### Corrigido
@@ -51,6 +66,7 @@ e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - Versão original em produção: automação Streamlit + Selenium que abre e divide chamados de troca de postes no OTRS/Znuny para as empresas OnNet e Sempre.
 - Formulário de solicitação, execução do fluxo pai + filho, anexo de imagens e painel de parâmetros do `.env`.
 
+[1.5.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.5.0
 [1.4.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.4.0
 [1.3.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.3.0
 [1.2.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.2.0
