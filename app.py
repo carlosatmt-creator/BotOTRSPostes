@@ -116,6 +116,16 @@ def carregar_cidades_por_empresa():
 
 CIDADES_POR_EMPRESA = carregar_cidades_por_empresa()
 
+# --- CHANGELOG (exibido na aba própria) ---
+CHANGELOG_PATH = os.path.join(BASE_DIR, "CHANGELOG.md")
+
+def carregar_changelog():
+    try:
+        with open(CHANGELOG_PATH, "r", encoding="utf-8") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
 def obter_cidades_empresa(empresa):
     return sorted(CIDADES_POR_EMPRESA.get(empresa, {}).keys())
 
@@ -786,10 +796,10 @@ if st.session_state.get("_ultimo_sucesso_msg"):
     st.toast(st.session_state.pop("_ultimo_sucesso_msg"), icon="🎉")
 
 st.title("🔧 SOLICITAÇÃO DE POSTES")
-st.caption("Automação OTRS — Versão 1.0")
+st.caption("Automação OTRS — Postes v1.5.0")
 
-tab_solicitacao, tab_historico, tab_config = st.tabs(
-    ["📝 Formulário de Solicitação", "📜 Histórico", "⚙️ Parâmetros do .env"]
+tab_solicitacao, tab_historico, tab_config, tab_changelog = st.tabs(
+    ["📝 Formulário de Solicitação", "📜 Histórico", "⚙️ Parâmetros do .env", "🗒️ Changelog"]
 )
 
 with tab_solicitacao:
@@ -1085,3 +1095,14 @@ with tab_config:
             elif senha_master_digitada:
                 _registrar_tentativa_falha_painel()
                 st.error("❌ Senha incorreta! Acesso negado às configurações do sistema.")
+
+with tab_changelog:
+    st.markdown("### 🗒️ Changelog")
+    conteudo_changelog = carregar_changelog()
+    if conteudo_changelog is None:
+        st.info(
+            "⚠️ Arquivo `CHANGELOG.md` não encontrado nesta instalação. "
+            "Ele precisa estar na mesma pasta do `app.py`."
+        )
+    else:
+        st.markdown(conteudo_changelog)
