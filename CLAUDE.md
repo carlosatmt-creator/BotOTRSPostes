@@ -13,7 +13,8 @@ Aplicação **Streamlit + Selenium** que automatiza a abertura de chamados de tr
 - **0. Config, logging e auxiliares** — carregamento de `.env`, logging, carga de `cidades.json`, `validar_dados()`, bloqueio do painel admin, camada de histórico SQLite.
 - **1. `ConfigManager`** — lê/grava o `.env`.
 - **2. `OTRSRobot`** — o robô Selenium. `executar(dados)` faz o fluxo completo e retorna `(sucesso, chamado_pai, chamado_filho)`. `consultar_status_chamados(numeros)` lê o estado atual dos chamados (**somente leitura**) e retorna `{numero: texto_do_estado}`.
-- **3. Interface Streamlit** — 3 abas: **Formulário de Solicitação**, **Histórico**, **Parâmetros do .env**.
+- **`EvolutionWhatsApp` / `notificar_supervisor_whatsapp()`** — notificação opcional por WhatsApp (Evolution GO) após um chamado criado com sucesso. Best-effort: nunca afeta o resultado da automação.
+- **3. Interface Streamlit** — 4 abas: **Formulário de Solicitação**, **Histórico**, **Parâmetros do .env**, **Changelog**.
 
 Dados de apoio:
 - `cidades.json` — mapa `empresa → { cidade → regional }`. Editar aqui (não no código) para adicionar/remover cidades.
@@ -37,7 +38,8 @@ Para verificação de UI use o preview do Streamlit e cheque o campo pelo `aria-
 4. **Compatibilidade com Znuny**: não alterar a lógica de estados/transições/permissões nem a ordem de navegação dos dropdowns sem testar de ponta a ponta — o robô depende de contagens de setas (`num_setas`) e da ordem dos itens.
 5. **Segredos**: `.env` e `.painel_lockout.json` estão no `.gitignore`. Nunca versione credenciais.
 6. **Consulta de status é somente leitura**: `consultar_status_chamados()` só abre o `AgentTicketZoom` e lê o selo `span.Value.pill[class*="StateID-"]`. Não alterar isso para escrever nada no chamado. A classificação Aberto/Fechado usa o **texto** do estado, não o `StateID` — os estados do Znuny são configuráveis por instalação.
-7. **Não existe API REST disponível**: o GenericInterface do Znuny não tem web service configurado, e a doc `znuny-dev-api` é da API Perl interna (só roda dentro do servidor). Ver `discovery-notes.md` §6 antes de propor "usar a API".
+7. **Não existe API REST disponível no OTRS**: o GenericInterface do Znuny não tem web service configurado, e a doc `znuny-dev-api` é da API Perl interna (só roda dentro do servidor). Ver `discovery-notes.md` §6 antes de propor "usar a API".
+8. **WhatsApp é sempre best-effort**: `notificar_supervisor_whatsapp()` precisa continuar com `try/except Exception` amplo e nunca pode propagar erro para quem chama — o chamado já foi criado com sucesso antes dela ser chamada, e uma falha de rede/API não pode reverter esse resultado. O campo `url` de `/send/media` na Evolution GO é **base64 puro**, sem prefixo `data:<mime>;base64,` (com prefixo ela responde 400).
 
 ## Deploy (produção)
 

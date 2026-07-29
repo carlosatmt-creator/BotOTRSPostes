@@ -45,8 +45,22 @@
 - [x] Publicar no GitHub como `BotOTRSPostes`
 - [x] Documentação: PRD, spec, plano, tarefas, changelog, notas de descoberta, CLAUDE.md
 
+### Notificação via WhatsApp (v1.6.0)
+- [x] Descobrir rotas reais da Evolution GO via Swagger (`/send/text`, `/send/media` — não é o padrão Evolution Node)
+- [x] Descobrir autenticação (`apikey` = token da instância, não a `GLOBAL_API_KEY`)
+- [x] Checkbox "Enviar chamado via Whatsapp" (experimental) após o upload de imagens
+- [x] Mensagem de texto com saudação por horário + dados do chamado + link do OTRS
+- [x] Envio de 1 imagem anexada com legenda "Anexo {chamado filho}"
+- [x] Descobrir formato do campo `url` em `/send/media` (base64 puro, sem prefixo `data:`)
+- [x] Best-effort: falha no WhatsApp nunca afeta o resultado da criação do chamado
+- [x] Testes de resiliência (endpoint morto, chave inválida, timeout, destino vazio)
+- [x] Teste real de envio (texto + imagem) confirmado com o destinatário
+
 ## 🔜 Backlog
 
+- [ ] Validar o recurso de WhatsApp também na empresa Sempre (hoje só testado na OnNet)
+- [ ] Enviar mais de 1 imagem, se fizer sentido no fluxo
+- [ ] Checar `GET /instance/status` antes de enviar, para avisar se a instância `Bot_Whats` está desconectada
 - [ ] Se houver acesso admin ao OTRS: criar web service GenericInterface (`TicketGet`) e trocar a raspagem de tela por chamada de API na consulta de status
 - [ ] Atualização de status automática/agendada (hoje é sob demanda, por botão)
 - [ ] Alinhar/remover o `Dockerfile` legado (drift porta 4000×4500, imagem slim×cimg)

@@ -16,7 +16,8 @@ import streamlit as st
 # --- BLOCO DE IMPORTS SEGUROS ---
 try:
     from dotenv import load_dotenv
-    
+    import requests
+
     # Imports do Selenium
     from selenium import webdriver
     from selenium.webdriver.chrome.service import Service
@@ -337,6 +338,111 @@ def atualizar_status_no_historico(mapa_estados):
                 alterados += cur.rowcount
     return alterados
 
+# --- NOTIFICAÇÃO VIA WHATSAPP (Evolution GO) ---
+# Recurso experimental (checkbox "Enviar chamado via Whatsapp"): avisa um
+# supervisor regional por WhatsApp depois que o chamado é criado com sucesso.
+# A Evolution GO roda no mesmo servidor ZimaOS (network_mode: host no
+# docker-compose, então "127.0.0.1:4100" já alcança). A API usa rotas
+# /send/text e /send/media (não o padrão /message/sendText/{instance} do
+# Evolution Node) e autentica com o header "apikey" = token da instância.
+def saudacao_por_horario(agora=None):
+    """06:00-11:59 Bom dia | 12:00-17:59 Boa tarde | 18:00-05:59 Boa noite."""
+    hora = (agora or agora_br()).hour
+    if 6 <= hora < 12:
+        return "Bom dia"
+    if 12 <= hora < 18:
+        return "Boa tarde"
+    return "Boa noite"
+
+def montar_mensagem_whatsapp(dados, chamado_filho, url_chamado, agora=None):
+    agora = agora or agora_br()
+    return (
+        f"{saudacao_por_horario(agora)}\n"
+        f"Foi criado o chamado \"{dados['assunto']}\" com numero \"{chamado_filho or '?'}\"\n"
+        f"\n"
+        f"Data: {agora.strftime('%d/%m/%Y')}\n"
+        f"Horario: {agora.strftime('%H:%M')}\n"
+        f"Cidade: {dados['cidade']}\n"
+        f"Regional: {dados['regiao']}\n"
+        f"Quantidade de Postes: {dados['qtd_postes']}\n"
+        f"\n"
+        f"Para mais detalhes acessar o chamado no OTRS pelo Link {url_chamado}"
+    )
+
+class EvolutionWhatsApp:
+    """Cliente mínimo da Evolution GO. Cada chamada tem timeout curto e não
+    deixa exceção de rede escapar - quem decide o que fazer com falha é
+    quem chama (aqui, sempre `notificar_supervisor_whatsapp`, que é best-effort)."""
+
+    def __init__(self, config):
+        self.base_url = (config.get("EVOLUTION_API_URL") or "").rstrip("/")
+        self.api_key = config.get("EVOLUTION_API_KEY", "")
+
+    def _post(self, rota, payload):
+        resp = requests.post(
+            f"{self.base_url}{rota}",
+            json=payload,
+            headers={"apikey": self.api_key, "Content-Type": "application/json"},
+            timeout=(5, 20),
+        )
+        resp.raise_for_status()
+        return resp
+
+    def enviar_texto(self, numero, texto):
+        self._post("/send/text", {"number": numero, "text": texto})
+
+    def enviar_imagem(self, numero, caminho_arquivo, legenda):
+        with open(caminho_arquivo, "rb") as f:
+            # A Evolution GO quer base64 "puro" no campo `url` - um prefixo
+            # data:<mime>;base64, (comum em outras APIs) faz ela responder
+            # 400 "invalid base64 encoding". Confirmado por teste real.
+            b64 = base64.b64encode(f.read()).decode("utf-8")
+        self._post("/send/media", {
+            "number": numero,
+            "type": "image",
+            "url": b64,
+            "caption": legenda,
+            "filename": os.path.basename(caminho_arquivo),
+        })
+
+def notificar_supervisor_whatsapp(config, dados, chamado_filho, caminhos_imagens, status_cb=None):
+    """Best-effort: qualquer falha aqui é logada e engolida - o WhatsApp é um
+    aviso extra, nunca pode derrubar o resultado de sucesso da criação do
+    chamado no OTRS (que já aconteceu antes desta função ser chamada)."""
+    def avisar(msg):
+        logger.info(msg)
+        if status_cb:
+            status_cb(msg)
+
+    try:
+        destino = (config.get("WHATSAPP_DESTINO") or "").strip()
+        if not destino:
+            avisar("⚠️ WhatsApp: WHATSAPP_DESTINO não configurado no .env - notificação pulada.")
+            return False
+
+        url_template = config.get("OTRS_URL_CHAMADO", "")
+        url_chamado = url_template.format(numero=chamado_filho or "") if chamado_filho else url_template.format(numero="")
+        texto = montar_mensagem_whatsapp(dados, chamado_filho, url_chamado)
+
+        cliente = EvolutionWhatsApp(config)
+
+        avisar("📲 Enviando notificação por WhatsApp...")
+        cliente.enviar_texto(destino, texto)
+        avisar("✅ Mensagem de WhatsApp enviada.")
+
+        if caminhos_imagens:
+            primeira_imagem = caminhos_imagens[0]
+            if os.path.exists(primeira_imagem):
+                legenda = f"Anexo {chamado_filho or '?'}"
+                cliente.enviar_imagem(destino, primeira_imagem, legenda)
+                avisar("✅ Imagem enviada por WhatsApp.")
+        return True
+    except Exception as e:
+        logger.warning(f"⚠️ Falha ao notificar via WhatsApp (chamado seguiu criado normalmente): {e}", exc_info=True)
+        if status_cb:
+            status_cb(f"⚠️ Falha ao notificar via WhatsApp: {e}")
+        return False
+
 # ==============================================================================
 # 1. GERENCIADOR DE CONFIGURAÇÃO (.env)
 # ==============================================================================
@@ -352,6 +458,11 @@ class ConfigManager:
             "NUMERO_TENTATIVAS": "3", "DELAY_ENTRE_TENTATIVAS": "2",
             "URL_SISTEMA": "https://atende.sempre.net.br/",
             "SENHA_PAINEL_ADMIN": "",  # senha da aba de config; fica só no .env, nunca no código
+            # Notificação via WhatsApp (Evolution GO) - opcional, ver README/CLAUDE.md
+            "EVOLUTION_API_URL": "http://127.0.0.1:4100",
+            "EVOLUTION_API_KEY": "",  # token da instância; nunca versionar
+            "WHATSAPP_DESTINO": "",
+            "OTRS_URL_CHAMADO": "https://atende.sempre.net.br/znuny/index.pl?Action=AgentTicketZoom;TicketNumber={numero}",
         }
         self.load()
 
@@ -796,7 +907,7 @@ if st.session_state.get("_ultimo_sucesso_msg"):
     st.toast(st.session_state.pop("_ultimo_sucesso_msg"), icon="🎉")
 
 st.title("🔧 SOLICITAÇÃO DE POSTES")
-st.caption("Automação OTRS — Postes v1.5.0")
+st.caption("Automação OTRS — Postes v1.6.0")
 
 tab_solicitacao, tab_historico, tab_config, tab_changelog = st.tabs(
     ["📝 Formulário de Solicitação", "📜 Histórico", "⚙️ Parâmetros do .env", "🗒️ Changelog"]
@@ -887,6 +998,14 @@ with tab_solicitacao:
                 f.write(arq.getbuffer())
             caminhos_temporarios.append(p_completo)
 
+    st.markdown("**Informar Supervisor Regional (Experimental):**")
+    enviar_whats = st.checkbox(
+        "Enviar chamado via Whatsapp",
+        value=False,
+        key=f"enviar_whats_{_form_versao}",
+    )
+    st.caption("⚠️ OBS: Somente funcionando em testes na OnNet")
+
     st.markdown("<br/>", unsafe_allow_html=True)
     
     # Caixa dinâmica de log em tempo real
@@ -914,6 +1033,14 @@ with tab_solicitacao:
 
                 if sucesso:
                     salvar_chamado_historico(dados_input["assunto"], chamado_pai, chamado_filho)
+                    if enviar_whats:
+                        # Precisa rodar ANTES da limpeza dos temporários (abaixo) -
+                        # é a única janela em que os arquivos anexados ainda existem
+                        # em disco. Best-effort: falha aqui não muda o "sucesso".
+                        notificar_supervisor_whatsapp(
+                            config_mgr, dados_input, chamado_filho, caminhos_temporarios,
+                            status_cb=render_status,
+                        )
                     st.success("🎉 Processo concluído com êxito! Os chamados foram abertos e divididos corretamentes no OTRS.")
                 else:
                     st.error("❌ A automação falhou. Verifique os logs gerados na tela para identificar o ponto crítico.")

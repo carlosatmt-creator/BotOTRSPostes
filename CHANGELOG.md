@@ -5,6 +5,19 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.6.0] — 2026-07-28
+
+### Adicionado
+- **Notificação via WhatsApp (experimental)**: checkbox *"Enviar chamado via Whatsapp"* logo abaixo do upload de imagens, com aviso *"Somente funcionando em testes na OnNet"*. Quando marcado, após a criação bem-sucedida do chamado, envia automaticamente uma mensagem de texto (saudação por horário + dados do chamado + link para o OTRS) seguida de **uma** imagem anexada (a primeira), via [Evolution GO](http://127.0.0.1:4100) (instância própria do servidor).
+- Novas variáveis de configuração: `EVOLUTION_API_URL`, `EVOLUTION_API_KEY`, `WHATSAPP_DESTINO`, `OTRS_URL_CHAMADO`. Deixar `EVOLUTION_API_KEY` ou `WHATSAPP_DESTINO` vazios desativa o recurso silenciosamente (só um aviso no log).
+
+### Corrigido
+- Nada nesta versão — mas vale registrar que o formato correto do campo `url` em `/send/media` da Evolution GO é **base64 puro** (sem prefixo `data:<mime>;base64,`), confirmado por teste real; um prefixo `data:` retorna `400 invalid base64 encoding`.
+
+### Notas técnicas
+- O envio é **best-effort**: qualquer falha (rede, autenticação, timeout) é capturada e logada, e **nunca** altera o resultado de sucesso da criação do chamado no OTRS — testado com endpoint morto, chave inválida, `WHATSAPP_DESTINO` vazio e timeout de conexão.
+- O envio ocorre **antes** da limpeza dos arquivos temporários de upload (`temp_uploads/`), já que são apagados logo após o processamento.
+
 ## [1.5.0] — 2026-07-27
 
 ### Adicionado
@@ -66,6 +79,7 @@ e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - Versão original em produção: automação Streamlit + Selenium que abre e divide chamados de troca de postes no OTRS/Znuny para as empresas OnNet e Sempre.
 - Formulário de solicitação, execução do fluxo pai + filho, anexo de imagens e painel de parâmetros do `.env`.
 
+[1.6.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.6.0
 [1.5.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.5.0
 [1.4.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.4.0
 [1.3.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.3.0
