@@ -5,6 +5,16 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.6.1] — 2026-07-28
+
+### Corrigido
+- Mensagem de WhatsApp mostrava a **hora de envio** no campo `Horario:`, e não o horário digitado no formulário (ex.: usuário informa *"7:00 as 16:00"*, mensagem mostrava a hora de agora). Agora usa `dados['horario']`, o mesmo valor que já vai para o corpo do chamado no OTRS.
+- Acento faltando em "número" na frase *com número "..."*.
+
+### Alterado
+- Saudação inicial ganhou exclamação: *"Bom dia!"* / *"Boa tarde!"* / *"Boa noite!"*.
+- Nova linha **Localização:** (valor do campo "Link ou Geolocalização") logo abaixo de "Quantidade de Postes:" na mensagem.
+
 ## [1.6.0] — 2026-07-28
 
 ### Adicionado
@@ -79,6 +89,7 @@ e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - Versão original em produção: automação Streamlit + Selenium que abre e divide chamados de troca de postes no OTRS/Znuny para as empresas OnNet e Sempre.
 - Formulário de solicitação, execução do fluxo pai + filho, anexo de imagens e painel de parâmetros do `.env`.
 
+[1.6.1]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.6.1
 [1.6.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.6.0
 [1.5.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.5.0
 [1.4.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.4.0

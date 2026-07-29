@@ -357,14 +357,18 @@ def saudacao_por_horario(agora=None):
 def montar_mensagem_whatsapp(dados, chamado_filho, url_chamado, agora=None):
     agora = agora or agora_br()
     return (
-        f"{saudacao_por_horario(agora)}\n"
-        f"Foi criado o chamado \"{dados['assunto']}\" com numero \"{chamado_filho or '?'}\"\n"
+        f"{saudacao_por_horario(agora)}!\n"
+        f"Foi criado o chamado \"{dados['assunto']}\" com número \"{chamado_filho or '?'}\"\n"
         f"\n"
         f"Data: {agora.strftime('%d/%m/%Y')}\n"
-        f"Horario: {agora.strftime('%H:%M')}\n"
+        # Horário do CHAMADO (digitado no formulário), não o horário de envio -
+        # o campo aceita texto livre (ex. "7:00 as 16:00", "manhã"), diferente
+        # do horário em que a mensagem de WhatsApp é efetivamente disparada.
+        f"Horario: {dados['horario']}\n"
         f"Cidade: {dados['cidade']}\n"
         f"Regional: {dados['regiao']}\n"
         f"Quantidade de Postes: {dados['qtd_postes']}\n"
+        f"Localização: {dados['localizacao']}\n"
         f"\n"
         f"Para mais detalhes acessar o chamado no OTRS pelo Link {url_chamado}"
     )
@@ -907,7 +911,7 @@ if st.session_state.get("_ultimo_sucesso_msg"):
     st.toast(st.session_state.pop("_ultimo_sucesso_msg"), icon="🎉")
 
 st.title("🔧 SOLICITAÇÃO DE POSTES")
-st.caption("Automação OTRS — Postes v1.6.0")
+st.caption("Automação OTRS — Postes v1.6.1")
 
 tab_solicitacao, tab_historico, tab_config, tab_changelog = st.tabs(
     ["📝 Formulário de Solicitação", "📜 Histórico", "⚙️ Parâmetros do .env", "🗒️ Changelog"]
