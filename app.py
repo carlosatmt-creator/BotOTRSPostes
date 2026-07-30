@@ -516,6 +516,82 @@ class ConfigManager:
 # ==============================================================================
 # 2. O ROBÔ (BACKEND - Selenium Headless Otimizado para Docker)
 # ==============================================================================
+
+# --- IDENTIDADE DOS ITENS SELECIONADOS NO OTRS ---
+# Antes o robô escolhia os itens por POSIÇÃO (contando setas para baixo no
+# dropdown). Isso falhava de um jeito perigoso: se o OTRS ganhasse uma fila
+# nova antes da esperada, a contagem apontava para OUTRO item e o chamado era
+# criado sem erro nenhum, só que na equipe errada. Agora tudo é escolhido pelo
+# NOME; se o item não existir, o robô para com erro claro em vez de chutar.
+#
+# Os valores das <option> de fila vêm no formato "<id>||<caminho>" (ex.
+# "314||DSO::PROJETOS OnNET::CEMIG OnNET"). Casamos só pelo caminho, porque o
+# id numérico pode variar entre instalações do OTRS.
+FILA_POR_EMPRESA = {
+    "OnNet": "DSO::PROJETOS OnNET::CEMIG OnNET",
+    "Sempre": "DSO::PROJETOS::CEMIG",
+}
+
+# Regional (como vem do cidades.json) -> fila ROT do chamado filho.
+# Conferido item a item contra a ordem real do dropdown: o mapa antigo de
+# setas apontava exatamente para estas filas.
+FILA_ROT_POR_REGIONAL = {
+    "Alto Paranaíba": "DSO::ROT::ALTO PARANAIBA",
+    "Central Mineira": "DSO::ROT::CENTRAL MINEIRA",
+    "Centro Oeste": "DSO::ROT::CENTRO OESTE",
+    "Grande BH": "DSO::ROT::GRANDE BH",
+    "Metropolitana 2 - Intersete": "DSO::ROT::METROPOLITANA 2 - INTERSETE",
+    "Metrop. Sub 1": "DSO::ROT::METROPOLITANA SUB 1",
+    "Metrop. Sub 2": "DSO::ROT::METROPOLITANA SUB 2",
+    "Metrop. Sub 3": "DSO::ROT::METROPOLITANA SUB 3",
+    "Noroeste de Minas": "DSO::ROT::NOROESTE DE MINAS",
+    "Oeste de Minas": "DSO::ROT::OESTE DE MINAS",
+    "Sul de Minas": "DSO::ROT::SUL",
+}
+# Antes, regional sem fila mapeada (ex. "São Paulo", das cidades Barueri/Cotia/
+# Maravilhas) caía silenciosamente em NOROESTE DE MINAS - o chamado ia para a
+# equipe errada sem ninguém perceber. Agora o robô para e avisa: é melhor o
+# operador saber na hora do que descobrir depois que o chamado sumiu na fila
+# errada. Para liberar uma regional nova, basta mapeá-la acima.
+
+CLIENTE_BUSCA = "carlos"
+CLIENTE_ESPERADO = "CARLOS AUGUSTO MATIAS"
+SERVICO_PAI = "Troca de Postes"
+SERVICO_FILHO = "Acompanhamento de Manutenção de Postes"
+TIPO_CHAMADO = "Interno"
+SLA_CHAMADO = "5 dias"
+CONTRATO_BUSCA = "dso"
+
+# JS que seleciona uma <option> e avisa o OTRS. O disparo tem que ser via
+# jQuery: os campos "Modernize" do OTRS escondem o <select> real e as
+# atualizações em cascata (Fila -> Serviço -> SLA) escutam o change do jQuery.
+_JS_SELECIONAR_OPTION = """
+const sel = document.querySelector(arguments[0]);
+if (!sel) return {ok: false, erro: 'campo nao encontrado'};
+const alvo = (arguments[1] || '').trim().toLowerCase();
+// Alguns campos (o Serviço do chamado filho) fazem o OTRS abrir um confirm()
+// nativo — "vai sobrescrever o texto, continuar?" — dentro do próprio evento
+// de mudança. Esperar o alerta depois vira corrida: ele aparece no meio da
+// chamada e derruba o Selenium. Respondendo aqui, de forma determinística,
+// o diálogo nem chega a existir. `false` = "Cancelar", que é exatamente o que
+// o robô respondia antes (mantém o texto que já montamos).
+if (arguments[2]) { window.confirm = function () { return false; }; }
+const opcoes = Array.from(sel.options);
+// 1) casa pelo caminho depois de "||" (formato das filas), 2) pelo texto exato,
+// 3) por texto contido - nessa ordem, do mais específico para o mais genérico.
+let op = opcoes.find(o => (o.value || '').split('||').pop().trim().toLowerCase() === alvo)
+      || opcoes.find(o => (o.text  || '').trim().toLowerCase() === alvo)
+      || opcoes.find(o => (o.text  || '').trim().toLowerCase().includes(alvo));
+if (!op) {
+    return {ok: false, erro: 'item nao encontrado',
+            disponiveis: opcoes.map(o => (o.text || '').trim()).filter(Boolean).slice(0, 40)};
+}
+sel.value = op.value;
+if (window.jQuery) { window.jQuery(sel).trigger('change'); }
+else { sel.dispatchEvent(new Event('change', {bubbles: true})); }
+return {ok: true, texto: (op.text || '').trim(), valor: op.value};
+"""
+
 class OTRSRobot:
     def __init__(self, config_manager, status_callback=None):
         self.config = config_manager
@@ -536,32 +612,88 @@ class OTRSRobot:
             logger.warning(f"⚠️ Tempo limite do AJAX atingido ({type(e).__name__}).")
 
     @retry()
-    def selecionar_item(self, nome_campo, seletor_css, texto_busca, num_setas, scroll=False, wait_obj=None):
+    def selecionar_item(self, nome_campo, seletor_select, texto_alvo, wait_obj=None,
+                        timeout_opcoes=20, suprimir_confirm=False):
+        """Seleciona um item de um campo do OTRS pelo NOME (não por posição).
+
+        `seletor_select` é o <select> real por trás do campo (ex. "#Dest"), não
+        o input "_Search" que aparece na tela. Campos que dependem de AJAX
+        (Serviço só carrega depois da Fila, SLA depois do Serviço) começam
+        vazios, então esperamos as opções aparecerem antes de tentar casar.
+        """
         self.log_status(f"📌 Preenchendo {nome_campo}...")
         try:
-            campo = wait_obj.until(EC.element_to_be_clickable((By.CSS_SELECTOR, seletor_css)))
-            if scroll:
-                self.driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", campo)
-                time.sleep(0.5)
-            
+            wait_obj.until(EC.presence_of_element_located((By.CSS_SELECTOR, seletor_select)))
+
+            # Espera o campo ter opções de verdade (mais que o "-" vazio).
+            try:
+                WebDriverWait(self.driver, timeout_opcoes).until(
+                    lambda d: d.execute_script(
+                        "const s=document.querySelector(arguments[0]);"
+                        "return s ? Array.from(s.options).filter(o=>(o.value||'').trim()).length : 0;",
+                        seletor_select) > 0
+                )
+            except TimeoutException:
+                logger.warning(f"⚠️ {nome_campo}: nenhuma opção carregou em {timeout_opcoes}s; tentando mesmo assim.")
+
+            resultado = self.driver.execute_script(
+                _JS_SELECIONAR_OPTION, seletor_select, texto_alvo, suprimir_confirm)
+            if not resultado or not resultado.get("ok"):
+                disponiveis = (resultado or {}).get("disponiveis") or []
+                raise NoSuchElementException(
+                    f"{nome_campo}: não achei '{texto_alvo}' em {seletor_select}. "
+                    f"Opções disponíveis: {disponiveis}"
+                )
+
+            self.log_status(f"✅ OK ({nome_campo}: {resultado.get('texto')})")
+            return resultado.get("texto")
+        except Exception as e:
+            logger.error(f"❌ ERRO em {nome_campo}: {e}")
+            raise
+
+    @retry()
+    def selecionar_cliente(self, texto_busca, nome_esperado, wait_obj):
+        """Escolhe o cliente no autocomplete pelo NOME, não pela posição na lista.
+
+        O campo de cliente não é um <select> - é um autocomplete do jQuery UI,
+        então aqui digitamos e clicamos no item certo da lista suspensa.
+        """
+        self.log_status("📌 Preenchendo CLIENTE...")
+        try:
+            campo = wait_obj.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "#ToCustomer")))
             campo.click()
             time.sleep(0.3)
-            campo.click()
             campo.send_keys(Keys.CONTROL + "a")
             campo.send_keys(Keys.BACKSPACE)
-            time.sleep(0.2)
-            
             campo.send_keys(texto_busca)
-            time.sleep(1.5)
-            
-            for _ in range(num_setas):
-                self.driver.switch_to.active_element.send_keys(Keys.ARROW_DOWN)
-                time.sleep(0.15)
-            
-            self.driver.switch_to.active_element.send_keys(Keys.ENTER)
-            self.log_status(f"✅ OK ({nome_campo})")
+
+            # Espera a lista do autocomplete aparecer com algum item.
+            WebDriverWait(self.driver, 20).until(
+                lambda d: d.execute_script(
+                    "return document.querySelectorAll('ul.ui-autocomplete li').length;") > 0
+            )
+            time.sleep(0.8)  # deixa a lista terminar de montar
+
+            clicado = self.driver.execute_script("""
+                const alvo = (arguments[0] || '').trim().toLowerCase();
+                const itens = Array.from(document.querySelectorAll('ul.ui-autocomplete li'));
+                const achado = itens.find(li => (li.textContent || '').toLowerCase().includes(alvo));
+                if (!achado) {
+                    return {ok: false, disponiveis: itens.map(li => (li.textContent||'').trim().slice(0,60)).slice(0, 25)};
+                }
+                achado.click();
+                return {ok: true, texto: (achado.textContent || '').trim().slice(0, 80)};
+            """, nome_esperado)
+
+            if not clicado or not clicado.get("ok"):
+                raise NoSuchElementException(
+                    f"CLIENTE: não achei '{nome_esperado}' no autocomplete. "
+                    f"Opções: {(clicado or {}).get('disponiveis')}"
+                )
+            self.log_status(f"✅ OK (CLIENTE: {clicado.get('texto')})")
+            return clicado.get("texto")
         except Exception as e:
-            logger.error(f"❌ ERRO em {nome_campo}: {str(e)}")
+            logger.error(f"❌ ERRO em CLIENTE: {e}")
             raise
 
     def _criar_driver(self, headless):
@@ -702,23 +834,27 @@ class OTRSRobot:
             
             # --- C. PREENCHIMENTO DOS CAMPOS ---
             self.log_status("📋 Preenchendo campos dinâmicos do formulário...")
-            self.selecionar_item("CLIENTE", "#ToCustomer", "carlos", 6, wait_obj=wait)
+            self.selecionar_cliente(CLIENTE_BUSCA, CLIENTE_ESPERADO, wait_obj=wait)
             self.esperar_ajax()
-            
-            setas_fila = 3 if dados["empresa"] == "Sempre" else 5
-            self.selecionar_item("FILA", "#Dest_Search", "cemig", setas_fila, wait_obj=wait)
+
+            fila_empresa = FILA_POR_EMPRESA.get(dados["empresa"])
+            if not fila_empresa:
+                raise NoSuchElementException(
+                    f"Empresa '{dados['empresa']}' não tem fila mapeada em FILA_POR_EMPRESA."
+                )
+            self.selecionar_item("FILA", "#Dest", fila_empresa, wait_obj=wait)
             self.esperar_ajax()
-            
-            self.selecionar_item("SERVIÇO", "#ServiceID_Search", "troca", 4, wait_obj=wait)
+
+            self.selecionar_item("SERVIÇO", "#ServiceID", SERVICO_PAI, wait_obj=wait)
             self.esperar_ajax()
-            
-            self.selecionar_item("TIPO", "#TypeID_Search", "inter", 1, wait_obj=wait)
+
+            self.selecionar_item("TIPO", "#TypeID", TIPO_CHAMADO, wait_obj=wait)
             self.esperar_ajax()
-            
-            self.selecionar_item("SLA", "#SLAID_Search", "5", 1, wait_obj=wait)
+
+            self.selecionar_item("SLA", "#SLAID", SLA_CHAMADO, wait_obj=wait)
             self.esperar_ajax()
-            
-            self.selecionar_item("CONTRATO", "#DynamicField_CustomerContract_Search", "dso", 1, scroll=True, wait_obj=wait)
+
+            self.selecionar_item("CONTRATO", "#DynamicField_CustomerContract", CONTRATO_BUSCA, wait_obj=wait)
             self.esperar_ajax()
             
             # --- D. ASSUNTO E TEXTO ---
@@ -814,43 +950,38 @@ class OTRSRobot:
 
             # --- I. FILA DO CHAMADO FILHO ---
             self.log_status("📋 Selecionando a Fila do Chamado Filho...")
-            mapa_setas_regionais = {
-                "Alto Paranaíba": 1, "Central Mineira": 3, "Centro Oeste": 4, "Grande BH": 6,
-                "Metropolitana 2 - Intersete": 7, "Metrop. Sub 1": 8, "Metrop. Sub 2": 9,
-                "Metrop. Sub 3": 10, "Noroeste de Minas": 12, "Oeste de Minas": 13, "Sul de Minas": 14
-            }
             regional_atual = dados.get('regiao', '')
-            setas_adicionais = mapa_setas_regionais.get(regional_atual, 12)
+            fila_filho = FILA_ROT_POR_REGIONAL.get(regional_atual)
+            if not fila_filho:
+                raise NoSuchElementException(
+                    f"A regional '{regional_atual}' não tem fila ROT mapeada, então o chamado "
+                    f"filho iria para a equipe errada. O chamado pai já foi criado. "
+                    f"Mapeie essa regional em FILA_ROT_POR_REGIONAL. "
+                    f"Regionais disponíveis: {sorted(FILA_ROT_POR_REGIONAL)}"
+                )
 
-            campo_fila_filho = wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "#Dest_Search")))
-            campo_fila_filho.click()
-            campo_fila_filho.send_keys(Keys.CONTROL + "a")
-            campo_fila_filho.send_keys(Keys.BACKSPACE)
-            campo_fila_filho.send_keys("ROT")
-            time.sleep(2.0)
-            
-            for _ in range(7):
-                self.driver.switch_to.active_element.send_keys(Keys.ARROW_DOWN)
-                time.sleep(0.1)
-            self.driver.switch_to.active_element.send_keys(Keys.ARROW_RIGHT)
-            time.sleep(2.0)
-            
-            for _ in range(setas_adicionais):
-                self.driver.switch_to.active_element.send_keys(Keys.ARROW_DOWN)
-                time.sleep(0.1)
-            self.driver.switch_to.active_element.send_keys(Keys.ENTER)
+            self.selecionar_item("FILA", "#Dest", fila_filho, wait_obj=wait)
             self.esperar_ajax()
 
             # --- J. CAMPOS CHAMADO FILHO ---
             self.log_status("📋 Preenchendo campos do Chamado Filho...")
-            self.selecionar_item("SERVIÇO", "#ServiceID_Search", "poste", 4, wait_obj=wait)
+            # suprimir_confirm: aqui o OTRS abre o confirm() de "sobrescrever o
+            # texto". Respondemos "não" dentro do próprio JS (ver comentário em
+            # _JS_SELECIONAR_OPTION), então nenhum alerta nativo chega a abrir.
+            self.selecionar_item("SERVIÇO", "#ServiceID", SERVICO_FILHO,
+                                 wait_obj=wait, suprimir_confirm=True)
             self.esperar_ajax()
-            
-            wait.until(EC.alert_is_present())
-            self.driver.switch_to.alert.dismiss()
-            self.esperar_ajax()
-            
-            self.selecionar_item("SLA", "#SLAID_Search", "5", 1, wait_obj=wait)
+
+            # Rede de segurança: se em alguma versão do OTRS o alerta ainda
+            # escapar, tratamos aqui em vez de deixar quebrar a execução.
+            try:
+                WebDriverWait(self.driver, 3).until(EC.alert_is_present())
+                self.driver.switch_to.alert.dismiss()
+                self.esperar_ajax()
+            except TimeoutException:
+                pass
+
+            self.selecionar_item("SLA", "#SLAID", SLA_CHAMADO, wait_obj=wait)
             self.esperar_ajax()
 
             # --- K. FINALIZAR E ENVIAR ---
@@ -911,7 +1042,7 @@ if st.session_state.get("_ultimo_sucesso_msg"):
     st.toast(st.session_state.pop("_ultimo_sucesso_msg"), icon="🎉")
 
 st.title("🔧 SOLICITAÇÃO DE POSTES")
-st.caption("Automação OTRS — Postes v1.6.2")
+st.caption("Automação OTRS — Postes v1.7.0")
 
 tab_solicitacao, tab_historico, tab_config, tab_changelog = st.tabs(
     ["📝 Formulário de Solicitação", "📜 Histórico", "⚙️ Parâmetros do .env", "🗒️ Changelog"]

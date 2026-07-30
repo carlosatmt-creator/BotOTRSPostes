@@ -63,7 +63,20 @@
 - [x] Remover a coluna "Estado no OTRS" (redundante), com toggle opcional para reexibi-la
 - [x] Corrigir "última verificação" para mostrar o carimbo mais recente
 
+### Robustez do robô: seleção por nome (v1.7.0)
+- [x] Descobrir que os campos "Modernize" do OTRS escondem um `<select>` real
+- [x] Mapear as 14 filas ROT e conferir 1:1 contra o antigo `mapa_setas_regionais`
+- [x] Trocar `num_setas` por seleção pelo nome da `<option>` (fila, serviço, tipo, SLA, contrato)
+- [x] Trocar as 6 setas do autocomplete de cliente por clique no item correspondente
+- [x] Falhar com erro claro (listando as opções) quando o item não existir
+- [x] Bloquear regional sem fila ROT mapeada, em vez de mandar para NOROESTE DE MINAS calado
+- [x] Resolver o `confirm()` do serviço do filho sem corrida com o alerta
+- [x] Teste real: criar chamado e comparar campo a campo com um gerado pelo código antigo
+
 ## 🔜 Backlog
+
+- [ ] Definir a fila ROT correta para a regional "São Paulo" (Barueri, Cotia, Maravilhas) — hoje bloqueia de propósito
+- [ ] Centralizar os demais seletores CSS fixos (`#Subject`, `#submitRichText`, iframe do editor) num só bloco
 
 - [ ] Filtro por período (data) na aba Histórico, se o volume crescer muito
 - [ ] Validar o recurso de WhatsApp também na empresa Sempre (hoje só testado na OnNet)

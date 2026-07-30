@@ -5,6 +5,23 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.7.0] — 2026-07-30
+
+### Alterado
+- **Seleção de campos do OTRS agora é por nome, não por posição.** O robô escolhia fila, serviço, tipo, SLA e contrato contando setas para baixo no dropdown (`num_setas`, `mapa_setas_regionais`). Isso falhava de forma perigosa: bastava o OTRS ganhar uma fila nova antes da esperada para a contagem apontar para **outro item** — e o chamado era criado sem erro nenhum, só que na equipe errada. Agora cada item é localizado pelo seu nome na `<option>` correspondente.
+- Fila do chamado filho passou a usar o mapa `FILA_ROT_POR_REGIONAL` (regional → fila ROT) no lugar da navegação por setas + `ARROW_RIGHT`. O mapeamento foi conferido item a item contra a ordem real do dropdown: aponta exatamente para as mesmas filas de antes.
+- Cliente deixou de ser escolhido por 6 setas no autocomplete; agora clica no item cujo texto corresponde ao cliente esperado.
+- Quando um item não existe, o robô **para com erro claro listando as opções disponíveis**, em vez de selecionar o vizinho.
+
+### Corrigido
+- Regional sem fila ROT mapeada (caso de "São Paulo": Barueri, Cotia, Maravilhas) ia silenciosamente para NOROESTE DE MINAS. Agora a automação para e avisa qual regional falta mapear.
+- O `confirm()` do OTRS ao trocar o serviço do chamado filho ("irá sobrescrever qualquer texto") era tratado esperando o alerta aparecer, o que virava uma corrida. Agora é respondido de forma determinística dentro do próprio evento — mesma resposta de antes ("Cancelar", preservando o texto).
+
+### Notas técnicas
+- Os campos "Modernize" do OTRS escondem um `<select>` real; a seleção é feita nele e o `change` é disparado via jQuery, que é o que mantém as atualizações em cascata (Fila → Serviço → SLA) funcionando.
+- Filas são casadas pelo caminho após o `||` no valor da opção (ex. `314||DSO::PROJETOS OnNET::CEMIG OnNET`), ignorando o id numérico, que varia entre instalações.
+- Validado criando chamados reais e comparando campo a campo com um chamado gerado pelo código anterior: fila, serviço, tipo e SLA idênticos no pai e no filho.
+
 ## [1.6.2] — 2026-07-30
 
 ### Adicionado
@@ -105,6 +122,7 @@ e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - Formulário de solicitação, execução do fluxo pai + filho, anexo de imagens e painel de parâmetros do `.env`.
 
 [1.6.2]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.6.2
+[1.7.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.7.0
 [1.6.1]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.6.1
 [1.6.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.6.0
 [1.5.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.5.0
