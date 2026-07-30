@@ -67,13 +67,44 @@ def limpar_logs_antigos(dias=30):
     except Exception:
         pass  # limpeza de log nunca deve impedir o app de iniciar
 
+# As imagens anexadas são gravadas em temp_uploads/ e apagadas no fim de cada
+# automação - mas só quando ela termina. Se falhar no meio (ou o container
+# reiniciar), os arquivos ficam para sempre: o servidor já tinha 65 arquivos /
+# 57MB acumulados. Como só servem durante a execução, qualquer coisa com mais
+# de algumas horas é resíduo garantido.
+TEMP_UPLOADS_DIR = os.path.join(BASE_DIR, "temp_uploads")
+
+def limpar_uploads_antigos(horas=24):
+    """Remove anexos temporários órfãos, deixados por execuções interrompidas."""
+    limite = datetime.now() - timedelta(hours=horas)
+    removidos = 0
+    try:
+        if not os.path.isdir(TEMP_UPLOADS_DIR):
+            return 0
+        for nome in os.listdir(TEMP_UPLOADS_DIR):
+            caminho = os.path.join(TEMP_UPLOADS_DIR, nome)
+            try:
+                if os.path.isfile(caminho) and datetime.fromtimestamp(os.path.getmtime(caminho)) < limite:
+                    os.remove(caminho)
+                    removidos += 1
+            except OSError:
+                continue  # arquivo em uso por outra execução: deixa para a próxima
+    except Exception:
+        pass  # limpeza nunca pode impedir o app de iniciar
+    return removidos
+
 root_logger = logging.getLogger()
+# Definido fora do if: o bloco abaixo só roda na 1ª execução do processo, mas o
+# Streamlit reexecuta o script inteiro a cada interação e a variável precisa
+# existir sempre (senão os reruns quebram com NameError).
+_uploads_removidos = 0
 if not root_logger.handlers:
     # Streamlit reexecuta o script inteiro a cada interação do usuário. Sem essa
     # checagem, cada rerun criava um arquivo de log novo (vazio) e vazava o
     # handler anterior, nunca fechado. Configurando só na 1ª vez do processo,
     # fica 1 log por execução do app - evita acumular lixo em disco no servidor.
     limpar_logs_antigos()
+    _uploads_removidos = limpar_uploads_antigos()
     log_file = os.path.join(LOG_DIR, f"bot_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log")
     # RotatingFileHandler com teto de tamanho: um log verboso descontrolado já
     # gerou um arquivo de >18GB e lotou o disco do servidor (100% cheio,
@@ -92,6 +123,10 @@ if not root_logger.handlers:
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG if _modo_debug else logging.INFO)
+
+# A limpeza roda antes do logger existir, então o resultado é registrado aqui.
+if _uploads_removidos:
+    logger.info(f"🧹 {_uploads_removidos} anexo(s) temporário(s) órfão(s) removido(s) de temp_uploads/.")
 
 # --- CARREGAMENTO DE CIDADES (arquivo externo cidades.json) ---
 # As listas de cidades por empresa ficam em cidades.json, na mesma pasta deste
@@ -807,6 +842,12 @@ class OTRSRobot:
         senha = self.config.get("SENHA", "")
         headless = str(self.config.get("MODO_HEADLESS", "True")).strip().lower() in ("true", "1", "yes", "sim")
 
+        # Guardado fora do try: se algo estourar depois do chamado pai já ter
+        # sido criado, precisamos devolver o número dele mesmo assim. Caso
+        # contrário o chamado existe no OTRS e ninguém fica sabendo - foi o que
+        # gerou chamados órfãos, criados e invisíveis para o histórico.
+        num_chamado = None
+
         try:
             erros = validar_dados(dados)
             if erros:
@@ -946,12 +987,25 @@ class OTRSRobot:
             self.esperar_ajax()
 
             # --- G. OPÇÃO DIVIDIR ---
+            # Procurado pela ESTRUTURA do link, não pelo texto: "Dividir" vira
+            # "Split" se o idioma do agente no OTRS mudar, e o robô quebrava no
+            # meio (deixando o pai criado e órfão). O link de divisão é o único
+            # que aponta para AgentTicketPhone carregando LinkTicketID.
             self.log_status("✂️ Localizando a opção 'Dividir'...")
-            try:
-                wait.until(EC.element_to_be_clickable((By.LINK_TEXT, "Dividir"))).click()
-            except Exception as e:
-                logger.info(f"Link exato 'Dividir' não encontrado ({type(e).__name__}), tentando correspondência parcial...")
-                wait.until(EC.element_to_be_clickable((By.PARTIAL_LINK_TEXT, "Dividir"))).click()
+            seletores_dividir = [
+                (By.CSS_SELECTOR, 'a[href*="Action=AgentTicketPhone"][href*="LinkTicketID="]'),
+                (By.LINK_TEXT, "Dividir"),          # reserva, caso a URL mude
+                (By.PARTIAL_LINK_TEXT, "Dividir"),
+            ]
+            for pos, (tipo, seletor) in enumerate(seletores_dividir, start=1):
+                try:
+                    wait_nav.until(EC.element_to_be_clickable((tipo, seletor))).click()
+                    break
+                except Exception as e:
+                    if pos == len(seletores_dividir):
+                        logger.error("❌ Nenhum seletor encontrou o link 'Dividir'.")
+                        raise
+                    logger.info(f"Seletor de 'Dividir' #{pos} não serviu ({type(e).__name__}); tentando o próximo.")
             self.esperar_ajax()
 
             # --- H. CONFIRMAR DIVISÃO NO MODAL ---
@@ -1020,7 +1074,13 @@ class OTRSRobot:
         except Exception as e:
             logger.error(f"❌ Erro crítico: {str(e)}", exc_info=True)
             self.log_status(f"❌ Erro crítico na execução: {str(e)}")
-            return False, None, None
+            if num_chamado:
+                # O pai chegou a ser criado antes da falha: devolvemos o número
+                # para quem chamou registrar no histórico. Sem isso o chamado
+                # fica existindo no OTRS sem ninguém saber.
+                logger.warning(f"⚠️ Chamado pai {num_chamado} foi criado, mas o processo falhou depois.")
+                self.log_status(f"⚠️ Atenção: o chamado pai {num_chamado} JÁ FOI CRIADO no OTRS.")
+            return False, num_chamado, None
         finally:
             if self.driver:
                 try: self.driver.quit()
@@ -1055,7 +1115,7 @@ if st.session_state.get("_ultimo_sucesso_msg"):
     st.toast(st.session_state.pop("_ultimo_sucesso_msg"), icon="🎉")
 
 st.title("🔧 SOLICITAÇÃO DE POSTES")
-st.caption("Automação OTRS — Postes v1.7.1")
+st.caption("Automação OTRS — Postes v1.8.0")
 
 tab_solicitacao, tab_historico, tab_config, tab_changelog = st.tabs(
     ["📝 Formulário de Solicitação", "📜 Histórico", "⚙️ Parâmetros do .env", "🗒️ Changelog"]
@@ -1190,6 +1250,16 @@ with tab_solicitacao:
                             status_cb=render_status,
                         )
                     st.success("🎉 Processo concluído com êxito! Os chamados foram abertos e divididos corretamentes no OTRS.")
+                elif chamado_pai:
+                    # Falhou DEPOIS de criar o pai. O chamado existe no OTRS, então
+                    # registramos assim mesmo (sem filho) - senão vira um chamado
+                    # órfão, aberto de verdade e invisível para o histórico.
+                    salvar_chamado_historico(dados_input["assunto"], chamado_pai, None)
+                    st.error(
+                        f"❌ A automação falhou **depois** de criar o chamado pai.\n\n"
+                        f"⚠️ O chamado **{chamado_pai}** JÁ EXISTE no OTRS e ficou **sem o chamado filho** — "
+                        f"registrei no Histórico para não se perder. Conclua ou cancele ele manualmente."
+                    )
                 else:
                     st.error("❌ A automação falhou. Verifique os logs gerados na tela para identificar o ponto crítico.")
 

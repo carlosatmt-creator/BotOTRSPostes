@@ -5,6 +5,17 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.8.0] — 2026-07-30
+
+### Corrigido
+- **Chamado pai órfão deixava de ser registrado.** Se a automação falhasse *depois* de criar o chamado pai (por exemplo no preenchimento do filho), o chamado já existia no OTRS mas o histórico só gravava em caso de sucesso total — ou seja, ficavam chamados reais e abertos que o app desconhecia. Agora `executar()` devolve o número do pai mesmo em caso de falha, a solicitação é registrada no Histórico (sem filho) e a tela avisa explicitamente que o chamado precisa ser concluído ou cancelado à mão.
+- **O link "Dividir" dependia do idioma do OTRS.** Era localizado por `LINK_TEXT("Dividir")`; bastava um agente trocar a própria preferência de idioma para o robô quebrar no meio do fluxo — justamente o cenário que gera órfãos. Agora é localizado pela estrutura do link (`Action=AgentTicketPhone` + `LinkTicketID=`, que não mudam com o idioma), mantendo a busca por texto apenas como reserva.
+- **`temp_uploads/` crescia sem limite.** Os anexos só eram apagados no fim de uma execução bem-sucedida; execuções interrompidas deixavam resíduo permanente (havia **65 arquivos / 57 MB** acumulados no servidor). Passa a existir uma limpeza na inicialização que remove anexos com mais de 24h — arquivos recentes são preservados, para não afetar automações em andamento.
+
+### Notas técnicas
+- O seletor do "Dividir" foi confirmado no OTRS real antes da troca: o link **não** tem `Subaction=Split` (o palpite óbvio); a assinatura correta é `Action=AgentTicketPhone` carregando `LinkTicketID`.
+- Validado com chamado real criado de ponta a ponta após as três correções.
+
 ## [1.7.1] — 2026-07-30
 
 ### Corrigido
@@ -132,6 +143,7 @@ e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - Formulário de solicitação, execução do fluxo pai + filho, anexo de imagens e painel de parâmetros do `.env`.
 
 [1.6.2]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.6.2
+[1.8.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.8.0
 [1.7.1]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.7.1
 [1.7.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.7.0
 [1.6.1]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.6.1

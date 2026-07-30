@@ -73,6 +73,11 @@
 - [x] Resolver o `confirm()` do serviço do filho sem corrida com o alerta
 - [x] Teste real: criar chamado e comparar campo a campo com um gerado pelo código antigo
 
+### Robustez: órfãos, idioma e disco (v1.8.0)
+- [x] Registrar o chamado pai no histórico quando a automação falha depois de criá-lo
+- [x] Localizar o link "Dividir" pela estrutura do href, não pelo texto (independe do idioma do OTRS)
+- [x] Limpeza automática de `temp_uploads/` (anexos órfãos com mais de 24h)
+
 ## 🔜 Backlog
 
 - [ ] Definir a fila ROT correta para a regional "São Paulo" (Barueri, Cotia, Maravilhas) — hoje bloqueia de propósito
@@ -88,6 +93,6 @@
 - [ ] Deploy por chave SSH em vez de senha; senha do painel admin com hash
 - [ ] Centralizar seletores CSS e contagens de setas (`num_setas`, regionais)
 - [ ] Testes automatizados de `validar_dados()` e da camada de histórico
-- [ ] Retenção/limpeza automática de `temp_uploads` e do histórico
+- [ ] Retenção/limpeza automática do histórico (a de `temp_uploads` saiu na v1.8.0)
 - [ ] Healthcheck do container + alerta de disco cheio
 - [ ] Paginação/filtro/busca na aba Histórico
