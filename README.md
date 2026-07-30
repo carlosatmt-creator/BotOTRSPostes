@@ -51,4 +51,4 @@ Copie `env.example` para `.env`. Os campos principais:
 
 ## Versões
 
-Veja o [CHANGELOG](CHANGELOG.md). Versão atual: **v1.7.0**.
+Veja o [CHANGELOG](CHANGELOG.md). Versão atual: **v1.7.1**.

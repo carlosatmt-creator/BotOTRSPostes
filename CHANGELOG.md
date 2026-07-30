@@ -5,6 +5,16 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.7.1] — 2026-07-30
+
+### Corrigido
+- **Chamados da empresa Sempre falhavam na v1.7.0**: o nome do serviço estava fixo como *"Troca de Postes"* (plural), que é como a OnNet chama. Na Sempre o serviço é *"Troca de Poste"* (singular) — cada fila tem seu próprio catálogo. Agora o serviço vem de `SERVICO_PAI_POR_EMPRESA`, por empresa.
+
+### Notas técnicas
+- A diferença só apareceu porque a v1.7.0 passou a exigir o nome exato: o código antigo buscava por "troca" e contava setas, então mascarava a divergência entre os dois catálogos.
+- Validado contra um chamado Sempre real criado pelo código antigo (Igarapé): fila `DSO::PROJETOS::CEMIG`, serviço `...PEM::CEMIG::Troca de Poste` e SLA `5 dias úteis` — todos idênticos aos do chamado gerado pelo código novo.
+- O mapa `FILA_ROT_POR_REGIONAL` também ganhou confirmação por dado real: o chamado de Igarapé (regional "Metrop. Sub 1") está na fila `DSO::ROT::METROPOLITANA SUB 1`, exatamente como o mapa define.
+
 ## [1.7.0] — 2026-07-30
 
 ### Alterado
@@ -122,6 +132,7 @@ e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - Formulário de solicitação, execução do fluxo pai + filho, anexo de imagens e painel de parâmetros do `.env`.
 
 [1.6.2]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.6.2
+[1.7.1]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.7.1
 [1.7.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.7.0
 [1.6.1]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.6.1
 [1.6.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.6.0

@@ -556,7 +556,15 @@ FILA_ROT_POR_REGIONAL = {
 
 CLIENTE_BUSCA = "carlos"
 CLIENTE_ESPERADO = "CARLOS AUGUSTO MATIAS"
-SERVICO_PAI = "Troca de Postes"
+
+# Cada fila tem seu próprio catálogo de serviços, e os nomes NÃO são iguais
+# entre as empresas: na OnNet é "Troca de Postes" (plural) e na Sempre é
+# "Troca de Poste" (singular). O código antigo não percebia isso porque
+# buscava só por "troca" e contava setas.
+SERVICO_PAI_POR_EMPRESA = {
+    "OnNet": "Troca de Postes",
+    "Sempre": "Troca de Poste",
+}
 SERVICO_FILHO = "Acompanhamento de Manutenção de Postes"
 TIPO_CHAMADO = "Interno"
 SLA_CHAMADO = "5 dias"
@@ -845,7 +853,12 @@ class OTRSRobot:
             self.selecionar_item("FILA", "#Dest", fila_empresa, wait_obj=wait)
             self.esperar_ajax()
 
-            self.selecionar_item("SERVIÇO", "#ServiceID", SERVICO_PAI, wait_obj=wait)
+            servico_pai = SERVICO_PAI_POR_EMPRESA.get(dados["empresa"])
+            if not servico_pai:
+                raise NoSuchElementException(
+                    f"Empresa '{dados['empresa']}' não tem serviço mapeado em SERVICO_PAI_POR_EMPRESA."
+                )
+            self.selecionar_item("SERVIÇO", "#ServiceID", servico_pai, wait_obj=wait)
             self.esperar_ajax()
 
             self.selecionar_item("TIPO", "#TypeID", TIPO_CHAMADO, wait_obj=wait)
@@ -1042,7 +1055,7 @@ if st.session_state.get("_ultimo_sucesso_msg"):
     st.toast(st.session_state.pop("_ultimo_sucesso_msg"), icon="🎉")
 
 st.title("🔧 SOLICITAÇÃO DE POSTES")
-st.caption("Automação OTRS — Postes v1.7.0")
+st.caption("Automação OTRS — Postes v1.7.1")
 
 tab_solicitacao, tab_historico, tab_config, tab_changelog = st.tabs(
     ["📝 Formulário de Solicitação", "📜 Histórico", "⚙️ Parâmetros do .env", "🗒️ Changelog"]
