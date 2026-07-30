@@ -175,6 +175,14 @@ def obter_caminho_chromedriver():
     # Docker/ZimaOS onde a saída de rede pode ser restrita ou lenta.
     return ChromeDriverManager().install()
 
+class ItemNaoEncontrado(Exception):
+    """O item pedido não existe na lista do OTRS (fila, serviço, cliente...).
+
+    Fica de fora dos tipos que o `retry` repete de propósito: se a opção não
+    está no dropdown, tentar de novo não muda nada - só multiplica o tempo até
+    o operador ver o erro. Diferente de um timeout, que costuma ser transitório.
+    """
+
 def retry(max_attempts=None, delay=None):
     def decorator(func):
         @wraps(func)
@@ -227,6 +235,67 @@ def validar_dados(dados):
 # Usar apenas st.session_state não funciona como trava: um F5 no navegador
 # cria uma sessão nova e zera o contador. Persistindo em arquivo, o bloqueio
 # sobrevive a reloads da página e a reinícios do processo do Streamlit.
+# --- TRAVA DE EXECUÇÃO ÚNICA DA AUTOMAÇÃO ---
+# Cada execução abre um Chrome inteiro. Dois operadores clicando "Iniciar" ao
+# mesmo tempo levantavam dois navegadores no servidor (que é compartilhado com
+# vários outros serviços) e ainda usavam a mesma sessão do OTRS em paralelo.
+# A trava é um arquivo porque precisa valer entre sessões diferentes do
+# Streamlit - `session_state` é por usuário e não serviria.
+AUTOMACAO_LOCK_FILE = os.path.join(LOG_DIR, ".automacao_em_andamento.json")
+# Uma execução normal leva ~2-4 min. Passou disso, presumimos que morreu (queda
+# do container, erro fatal) e liberamos - senão uma falha travaria o app para
+# sempre, o que seria pior que o problema original.
+AUTOMACAO_LOCK_TIMEOUT_MIN = 15
+
+def _ler_lock_automacao():
+    try:
+        with open(AUTOMACAO_LOCK_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return None
+
+def adquirir_lock_automacao(quem="operador"):
+    """Tenta reservar a automação. Devolve (conseguiu, info_do_dono_atual)."""
+    if os.path.exists(AUTOMACAO_LOCK_FILE):
+        atual = _ler_lock_automacao()
+        obsoleta = True
+        if atual:
+            try:
+                inicio = datetime.fromisoformat(atual.get("inicio", ""))
+                if agora_br() - inicio < timedelta(minutes=AUTOMACAO_LOCK_TIMEOUT_MIN):
+                    return False, atual  # execução de verdade em andamento
+                logger.warning("⚠️ Trava de automação expirada (execução anterior não terminou); liberando.")
+            except (ValueError, TypeError):
+                logger.warning("⚠️ Trava de automação com data inválida; liberando.")
+        else:
+            logger.warning("⚠️ Trava de automação ilegível/corrompida; liberando.")
+        if obsoleta:
+            # Precisa apagar de fato: o O_EXCL abaixo falha se o arquivo existir,
+            # e sem isso uma execução que morreu travaria o app até o timeout.
+            liberar_lock_automacao()
+
+    try:
+        # O_EXCL torna a criação atômica: se dois cliques chegarem juntos, só um
+        # cria o arquivo e o outro recebe FileExistsError.
+        fd = os.open(AUTOMACAO_LOCK_FILE, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"inicio": agora_br().isoformat(), "quem": quem}, f)
+        return True, None
+    except FileExistsError:
+        return False, _ler_lock_automacao()
+    except OSError as e:
+        # Não conseguir criar a trava não pode impedir o trabalho de acontecer.
+        logger.warning(f"⚠️ Não foi possível criar a trava de automação ({e}); seguindo sem ela.")
+        return True, None
+
+def liberar_lock_automacao():
+    try:
+        os.remove(AUTOMACAO_LOCK_FILE)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        logger.warning(f"⚠️ Não foi possível remover a trava de automação: {e}")
+
 LOCKOUT_FILE = os.path.join(BASE_DIR, ".painel_lockout.json")
 LOCKOUT_MAX_TENTATIVAS = 5
 LOCKOUT_DURACAO_MINUTOS = 15
@@ -640,6 +709,36 @@ class OTRSRobot:
         self.config = config_manager
         self.status_callback = status_callback
         self.driver = None
+        # URL base do index.pl, capturada no login e usada depois para o logout.
+        self.base_index = None
+
+    def _fazer_logout(self):
+        """Encerra a sessão no OTRS. Best-effort - nunca atrapalha o encerramento.
+
+        Fechar só o navegador NÃO derruba a sessão: ela fica pendurada no
+        servidor até expirar por inatividade. Como o OTRS limita sessões
+        simultâneas por usuário, acumular sessões acaba fazendo os próximos
+        logins serem recusados com "Limite de sessão por usuário atingido".
+        """
+        if not self.driver or not self.base_index:
+            return
+        try:
+            # Precisa CLICAR no link da página, não montar a URL na mão: o Znuny
+            # exige um ChallengeToken na querystring e recusa o logout sem ele
+            # ("Ocorreu um erro"), deixando a sessão pendurada assim mesmo.
+            # Procurado pelo href (e não pelo texto "Sair") para não depender
+            # do idioma configurado no OTRS.
+            links = self.driver.find_elements(By.CSS_SELECTOR, 'a[href*="Action=Logout"]')
+            if not links:
+                logger.warning("⚠️ Link de logout não encontrado; a sessão vai expirar sozinha.")
+                return
+            self.driver.execute_script("arguments[0].click();", links[0])
+            WebDriverWait(self.driver, 10).until(
+                EC.presence_of_element_located((By.CSS_SELECTOR, "#User"))
+            )
+            logger.info("Sessão do OTRS encerrada (logout explícito).")
+        except Exception as e:
+            logger.warning(f"⚠️ Não foi possível encerrar a sessão do OTRS: {e}")
 
     def log_status(self, msg):
         if self.status_callback:
@@ -683,7 +782,7 @@ class OTRSRobot:
                 _JS_SELECIONAR_OPTION, seletor_select, texto_alvo, suprimir_confirm)
             if not resultado or not resultado.get("ok"):
                 disponiveis = (resultado or {}).get("disponiveis") or []
-                raise NoSuchElementException(
+                raise ItemNaoEncontrado(
                     f"{nome_campo}: não achei '{texto_alvo}' em {seletor_select}. "
                     f"Opções disponíveis: {disponiveis}"
                 )
@@ -729,7 +828,7 @@ class OTRSRobot:
             """, nome_esperado)
 
             if not clicado or not clicado.get("ok"):
-                raise NoSuchElementException(
+                raise ItemNaoEncontrado(
                     f"CLIENTE: não achei '{nome_esperado}' no autocomplete. "
                     f"Opções: {(clicado or {}).get('disponiveis')}"
                 )
@@ -765,7 +864,8 @@ class OTRSRobot:
         self.driver.find_element(By.CSS_SELECTOR, "#Password").send_keys(senha)
         self.driver.find_element(By.CSS_SELECTOR, "#LoginButton").click()
         wait_login.until(EC.presence_of_element_located((By.CSS_SELECTOR, "#nav-Tickets")))
-        return self.driver.current_url.split("?")[0]
+        self.base_index = self.driver.current_url.split("?")[0]
+        return self.base_index
 
     def consultar_status_chamados(self, numeros):
         """Consulta o estado atual de cada chamado no OTRS. SOMENTE LEITURA.
@@ -826,6 +926,7 @@ class OTRSRobot:
             self.log_status(f"❌ Erro ao consultar status: {e}")
             return resultados
         finally:
+            self._fazer_logout()
             if self.driver:
                 try:
                     self.driver.quit()
@@ -871,6 +972,7 @@ class OTRSRobot:
                 self.driver.find_element(By.CSS_SELECTOR, "#Password").send_keys(senha)
                 self.driver.find_element(By.CSS_SELECTOR, "#LoginButton").click()
                 wait_login.until(EC.presence_of_element_located((By.CSS_SELECTOR, "#nav-Tickets")))
+                self.base_index = self.driver.current_url.split("?")[0]
                 self.log_status("✅ Login efetuado com sucesso!")
             except TimeoutException:
                 self.log_status("❌ Falha no Login. Verifique as credenciais.")
@@ -888,7 +990,7 @@ class OTRSRobot:
 
             fila_empresa = FILA_POR_EMPRESA.get(dados["empresa"])
             if not fila_empresa:
-                raise NoSuchElementException(
+                raise ItemNaoEncontrado(
                     f"Empresa '{dados['empresa']}' não tem fila mapeada em FILA_POR_EMPRESA."
                 )
             self.selecionar_item("FILA", "#Dest", fila_empresa, wait_obj=wait)
@@ -896,7 +998,7 @@ class OTRSRobot:
 
             servico_pai = SERVICO_PAI_POR_EMPRESA.get(dados["empresa"])
             if not servico_pai:
-                raise NoSuchElementException(
+                raise ItemNaoEncontrado(
                     f"Empresa '{dados['empresa']}' não tem serviço mapeado em SERVICO_PAI_POR_EMPRESA."
                 )
             self.selecionar_item("SERVIÇO", "#ServiceID", servico_pai, wait_obj=wait)
@@ -1009,10 +1111,29 @@ class OTRSRobot:
             self.esperar_ajax()
 
             # --- H. CONFIRMAR DIVISÃO NO MODAL ---
+            # Antes: sleep(2) fixo, clique via jQuery ($) e sleep(3) fixo. Agora
+            # esperamos o botão aparecer de fato (em vez de torcer para 2s dar) e
+            # clicamos sem depender do jQuery global, que some se o OTRS trocar
+            # de biblioteca. O clique nativo dispara os handlers do OTRS
+            # normalmente, inclusive os registrados via jQuery.
             self.log_status("💥 Confirmando a divisão do chamado no modal...")
-            time.sleep(2)
-            self.driver.execute_script("$('#SplitSubmit').click();")
-            time.sleep(3)
+            wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, "#SplitSubmit")))
+            clicou = self.driver.execute_script("""
+                const b = document.querySelector('#SplitSubmit');
+                if (!b) return false;
+                b.click();
+                return true;
+            """)
+            if not clicou:
+                raise ItemNaoEncontrado("Botão de confirmar divisão (#SplitSubmit) não encontrado no modal.")
+            # A divisão troca de página; esperar o formulário do filho carregar é
+            # a condição real - o sleep(3) só chutava esse tempo.
+            try:
+                WebDriverWait(self.driver, timeout_padrao).until(
+                    EC.presence_of_element_located((By.CSS_SELECTOR, "#Dest"))
+                )
+            except TimeoutException:
+                logger.warning("⚠️ Formulário do chamado filho demorou a aparecer; seguindo mesmo assim.")
             self.esperar_ajax()
 
             # --- I. FILA DO CHAMADO FILHO ---
@@ -1020,7 +1141,7 @@ class OTRSRobot:
             regional_atual = dados.get('regiao', '')
             fila_filho = FILA_ROT_POR_REGIONAL.get(regional_atual)
             if not fila_filho:
-                raise NoSuchElementException(
+                raise ItemNaoEncontrado(
                     f"A regional '{regional_atual}' não tem fila ROT mapeada, então o chamado "
                     f"filho iria para a equipe errada. O chamado pai já foi criado. "
                     f"Mapeie essa regional em FILA_ROT_POR_REGIONAL. "
@@ -1052,9 +1173,13 @@ class OTRSRobot:
             self.esperar_ajax()
 
             # --- K. FINALIZAR E ENVIAR ---
-            self.log_status("⏳ Aguardando 5 segundos regulamentares...")
-            time.sleep(5.0)
-            btn_enviar_filho = wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, "#submitRichText")))
+            # O sleep(5) fixo daqui existia para "deixar o formulário assentar".
+            # A condição real é o botão de envio estar clicável e não haver AJAX
+            # pendente - com o sleep fixo, num dia lento 5s não bastava e num dia
+            # normal eram 5s jogados fora em toda execução.
+            self.log_status("⏳ Aguardando o formulário do filho ficar pronto...")
+            self.esperar_ajax()
+            btn_enviar_filho = wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "#submitRichText")))
             self.driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", btn_enviar_filho)
             time.sleep(0.5)
             btn_enviar_filho.click()
@@ -1082,6 +1207,7 @@ class OTRSRobot:
                 self.log_status(f"⚠️ Atenção: o chamado pai {num_chamado} JÁ FOI CRIADO no OTRS.")
             return False, num_chamado, None
         finally:
+            self._fazer_logout()
             if self.driver:
                 try: self.driver.quit()
                 except Exception: pass
@@ -1115,7 +1241,7 @@ if st.session_state.get("_ultimo_sucesso_msg"):
     st.toast(st.session_state.pop("_ultimo_sucesso_msg"), icon="🎉")
 
 st.title("🔧 SOLICITAÇÃO DE POSTES")
-st.caption("Automação OTRS — Postes v1.8.0")
+st.caption("Automação OTRS — Postes v1.9.0")
 
 tab_solicitacao, tab_historico, tab_config, tab_changelog = st.tabs(
     ["📝 Formulário de Solicitação", "📜 Histórico", "⚙️ Parâmetros do .env", "🗒️ Changelog"]
@@ -1228,45 +1354,70 @@ with tab_solicitacao:
         }
         
         erros_validacao = validar_dados(dados_input)
+        lock_obtido, dono_atual, sucesso = False, None, False
         if erros_validacao:
             st.error(f"Por favor, corrija os erros de validação antes de prosseguir:\n\n" + "\n".join([f"- {e}" for e in erros_validacao]))
         else:
-            with st.spinner("Executando robô OTRS... Acompanhe o log abaixo:"):
-                # Passa a caixinha de log diretamente como callback
-                def render_status(mensagem):
-                    status_container.code(f"🤖 [STATUS BOT]: {mensagem}")
+            # Só uma automação por vez: cada execução sobe um Chrome inteiro e
+            # usa a mesma sessão do OTRS. Dois operadores clicando junto
+            # derrubariam o servidor ou embaralhariam os chamados.
+            lock_obtido, dono_atual = adquirir_lock_automacao()
 
-                robot = OTRSRobot(config_mgr, status_callback=render_status)
-                sucesso, chamado_pai, chamado_filho = robot.executar(dados_input)
+        if not erros_validacao and not lock_obtido:
+            desde = ""
+            try:
+                desde = datetime.fromisoformat(dono_atual["inicio"]).strftime("%H:%M:%S")
+            except Exception:
+                pass
+            sucesso = False
+            st.warning(
+                f"⏳ **Já existe uma automação em andamento**"
+                + (f" (iniciada às {desde})" if desde else "")
+                + ".\n\nEspere ela terminar antes de iniciar outra — o robô abre um navegador "
+                  "por execução e duas ao mesmo tempo atrapalham uma à outra."
+            )
+        elif not erros_validacao:
+            try:
+                with st.spinner("Executando robô OTRS... Acompanhe o log abaixo:"):
+                    # Passa a caixinha de log diretamente como callback
+                    def render_status(mensagem):
+                        status_container.code(f"🤖 [STATUS BOT]: {mensagem}")
 
-                if sucesso:
-                    salvar_chamado_historico(dados_input["assunto"], chamado_pai, chamado_filho)
-                    if enviar_whats:
-                        # Precisa rodar ANTES da limpeza dos temporários (abaixo) -
-                        # é a única janela em que os arquivos anexados ainda existem
-                        # em disco. Best-effort: falha aqui não muda o "sucesso".
-                        notificar_supervisor_whatsapp(
-                            config_mgr, dados_input, chamado_filho, caminhos_temporarios,
-                            status_cb=render_status,
+                    robot = OTRSRobot(config_mgr, status_callback=render_status)
+                    sucesso, chamado_pai, chamado_filho = robot.executar(dados_input)
+
+                    if sucesso:
+                        salvar_chamado_historico(dados_input["assunto"], chamado_pai, chamado_filho)
+                        if enviar_whats:
+                            # Precisa rodar ANTES da limpeza dos temporários (abaixo) -
+                            # é a única janela em que os arquivos anexados ainda existem
+                            # em disco. Best-effort: falha aqui não muda o "sucesso".
+                            notificar_supervisor_whatsapp(
+                                config_mgr, dados_input, chamado_filho, caminhos_temporarios,
+                                status_cb=render_status,
+                            )
+                        st.success("🎉 Processo concluído com êxito! Os chamados foram abertos e divididos corretamentes no OTRS.")
+                    elif chamado_pai:
+                        # Falhou DEPOIS de criar o pai. O chamado existe no OTRS, então
+                        # registramos assim mesmo (sem filho) - senão vira um chamado
+                        # órfão, aberto de verdade e invisível para o histórico.
+                        salvar_chamado_historico(dados_input["assunto"], chamado_pai, None)
+                        st.error(
+                            f"❌ A automação falhou **depois** de criar o chamado pai.\n\n"
+                            f"⚠️ O chamado **{chamado_pai}** JÁ EXISTE no OTRS e ficou **sem o chamado filho** — "
+                            f"registrei no Histórico para não se perder. Conclua ou cancele ele manualmente."
                         )
-                    st.success("🎉 Processo concluído com êxito! Os chamados foram abertos e divididos corretamentes no OTRS.")
-                elif chamado_pai:
-                    # Falhou DEPOIS de criar o pai. O chamado existe no OTRS, então
-                    # registramos assim mesmo (sem filho) - senão vira um chamado
-                    # órfão, aberto de verdade e invisível para o histórico.
-                    salvar_chamado_historico(dados_input["assunto"], chamado_pai, None)
-                    st.error(
-                        f"❌ A automação falhou **depois** de criar o chamado pai.\n\n"
-                        f"⚠️ O chamado **{chamado_pai}** JÁ EXISTE no OTRS e ficou **sem o chamado filho** — "
-                        f"registrei no Histórico para não se perder. Conclua ou cancele ele manualmente."
-                    )
-                else:
-                    st.error("❌ A automação falhou. Verifique os logs gerados na tela para identificar o ponto crítico.")
+                    else:
+                        st.error("❌ A automação falhou. Verifique os logs gerados na tela para identificar o ponto crítico.")
 
-            # Limpa arquivos temporários após o processamento
-            for cp in caminhos_temporarios:
-                if os.path.exists(cp):
-                    os.remove(cp)
+                # Limpa arquivos temporários após o processamento
+                for cp in caminhos_temporarios:
+                    if os.path.exists(cp):
+                        os.remove(cp)
+            finally:
+                # `finally` para a trava sair mesmo se algo estourar aqui - senão
+                # o app ficaria bloqueado até o timeout de 15 min.
+                liberar_lock_automacao()
 
             if sucesso:
                 # Prepara o reset do formulário para a próxima solicitação e

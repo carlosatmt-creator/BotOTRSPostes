@@ -78,7 +78,16 @@
 - [x] Localizar o link "Dividir" pela estrutura do href, não pelo texto (independe do idioma do OTRS)
 - [x] Limpeza automática de `temp_uploads/` (anexos órfãos com mais de 24h)
 
+### Robustez: sessões, concorrência e esperas (v1.9.0)
+- [x] Logout explícito no OTRS ao fim de cada execução (evita "limite de sessão por usuário")
+- [x] `ItemNaoEncontrado` fora do `retry` (não repete o que não vai mudar)
+- [x] Clique nativo no modal de divisão, sem depender do jQuery global
+- [x] Esperas fixas trocadas por condições reais (execução ~20s mais rápida)
+- [x] Trava de execução única, com expiração automática em 15 min
+
 ## 🔜 Backlog
+
+- [ ] Avaliar tornar o cliente do chamado configurável (hoje fixo no código, decisão adiada de propósito)
 
 - [ ] Definir a fila ROT correta para a regional "São Paulo" (Barueri, Cotia, Maravilhas) — hoje bloqueia de propósito
 - [ ] Centralizar os demais seletores CSS fixos (`#Subject`, `#submitRichText`, iframe do editor) num só bloco

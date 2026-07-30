@@ -42,6 +42,9 @@ Para verificação de UI use o preview do Streamlit e cheque o campo pelo `aria-
 8. **Regional nova exige mapear a fila**: se `cidades.json` ganhar uma cidade cuja regional não esteja em `FILA_ROT_POR_REGIONAL`, o robô **para de propósito** depois de criar o chamado pai. É melhor falhar do que mandar o chamado filho para a equipe errada (era o que acontecia antes com "São Paulo", que ia calado para NOROESTE DE MINAS).
 9. **WhatsApp é sempre best-effort**: `notificar_supervisor_whatsapp()` precisa continuar com `try/except Exception` amplo e nunca pode propagar erro para quem chama — o chamado já foi criado com sucesso antes dela ser chamada, e uma falha de rede/API não pode reverter esse resultado. O campo `url` de `/send/media` na Evolution GO é **base64 puro**, sem prefixo `data:<mime>;base64,` (com prefixo ela responde 400).
 
+10. **Sempre encerrar a sessão do OTRS**: `_fazer_logout()` roda no `finally` de toda execução. Fechar o navegador não derruba a sessão, e o Znuny limita sessões simultâneas por usuário — sem logout, os logins passam a ser recusados. O logout precisa CLICAR no link da página (ele carrega um `ChallengeToken`); montar `?Action=Logout` na mão não funciona.
+11. **Uma automação por vez**: `adquirir_lock_automacao()` / `liberar_lock_automacao()` protegem o clique de "Iniciar". Liberar sempre em `finally`.
+
 ## Deploy (produção)
 
 Servidor **ZimaOS** (CasaOS) em `10.10.10.10`, pasta `/DATA/AppData/otrs-bot/`. Container `otrs_streamlit_app` (imagem `cimg/python:3.11-browsers`) na porta **4500**.

@@ -5,6 +5,21 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.9.0] — 2026-07-30
+
+### Corrigido
+- **O robô nunca encerrava a sessão no OTRS.** Fechar o navegador não derruba a sessão — ela fica pendurada no servidor até expirar por inatividade. Como o Znuny limita sessões simultâneas por usuário, o acúmulo acabava recusando novos logins com *"Limite de sessão por usuário atingido"* (aconteceu de verdade durante os testes desta versão). Agora há logout explícito ao fim de toda execução, inclusive quando ela falha.
+- **Retentativa inútil quando o item não existe.** O `retry` capturava `NoSuchElementException`, então "essa fila não existe no dropdown" era tentado 3× antes de reportar — a lista não muda entre tentativas. Passa a existir a exceção `ItemNaoEncontrado`, que não é repetida; timeouts (esses sim transitórios) continuam com retentativa.
+- **Dependência de jQuery global no modal de divisão.** `$('#SplitSubmit').click()` quebraria se o OTRS deixasse de expor o `$`. Trocado por clique nativo, que dispara os mesmos handlers.
+
+### Alterado
+- **Esperas fixas trocadas por condições reais** no trecho da divisão e do envio do chamado filho: em vez de `sleep(2)`/`sleep(3)`/`sleep(5)`, agora espera-se o botão do modal aparecer, o formulário do filho carregar e o botão de envio ficar clicável. Além de mais confiável em OTRS lento, cortou ~20 s de cada execução (de ~110 s para ~89 s no teste real).
+- **Trava de execução única**: cada automação sobe um Chrome inteiro e usa a mesma sessão do OTRS. Dois operadores clicando "Iniciar" ao mesmo tempo abriam dois navegadores no servidor compartilhado. Agora a segunda tentativa recebe um aviso claro. A trava é um arquivo (vale entre sessões diferentes do Streamlit) e expira sozinha após 15 min, para uma execução interrompida não bloquear o app.
+
+### Notas técnicas
+- O logout precisa **clicar no link da página**, não montar a URL: o Znuny exige um `ChallengeToken` e recusa `?Action=Logout` sem ele (retorna "Ocorreu um erro" e mantém a sessão). O link é localizado pelo `href`, não pelo texto "Sair", para não depender do idioma.
+- Mantido intencionalmente: o cliente do chamado continua fixo no código, a ser reavaliado depois.
+
 ## [1.8.0] — 2026-07-30
 
 ### Corrigido
@@ -143,6 +158,7 @@ e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - Formulário de solicitação, execução do fluxo pai + filho, anexo de imagens e painel de parâmetros do `.env`.
 
 [1.6.2]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.6.2
+[1.9.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.9.0
 [1.8.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.8.0
 [1.7.1]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.7.1
 [1.7.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.7.0
