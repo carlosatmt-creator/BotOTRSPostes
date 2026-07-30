@@ -5,6 +5,21 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.6.2] — 2026-07-30
+
+### Adicionado
+- **Filtro na aba Histórico**: mostrar *Todos*, *🟢 Com chamado aberto*, *🔴 Totalmente fechados* ou *⚪ Não verificados*. Uma solicitação conta como "com chamado aberto" quando **pelo menos um** dos dois chamados (pai ou filho) ainda está aberto — ou seja, ainda precisa de atenção.
+- **Busca** por assunto ou número de chamado (pai ou filho).
+- **Números de chamado clicáveis**: abrem o chamado direto no OTRS, usando o template `OTRS_URL_CHAMADO`. Se o template não estiver configurado, as colunas caem para texto simples.
+- Legenda *"Exibindo X de Y solicitações"* quando algum filtro/busca está ativo.
+- Opção **"Mostrar estado detalhado do OTRS"** (desligada por padrão), que reexibe o texto original do estado — preserva a distinção entre *"fechado com êxito"* e *"fechado sem êxito"*, perdida ao resumir para apenas Aberto/Fechado.
+
+### Removido
+- Coluna **"Estado no OTRS"** da visão padrão da tabela: era redundante com as colunas de status (disponível sob demanda pelo toggle acima).
+
+### Corrigido
+- "Última verificação" mostrava um carimbo desatualizado: pegava o primeiro registro com data preenchida em vez do **mais recente** entre todos.
+
 ## [1.6.1] — 2026-07-28
 
 ### Corrigido
@@ -89,6 +104,7 @@ e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - Versão original em produção: automação Streamlit + Selenium que abre e divide chamados de troca de postes no OTRS/Znuny para as empresas OnNet e Sempre.
 - Formulário de solicitação, execução do fluxo pai + filho, anexo de imagens e painel de parâmetros do `.env`.
 
+[1.6.2]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.6.2
 [1.6.1]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.6.1
 [1.6.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.6.0
 [1.5.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.5.0

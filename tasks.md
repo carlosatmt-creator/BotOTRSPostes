@@ -56,8 +56,16 @@
 - [x] Testes de resiliência (endpoint morto, chave inválida, timeout, destino vazio)
 - [x] Teste real de envio (texto + imagem) confirmado com o destinatário
 
+### Melhorias na aba Histórico (v1.6.2)
+- [x] Filtro por status (todos / com chamado aberto / totalmente fechados / não verificados)
+- [x] Busca por assunto ou número de chamado
+- [x] Números de chamado como link direto para o OTRS
+- [x] Remover a coluna "Estado no OTRS" (redundante), com toggle opcional para reexibi-la
+- [x] Corrigir "última verificação" para mostrar o carimbo mais recente
+
 ## 🔜 Backlog
 
+- [ ] Filtro por período (data) na aba Histórico, se o volume crescer muito
 - [ ] Validar o recurso de WhatsApp também na empresa Sempre (hoje só testado na OnNet)
 - [ ] Enviar mais de 1 imagem, se fizer sentido no fluxo
 - [ ] Checar `GET /instance/status` antes de enviar, para avisar se a instância `Bot_Whats` está desconectada

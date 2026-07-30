@@ -911,7 +911,7 @@ if st.session_state.get("_ultimo_sucesso_msg"):
     st.toast(st.session_state.pop("_ultimo_sucesso_msg"), icon="🎉")
 
 st.title("🔧 SOLICITAÇÃO DE POSTES")
-st.caption("Automação OTRS — Postes v1.6.1")
+st.caption("Automação OTRS — Postes v1.6.2")
 
 tab_solicitacao, tab_historico, tab_config, tab_changelog = st.tabs(
     ["📝 Formulário de Solicitação", "📜 Histórico", "⚙️ Parâmetros do .env", "🗒️ Changelog"]
@@ -1075,35 +1075,111 @@ with tab_historico:
         def _selo(status):
             return _SELO_STATUS.get(status, "⚪ —")
 
-        # Monta as linhas exibidas: status em selo colorido e, ao lado, o texto
-        # original do OTRS (ex. "fechado com êxito"), que carrega a nuance real.
-        linhas, abertos, fechados = [], 0, 0
-        for reg in registros:
-            for st_key in ("status_pai", "status_filho"):
-                if reg.get(st_key) == "Aberto":
-                    abertos += 1
-                elif reg.get(st_key) == "Fechado":
-                    fechados += 1
-            linhas.append({
-                "Data de Criação": reg.get("data_criacao"),
-                "Assunto": reg.get("assunto"),
-                "Chamado Pai": reg.get("chamado_pai"),
-                "Status Pai": _selo(reg.get("status_pai")),
-                "Chamado Filho": reg.get("chamado_filho"),
-                "Status Filho": _selo(reg.get("status_filho")),
-                "Estado no OTRS": " | ".join(
-                    p for p in (reg.get("estado_pai"), reg.get("estado_filho")) if p
-                ) or "—",
-            })
+        def _situacao_linha(reg):
+            """Resume a solicitação (que tem 2 chamados) numa única situação.
+
+            Só considera os chamados que existem: se o filho não foi capturado,
+            a linha é julgada apenas pelo pai.
+            """
+            existentes = [
+                reg.get(campo_status)
+                for campo_num, campo_status in (("chamado_pai", "status_pai"), ("chamado_filho", "status_filho"))
+                if (reg.get(campo_num) or "").strip()
+            ]
+            if any(s is None for s in existentes) or not existentes:
+                return "nao_verificado"
+            if "Aberto" in existentes:
+                return "aberto"
+            return "fechado" if all(s == "Fechado" for s in existentes) else "nao_verificado"
+
+        # Contadores globais (por chamado, não por linha) - não mudam com o filtro,
+        # para continuarem servindo de visão geral do total.
+        abertos = sum(1 for r in registros for k in ("status_pai", "status_filho") if r.get(k) == "Aberto")
+        fechados = sum(1 for r in registros for k in ("status_pai", "status_filho") if r.get(k) == "Fechado")
 
         col_m1, col_m2, col_m3 = st.columns(3)
         col_m1.metric("🟢 Abertos", abertos)
         col_m2.metric("🔴 Fechados", fechados)
         col_m3.metric("📋 Solicitações", len(registros))
 
-        ultima_verificacao = next(
-            (r.get("status_verificado_em") for r in registros if r.get("status_verificado_em")), None
+        # --- Filtros de visualização ---
+        _OPCOES_FILTRO = {
+            "Todos": None,
+            "🟢 Com chamado aberto": "aberto",
+            "🔴 Totalmente fechados": "fechado",
+            "⚪ Não verificados": "nao_verificado",
+        }
+        col_f1, col_f2 = st.columns([1, 1])
+        with col_f1:
+            filtro_rotulo = st.selectbox("Mostrar:", list(_OPCOES_FILTRO.keys()), key="filtro_status_hist")
+        with col_f2:
+            busca = st.text_input(
+                "Buscar:", key="busca_hist", placeholder="assunto ou número do chamado",
+            ).strip().lower()
+
+        mostrar_estado_detalhado = st.checkbox(
+            "Mostrar estado detalhado do OTRS",
+            value=False,
+            key="detalhe_estado_hist",
+            help="Exibe o texto original do estado (ex. 'fechado com êxito' x 'fechado sem êxito'), "
+                 "que a coluna de status resume como apenas Aberto/Fechado.",
         )
+
+        filtro_alvo = _OPCOES_FILTRO[filtro_rotulo]
+        registros_filtrados = []
+        for reg in registros:
+            if filtro_alvo and _situacao_linha(reg) != filtro_alvo:
+                continue
+            if busca:
+                alvo_busca = " ".join(str(reg.get(c) or "") for c in ("assunto", "chamado_pai", "chamado_filho")).lower()
+                if busca not in alvo_busca:
+                    continue
+            registros_filtrados.append(reg)
+
+        # Link para abrir o chamado direto no OTRS. Se o template não estiver
+        # configurado no .env, as colunas caem para texto simples (sem link).
+        _url_template = config_mgr.get("OTRS_URL_CHAMADO", "") or ""
+        _tem_link = "{numero}" in _url_template
+
+        def _celula_chamado(numero):
+            numero = (numero or "").strip()
+            if not numero:
+                return None
+            return _url_template.format(numero=numero) if _tem_link else numero
+
+        linhas = []
+        for reg in registros_filtrados:
+            linha = {
+                "Data de Criação": reg.get("data_criacao"),
+                "Assunto": reg.get("assunto"),
+                "Chamado Pai": _celula_chamado(reg.get("chamado_pai")),
+                "Status Pai": _selo(reg.get("status_pai")),
+                "Chamado Filho": _celula_chamado(reg.get("chamado_filho")),
+                "Status Filho": _selo(reg.get("status_filho")),
+            }
+            if mostrar_estado_detalhado:
+                linha["Estado Pai (OTRS)"] = reg.get("estado_pai") or "—"
+                linha["Estado Filho (OTRS)"] = reg.get("estado_filho") or "—"
+            linhas.append(linha)
+
+        config_colunas = {}
+        if _tem_link:
+            # display_text extrai o número do fim da URL, para a célula mostrar
+            # "2026...1234" em vez do link inteiro.
+            for coluna in ("Chamado Pai", "Chamado Filho"):
+                config_colunas[coluna] = st.column_config.LinkColumn(coluna, display_text=r"(\d+)$")
+
+        # A "última verificação" é a mais recente entre todos os registros -
+        # pegar simplesmente a primeira não vazia daria uma data desatualizada
+        # quando um registro novo ainda não foi verificado.
+        def _parse_carimbo(texto):
+            try:
+                return datetime.strptime(texto, "%d/%m/%Y %H:%M:%S")
+            except (TypeError, ValueError):
+                return None
+
+        carimbos = [c for c in (_parse_carimbo(r.get("status_verificado_em")) for r in registros) if c]
+        ultima_verificacao = max(carimbos).strftime("%d/%m/%Y %H:%M:%S") if carimbos else None
         col_b1, col_b2 = st.columns([2, 3])
         with col_b1:
             reverificar_tudo = st.checkbox(
@@ -1144,7 +1220,17 @@ with tab_historico:
         if st.session_state.get("_msg_status_hist"):
             st.success(st.session_state.pop("_msg_status_hist"))
 
-        st.dataframe(linhas, hide_index=True, use_container_width=True)
+        if not linhas:
+            st.info("Nenhuma solicitação corresponde ao filtro/busca atual.")
+        else:
+            if len(linhas) != len(registros):
+                st.caption(f"Exibindo {len(linhas)} de {len(registros)} solicitações.")
+            st.dataframe(
+                linhas,
+                column_config=config_colunas or None,
+                hide_index=True,
+                use_container_width=True,
+            )
 
 with tab_config:
     st.markdown("### 🔒 Acesso Restrito")
