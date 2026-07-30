@@ -8,6 +8,9 @@ import re
 import sqlite3
 import uuid
 import base64
+import hashlib
+import hmac
+import secrets
 import mimetypes
 from datetime import datetime, timedelta, timezone
 from functools import wraps
@@ -174,6 +177,58 @@ def obter_caminho_chromedriver():
     # de novo a cada clique em "Iniciar Automação" - importante em ambientes
     # Docker/ZimaOS onde a saída de rede pode ser restrita ou lenta.
     return ChromeDriverManager().install()
+
+# --- SENHA DO PAINEL ADMIN: HASH EM VEZ DE TEXTO PURO ---
+# Guardar a senha em claro no .env significa que qualquer um com acesso ao
+# servidor (ou a um backup do arquivo) a lê direto. Com PBKDF2 só fica o
+# derivado, que não permite recuperar a senha original.
+# Separador ":" de propósito: o python-dotenv expande padrões tipo "$nome", e
+# como base64 usa letras/números, um "$" antes do salt poderia ser tratado como
+# variável e sumir na leitura.
+_PBKDF2_ALGO = "pbkdf2_sha256"
+_PBKDF2_ITERACOES = 200_000
+
+def gerar_hash_senha(senha, salt=None):
+    """Devolve 'pbkdf2_sha256:<iteracoes>:<salt_b64>:<hash_b64>'."""
+    salt = salt or secrets.token_bytes(16)
+    derivado = hashlib.pbkdf2_hmac("sha256", senha.encode("utf-8"), salt, _PBKDF2_ITERACOES)
+    return ":".join([
+        _PBKDF2_ALGO, str(_PBKDF2_ITERACOES),
+        base64.b64encode(salt).decode(), base64.b64encode(derivado).decode(),
+    ])
+
+def verificar_hash_senha(senha, hash_guardado):
+    try:
+        algo, iteracoes, salt_b64, esperado_b64 = (hash_guardado or "").split(":")
+        if algo != _PBKDF2_ALGO:
+            return False
+        calculado = hashlib.pbkdf2_hmac(
+            "sha256", senha.encode("utf-8"), base64.b64decode(salt_b64), int(iteracoes)
+        )
+        return hmac.compare_digest(calculado, base64.b64decode(esperado_b64))
+    except Exception:
+        return False  # hash malformado nunca deve liberar acesso
+
+def senha_painel_confere(digitada, config):
+    """Valida a senha do painel. Aceita hash (preferido) ou texto puro (legado).
+
+    O modo texto puro continua funcionando de propósito: trocar direto para
+    hash trancaria o painel de quem já tem `.env` em produção. A tela avisa
+    para migrar. A comparação usa compare_digest para não vazar informação
+    pelo tempo de resposta.
+    """
+    if not digitada:
+        return False
+    hash_configurado = (config.get("SENHA_PAINEL_ADMIN_HASH") or "").strip()
+    if hash_configurado:
+        return verificar_hash_senha(digitada, hash_configurado)
+    texto_puro = config.get("SENHA_PAINEL_ADMIN") or ""
+    if not texto_puro:
+        return False
+    return hmac.compare_digest(digitada, texto_puro)
+
+def painel_usa_senha_em_texto_puro(config):
+    return not (config.get("SENHA_PAINEL_ADMIN_HASH") or "").strip() and bool(config.get("SENHA_PAINEL_ADMIN"))
 
 class ItemNaoEncontrado(Exception):
     """O item pedido não existe na lista do OTRS (fila, serviço, cliente...).
@@ -565,7 +620,8 @@ class ConfigManager:
             "MODO_HEADLESS": "True", "MODO_DEBUG": "True",
             "NUMERO_TENTATIVAS": "3", "DELAY_ENTRE_TENTATIVAS": "2",
             "URL_SISTEMA": "https://atende.sempre.net.br/",
-            "SENHA_PAINEL_ADMIN": "",  # senha da aba de config; fica só no .env, nunca no código
+            "SENHA_PAINEL_ADMIN": "",  # legado, em texto puro; prefira o _HASH abaixo
+            "SENHA_PAINEL_ADMIN_HASH": "",  # PBKDF2 gerado pelo próprio painel
             # Notificação via WhatsApp (Evolution GO) - opcional, ver README/CLAUDE.md
             "EVOLUTION_API_URL": "http://127.0.0.1:4100",
             "EVOLUTION_API_KEY": "",  # token da instância; nunca versionar
@@ -1241,7 +1297,7 @@ if st.session_state.get("_ultimo_sucesso_msg"):
     st.toast(st.session_state.pop("_ultimo_sucesso_msg"), icon="🎉")
 
 st.title("🔧 SOLICITAÇÃO DE POSTES")
-st.caption("Automação OTRS — Postes v1.9.0")
+st.caption("Automação OTRS — Postes v1.10.0")
 
 tab_solicitacao, tab_historico, tab_config, tab_changelog = st.tabs(
     ["📝 Formulário de Solicitação", "📜 Histórico", "⚙️ Parâmetros do .env", "🗒️ Changelog"]
@@ -1600,9 +1656,13 @@ with tab_historico:
 with tab_config:
     st.markdown("### 🔒 Acesso Restrito")
 
-    senha_master_configurada = config_mgr.get("SENHA_PAINEL_ADMIN", "")
+    # Aceita hash (preferido) ou o texto puro legado - ver senha_painel_confere().
+    ha_senha_configurada = bool(
+        (config_mgr.get("SENHA_PAINEL_ADMIN_HASH") or "").strip()
+        or config_mgr.get("SENHA_PAINEL_ADMIN")
+    )
 
-    if not senha_master_configurada:
+    if not ha_senha_configurada:
         st.warning(
             "⚠️ Nenhuma senha de administrador foi configurada ainda, então esta aba "
             "está bloqueada por padrão. Para liberar o acesso, adicione a linha "
@@ -1623,9 +1683,28 @@ with tab_config:
                 key="senha_master_painel"
             )
 
-            if senha_master_digitada and senha_master_digitada == senha_master_configurada:
+            if senha_painel_confere(senha_master_digitada, config_mgr):
                 _resetar_lockout_painel()
                 st.success("🔓 Acesso liberado!")
+
+                if painel_usa_senha_em_texto_puro(config_mgr):
+                    st.warning(
+                        "🔓 **A senha deste painel está guardada em texto puro no `.env`.** "
+                        "Qualquer pessoa com acesso ao servidor (ou a um backup do arquivo) "
+                        "consegue lê-la. Use o botão abaixo para convertê-la em hash — a senha "
+                        "de acesso continua exatamente a mesma."
+                    )
+                    if st.button("🔐 Proteger a senha atual com hash", type="secondary"):
+                        # Gera o hash da senha que o usuário ACABOU de digitar (a
+                        # correta, já validada acima) e apaga o texto puro do .env.
+                        config_mgr.set("SENHA_PAINEL_ADMIN_HASH", gerar_hash_senha(senha_master_digitada))
+                        config_mgr.set("SENHA_PAINEL_ADMIN", "")
+                        config_mgr.save()
+                        st.success(
+                            "✅ Senha convertida para hash e removida em texto puro do `.env`. "
+                            "Continue usando a mesma senha para entrar aqui."
+                        )
+
                 st.markdown("---")
 
                 st.markdown("### 🔐 Credenciais do OTRS")

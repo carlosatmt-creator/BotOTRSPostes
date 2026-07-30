@@ -85,6 +85,10 @@
 - [x] Esperas fixas trocadas por condições reais (execução ~20s mais rápida)
 - [x] Trava de execução única, com expiração automática em 15 min
 
+### Segurança e higiene (v1.10.0)
+- [x] Senha do painel com hash PBKDF2 + `compare_digest`, com migração assistida pelo próprio painel
+- [x] Podar backups `.bak` antigos no servidor (mantendo 5 recentes + todos os de banco)
+
 ## 🔜 Backlog
 
 - [ ] Avaliar tornar o cliente do chamado configurável (hoje fixo no código, decisão adiada de propósito)
@@ -99,7 +103,7 @@
 - [ ] Se houver acesso admin ao OTRS: criar web service GenericInterface (`TicketGet`) e trocar a raspagem de tela por chamada de API na consulta de status
 - [ ] Atualização de status automática/agendada (hoje é sob demanda, por botão)
 - [ ] Alinhar/remover o `Dockerfile` legado (drift porta 4000×4500, imagem slim×cimg)
-- [ ] Deploy por chave SSH em vez de senha; senha do painel admin com hash
+- [ ] Deploy por chave SSH em vez de senha
 - [ ] Centralizar seletores CSS e contagens de setas (`num_setas`, regionais)
 - [ ] Testes automatizados de `validar_dados()` e da camada de histórico
 - [ ] Retenção/limpeza automática do histórico (a de `temp_uploads` saiu na v1.8.0)

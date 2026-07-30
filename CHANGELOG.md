@@ -5,6 +5,20 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.10.0] — 2026-07-30
+
+### Segurança
+- **Senha do painel admin agora pode ser guardada como hash** (PBKDF2-SHA256, 200k iterações, salt aleatório) em `SENHA_PAINEL_ADMIN_HASH`, no lugar do texto puro. Quem tem acesso ao servidor — ou a um backup do `.env` — não consegue mais ler a senha.
+- A comparação passou a usar `hmac.compare_digest`, que não vaza informação pelo tempo de resposta.
+- **Migração sem susto**: o texto puro (`SENHA_PAINEL_ADMIN`) continua sendo aceito, para não trancar quem já tem `.env` em produção. Ao entrar no painel com senha em texto puro, aparece um aviso e um botão **"Proteger a senha atual com hash"** que converte e apaga o texto puro sozinho — a senha de acesso continua a mesma.
+
+### Notas técnicas
+- O hash usa `:` como separador (e não `$`, o mais comum): o `python-dotenv` expande padrões tipo `$nome`, e como base64 usa letras e números, o salt poderia ser interpretado como variável e sumir na leitura do `.env`.
+- Hash malformado ou vazio nunca libera acesso.
+
+### Manutenção
+- Podados os backups `.bak` acumulados no servidor: mantidos os 5 mais recentes do `app.py` (rollback rápido) e **todos** os backups de banco. Os removidos já estão versionados no Git, com tag — eram redundantes com o repositório.
+
 ## [1.9.0] — 2026-07-30
 
 ### Corrigido
@@ -158,6 +172,7 @@ e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - Formulário de solicitação, execução do fluxo pai + filho, anexo de imagens e painel de parâmetros do `.env`.
 
 [1.6.2]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.6.2
+[1.10.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.10.0
 [1.9.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.9.0
 [1.8.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.8.0
 [1.7.1]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.7.1
