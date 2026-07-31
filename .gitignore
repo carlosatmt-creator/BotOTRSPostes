@@ -3,6 +3,9 @@
 .painel_lockout.json
 
 # === Gerados em runtime ===
+notificacoes.json
+notificacoes.json.bak
+cidades.json.bak
 logs/
 temp_uploads/
 historico.db

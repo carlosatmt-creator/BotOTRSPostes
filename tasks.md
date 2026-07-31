@@ -96,6 +96,14 @@
 - [x] Gravação atômica com backup, validando vazios e duplicatas
 - [x] Regional "São Paulo" resolvida: as 4 cidades (Barueri, Cotia, Maravilhas, São Paulo) foram removidas pela própria UI — todas as regionais em uso agora têm fila ROT mapeada
 
+### Notificações por supervisor (v1.13.0)
+- [x] Sub-aba de gerenciamento de notificações WhatsApp
+- [x] Cadastro de supervisores (nome, número, ativo)
+- [x] Supervisor por regional + exceções por cidade (prioridade da cidade)
+- [x] Cópia fixa opcional (comportamento antigo preservado por padrão)
+- [x] Envio a múltiplos destinatários, independentes entre si
+- [x] Simulador "quem receberia?" e aviso de cobertura
+
 ## 🔜 Backlog
 
 - [ ] Avaliar tornar o cliente do chamado configurável (hoje fixo no código, decisão adiada de propósito)

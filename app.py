@@ -182,6 +182,97 @@ def salvar_cidades_por_empresa(dados):
     os.replace(temporario, CIDADES_JSON_PATH)
     logger.info(f"cidades.json atualizado ({sum(len(v) for v in dados.values())} cidades).")
 
+# --- NOTIFICAÇÕES DE WHATSAPP (supervisores por regional/cidade) ---
+# Antes existia um único destino fixo (WHATSAPP_DESTINO). Agora cada regional
+# pode ter seu supervisor, com exceções por cidade - necessário porque uma mesma
+# regional pode ser dividida entre dois supervisores (é o caso de Noroeste de
+# Minas, onde parte das cidades é de um e parte de outro).
+NOTIFICACOES_JSON_PATH = os.path.join(BASE_DIR, "notificacoes.json")
+
+def _config_notificacoes_padrao():
+    """Padrão que reproduz o comportamento antigo: manda só para o número fixo."""
+    return {
+        "enviar_supervisor": False,
+        "copia_fixa": {"ativo": True, "nome": "Fixo", "numero": os.getenv("WHATSAPP_DESTINO", "")},
+        "supervisores": {},   # nome -> {"numero": str, "ativo": bool}
+        "por_regional": {},   # regional -> nome do supervisor
+        "por_cidade": {},     # cidade   -> nome do supervisor (exceção)
+    }
+
+def normalizar_numero_whatsapp(numero):
+    """Deixa só os dígitos. '(34) 91234-5678' e '5534912345678' viram o mesmo."""
+    return re.sub(r"\D", "", numero or "")
+
+def carregar_notificacoes():
+    """Lê notificacoes.json. Se não existir, devolve o padrão (comportamento antigo)."""
+    padrao = _config_notificacoes_padrao()
+    try:
+        with open(NOTIFICACOES_JSON_PATH, "r", encoding="utf-8") as f:
+            dados = json.load(f)
+    except FileNotFoundError:
+        return padrao
+    except json.JSONDecodeError as e:
+        # Diferente do cidades.json, aqui NÃO derrubamos o app: sem notificação
+        # o chamado continua sendo criado normalmente.
+        logger.error(f"❌ notificacoes.json inválido ({e}); usando a configuração padrão.")
+        return padrao
+    if not isinstance(dados, dict):
+        return padrao
+    for chave, valor in padrao.items():
+        dados.setdefault(chave, valor)
+    return dados
+
+def salvar_notificacoes(dados):
+    """Grava notificacoes.json com backup e escrita atômica (mesmo cuidado do cidades.json)."""
+    if not isinstance(dados, dict):
+        raise ValueError("Configuração de notificações inválida; nada foi gravado.")
+    if os.path.exists(NOTIFICACOES_JSON_PATH):
+        try:
+            with open(NOTIFICACOES_JSON_PATH, "rb") as origem, \
+                 open(NOTIFICACOES_JSON_PATH + ".bak", "wb") as destino:
+                destino.write(origem.read())
+        except OSError as e:
+            logger.warning(f"⚠️ Não foi possível fazer backup do notificacoes.json: {e}")
+    temporario = NOTIFICACOES_JSON_PATH + ".tmp"
+    with open(temporario, "w", encoding="utf-8") as f:
+        json.dump(dados, f, ensure_ascii=False, indent=2, sort_keys=True)
+    os.replace(temporario, NOTIFICACOES_JSON_PATH)
+    logger.info("notificacoes.json atualizado.")
+
+def resolver_destinos_whatsapp(cidade, regional, notif=None):
+    """Quem recebe a notificação deste chamado.
+
+    Ordem: exceção da cidade > supervisor da regional. A cópia fixa, se ligada,
+    é somada a isso (não substitui). Devolve [(rotulo, numero)] sem repetidos.
+    """
+    notif = notif or carregar_notificacoes()
+    destinos, ja_vistos = [], set()
+
+    def acrescentar(rotulo, numero):
+        num = normalizar_numero_whatsapp(numero)
+        if num and num not in ja_vistos:
+            ja_vistos.add(num)
+            destinos.append((rotulo, num))
+
+    if notif.get("enviar_supervisor"):
+        supervisores = notif.get("supervisores") or {}
+        nome = (notif.get("por_cidade") or {}).get(cidade) \
+            or (notif.get("por_regional") or {}).get(regional)
+        if nome:
+            dados_sup = supervisores.get(nome) or {}
+            if dados_sup.get("ativo", True):
+                acrescentar(f"Supervisor {nome}", dados_sup.get("numero"))
+            else:
+                logger.info(f"Supervisor '{nome}' está desativado; não será notificado.")
+        else:
+            logger.info(f"Sem supervisor definido para cidade='{cidade}' / regional='{regional}'.")
+
+    copia = notif.get("copia_fixa") or {}
+    if copia.get("ativo"):
+        acrescentar(copia.get("nome") or "Cópia fixa", copia.get("numero"))
+
+    return destinos
+
 # --- CHANGELOG (exibido na aba própria) ---
 CHANGELOG_PATH = os.path.join(BASE_DIR, "CHANGELOG.md")
 
@@ -605,9 +696,9 @@ def notificar_supervisor_whatsapp(config, dados, chamado_filho, caminhos_imagens
             status_cb(msg)
 
     try:
-        destino = (config.get("WHATSAPP_DESTINO") or "").strip()
-        if not destino:
-            avisar("⚠️ WhatsApp: WHATSAPP_DESTINO não configurado no .env - notificação pulada.")
+        destinos = resolver_destinos_whatsapp(dados.get("cidade"), dados.get("regiao"))
+        if not destinos:
+            avisar("⚠️ WhatsApp: nenhum destinatário configurado para esta cidade/regional - notificação pulada.")
             return False
 
         url_template = config.get("OTRS_URL_CHAMADO", "")
@@ -615,18 +706,27 @@ def notificar_supervisor_whatsapp(config, dados, chamado_filho, caminhos_imagens
         texto = montar_mensagem_whatsapp(dados, chamado_filho, url_chamado)
 
         cliente = EvolutionWhatsApp(config)
-
-        avisar("📲 Enviando notificação por WhatsApp...")
-        cliente.enviar_texto(destino, texto)
-        avisar("✅ Mensagem de WhatsApp enviada.")
-
-        if caminhos_imagens:
+        primeira_imagem = None
+        if caminhos_imagens and os.path.exists(caminhos_imagens[0]):
             primeira_imagem = caminhos_imagens[0]
-            if os.path.exists(primeira_imagem):
-                legenda = f"Anexo {chamado_filho or '?'}"
-                cliente.enviar_imagem(destino, primeira_imagem, legenda)
-                avisar("✅ Imagem enviada por WhatsApp.")
-        return True
+
+        # Cada destinatário é independente: uma falha (número inválido, por
+        # exemplo) não pode impedir que os outros recebam.
+        enviados = 0
+        for rotulo, numero in destinos:
+            try:
+                avisar(f"📲 Enviando WhatsApp para {rotulo}...")
+                cliente.enviar_texto(numero, texto)
+                if primeira_imagem:
+                    cliente.enviar_imagem(numero, primeira_imagem, f"Anexo {chamado_filho or '?'}")
+                enviados += 1
+                avisar(f"✅ WhatsApp enviado para {rotulo}.")
+            except Exception as e:
+                logger.warning(f"⚠️ Falha ao enviar WhatsApp para {rotulo}: {e}", exc_info=True)
+                avisar(f"⚠️ Falha ao enviar para {rotulo}: {e}")
+
+        avisar(f"📲 WhatsApp: {enviados} de {len(destinos)} destinatário(s) notificado(s).")
+        return enviados > 0
     except Exception as e:
         logger.warning(f"⚠️ Falha ao notificar via WhatsApp (chamado seguiu criado normalmente): {e}", exc_info=True)
         if status_cb:
@@ -1324,7 +1424,7 @@ if st.session_state.get("_ultimo_sucesso_msg"):
     st.toast(st.session_state.pop("_ultimo_sucesso_msg"), icon="🎉")
 
 st.title("🔧 SOLICITAÇÃO DE POSTES")
-st.caption("Automação OTRS — Postes v1.12.0")
+st.caption("Automação OTRS — Postes v1.13.0")
 
 tab_solicitacao, tab_historico, tab_config, tab_changelog = st.tabs(
     ["📝 Formulário de Solicitação", "📜 Histórico", "⚙️ Configurações", "🗒️ Changelog"]
@@ -1736,7 +1836,9 @@ with tab_config:
 
                 # Sub-abas dentro de Configurações (todas já protegidas pela
                 # senha, que é validada no nível da aba).
-                sub_parametros, sub_cidades = st.tabs(["🔧 Parâmetros do .env", "🏙️ Cidades"])
+                sub_parametros, sub_cidades, sub_notif = st.tabs(
+                    ["🔧 Parâmetros do .env", "🏙️ Cidades", "📱 Notificações WhatsApp"]
+                )
 
                 with sub_parametros:
                     st.markdown("### 🔐 Credenciais do OTRS")
@@ -1878,6 +1980,209 @@ with tab_config:
 
                     if st.session_state.get("_msg_cidades"):
                         st.success(st.session_state.pop("_msg_cidades"))
+
+                with sub_notif:
+                    st.markdown("### 📱 Gerenciamento de Notificações WhatsApp")
+                    notif = carregar_notificacoes()
+
+                    todas_regionais = sorted({r for m in CIDADES_POR_EMPRESA.values() for r in m.values() if r})
+                    todas_cidades = sorted({c for m in CIDADES_POR_EMPRESA.values() for c in m})
+
+                    enviar_sup = st.checkbox(
+                        "Enviar notificação para o supervisor da regional/cidade",
+                        value=bool(notif.get("enviar_supervisor")),
+                        key="notif_enviar_sup",
+                        help="Desligado, só a cópia fixa (abaixo) recebe — que é o comportamento antigo.",
+                    )
+
+                    # ---------- 1. Supervisores ----------
+                    st.markdown("#### 👤 Supervisores")
+                    st.caption(
+                        "O número precisa do código do país: **55** + DDD + número "
+                        "(ex.: 5534912345678). Desmarcar *Ativo* suspende as notificações "
+                        "dessa pessoa sem perder as atribuições."
+                    )
+                    linhas_sup = [
+                        {"Supervisor": nome, "Número (55+DDD)": (d or {}).get("numero", ""),
+                         "Ativo": bool((d or {}).get("ativo", True))}
+                        for nome, d in sorted((notif.get("supervisores") or {}).items())
+                    ]
+                    sup_editado = st.data_editor(
+                        linhas_sup, num_rows="dynamic", use_container_width=True, hide_index=True,
+                        column_config={
+                            "Supervisor": st.column_config.TextColumn("Supervisor", required=True),
+                            "Número (55+DDD)": st.column_config.TextColumn("Número (55+DDD)", required=True),
+                            "Ativo": st.column_config.CheckboxColumn("Ativo", default=True),
+                        },
+                        key="editor_supervisores",
+                    )
+                    regs_sup = sup_editado if isinstance(sup_editado, list) else sup_editado.to_dict("records")
+                    nomes_sup = sorted({(r.get("Supervisor") or "").strip() for r in regs_sup if (r.get("Supervisor") or "").strip()})
+
+                    # ---------- 2. Supervisor por regional ----------
+                    st.markdown("#### 🗺️ Supervisor de cada regional")
+                    st.caption("Vale para todas as cidades da regional, exceto as listadas como exceção abaixo.")
+                    por_reg_atual = notif.get("por_regional") or {}
+                    linhas_reg = [
+                        {"Regional": r, "Supervisor": por_reg_atual.get(r, "")} for r in todas_regionais
+                    ]
+                    reg_editado = st.data_editor(
+                        linhas_reg, use_container_width=True, hide_index=True, num_rows="fixed",
+                        column_config={
+                            "Regional": st.column_config.TextColumn("Regional", disabled=True),
+                            "Supervisor": st.column_config.SelectboxColumn(
+                                "Supervisor", options=[""] + nomes_sup,
+                                help="Deixe em branco para não notificar supervisor nessa regional.",
+                            ),
+                        },
+                        key="editor_por_regional",
+                    )
+                    regs_reg = reg_editado if isinstance(reg_editado, list) else reg_editado.to_dict("records")
+
+                    # ---------- 3. Exceções por cidade ----------
+                    st.markdown("#### 🏙️ Exceções por cidade")
+                    st.caption(
+                        "Para quando uma regional é dividida entre supervisores — é o caso de "
+                        "**Noroeste de Minas**, onde parte das cidades é de um e parte de outro. "
+                        "O que estiver aqui tem prioridade sobre a regional."
+                    )
+                    por_cid_atual = notif.get("por_cidade") or {}
+                    linhas_exc = [
+                        {"Cidade": c, "Supervisor": s} for c, s in sorted(por_cid_atual.items())
+                    ]
+                    exc_editado = st.data_editor(
+                        linhas_exc, num_rows="dynamic", use_container_width=True, hide_index=True,
+                        column_config={
+                            "Cidade": st.column_config.SelectboxColumn("Cidade", options=todas_cidades, required=True),
+                            "Supervisor": st.column_config.SelectboxColumn("Supervisor", options=nomes_sup, required=True),
+                        },
+                        key="editor_excecoes",
+                    )
+                    regs_exc = exc_editado if isinstance(exc_editado, list) else exc_editado.to_dict("records")
+
+                    # ---------- 4. Cópia fixa ----------
+                    st.markdown("#### 📋 Cópia fixa (opcional)")
+                    copia = notif.get("copia_fixa") or {}
+                    col_cf1, col_cf2, col_cf3 = st.columns([1, 1, 1.4])
+                    with col_cf1:
+                        copia_ativo = st.checkbox("Enviar sempre também para:", value=bool(copia.get("ativo")), key="notif_copia_ativo")
+                    with col_cf2:
+                        copia_nome = st.text_input("Nome:", value=copia.get("nome", ""), key="notif_copia_nome")
+                    with col_cf3:
+                        copia_num = st.text_input("Número (55+DDD):", value=copia.get("numero", ""), key="notif_copia_num")
+                    st.caption("É assim que todas as mensagens são enviadas hoje. Pode desligar quando os supervisores assumirem.")
+
+                    # ---------- 5. Salvar ----------
+                    if st.button("💾 Salvar notificações", type="primary", key="btn_salvar_notif"):
+                        supervisores, erros, vistos = {}, [], set()
+                        for r in regs_sup:
+                            nome = (r.get("Supervisor") or "").strip()
+                            num = normalizar_numero_whatsapp(r.get("Número (55+DDD)"))
+                            if not nome and not num:
+                                continue
+                            if not nome or not num:
+                                erros.append("Há supervisor sem nome ou sem número.")
+                                continue
+                            if nome in vistos:
+                                erros.append(f"Supervisor repetido: **{nome}**.")
+                                continue
+                            if not (12 <= len(num) <= 13) or not num.startswith("55"):
+                                erros.append(
+                                    f"Número de **{nome}** parece inválido (`{num}`): use 55 + DDD + número."
+                                )
+                                continue
+                            vistos.add(nome)
+                            supervisores[nome] = {"numero": num, "ativo": bool(r.get("Ativo", True))}
+
+                        por_regional = {
+                            (r.get("Regional") or "").strip(): (r.get("Supervisor") or "").strip()
+                            for r in regs_reg
+                            if (r.get("Supervisor") or "").strip()
+                        }
+                        por_cidade, cidades_vistas = {}, set()
+                        for r in regs_exc:
+                            cidade = (r.get("Cidade") or "").strip()
+                            sup = (r.get("Supervisor") or "").strip()
+                            if not cidade or not sup:
+                                continue
+                            if cidade in cidades_vistas:
+                                erros.append(f"Cidade repetida nas exceções: **{cidade}**.")
+                                continue
+                            cidades_vistas.add(cidade)
+                            por_cidade[cidade] = sup
+
+                        # Atribuição apontando para supervisor que não existe mais
+                        orfaos = sorted(
+                            {s for s in list(por_regional.values()) + list(por_cidade.values()) if s not in supervisores}
+                        )
+                        if orfaos:
+                            erros.append(f"Atribuição para supervisor inexistente: **{', '.join(orfaos)}**.")
+
+                        copia_num_norm = normalizar_numero_whatsapp(copia_num)
+                        if copia_ativo and not copia_num_norm:
+                            erros.append("A cópia fixa está ligada mas sem número.")
+
+                        if erros:
+                            st.error("❌ Nada foi salvo:\n\n" + "\n".join(f"- {e}" for e in dict.fromkeys(erros)))
+                        else:
+                            try:
+                                salvar_notificacoes({
+                                    "enviar_supervisor": bool(enviar_sup),
+                                    "supervisores": supervisores,
+                                    "por_regional": por_regional,
+                                    "por_cidade": por_cidade,
+                                    "copia_fixa": {
+                                        "ativo": bool(copia_ativo),
+                                        "nome": (copia_nome or "Cópia fixa").strip(),
+                                        "numero": copia_num_norm,
+                                    },
+                                })
+                                st.session_state["_msg_notif"] = (
+                                    f"✅ Salvo: {len(supervisores)} supervisor(es), "
+                                    f"{len(por_regional)} regional(is) e {len(por_cidade)} exceção(ões) por cidade."
+                                )
+                                st.rerun()
+                            except Exception as e:
+                                logger.error(f"❌ Erro ao salvar notificacoes.json: {e}", exc_info=True)
+                                st.error(f"❌ Não foi possível salvar: {e}")
+
+                    if st.session_state.get("_msg_notif"):
+                        st.success(st.session_state.pop("_msg_notif"))
+
+                    # ---------- 6. Simulador ----------
+                    st.markdown("---")
+                    st.markdown("#### 🔎 Quem receberia?")
+                    st.caption("Confere a configuração **salva** — salve antes para testar o que acabou de mudar.")
+                    cidade_sim = st.selectbox("Simular para a cidade:", todas_cidades, key="notif_sim_cidade")
+                    regional_sim = next(
+                        (m[cidade_sim] for m in CIDADES_POR_EMPRESA.values() if cidade_sim in m), ""
+                    )
+                    destinos_sim = resolver_destinos_whatsapp(cidade_sim, regional_sim)
+                    if destinos_sim:
+                        st.success(
+                            f"**{cidade_sim}** (regional *{regional_sim}*) notificaria: "
+                            + ", ".join(f"**{r}** (`{n}`)" for r, n in destinos_sim)
+                        )
+                    else:
+                        st.warning(f"**{cidade_sim}** (regional *{regional_sim}*) não notificaria ninguém.")
+
+                    # ---------- 7. Cobertura ----------
+                    notif_salvo = carregar_notificacoes()
+                    if notif_salvo.get("enviar_supervisor"):
+                        sem_cobertura = sorted({
+                            r for r in todas_regionais
+                            if not (notif_salvo.get("por_regional") or {}).get(r)
+                        })
+                        if sem_cobertura:
+                            cidades_descobertas = sorted({
+                                c for m in CIDADES_POR_EMPRESA.values() for c, r in m.items()
+                                if r in sem_cobertura and c not in (notif_salvo.get("por_cidade") or {})
+                            })
+                            st.info(
+                                f"ℹ️ **{len(sem_cobertura)} regional(is) sem supervisor**: "
+                                f"{', '.join(sem_cobertura)} — {len(cidades_descobertas)} cidade(s) "
+                                "cairiam só na cópia fixa."
+                            )
 
             elif senha_master_digitada:
                 _registrar_tentativa_falha_painel()

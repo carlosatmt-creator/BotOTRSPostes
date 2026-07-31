@@ -5,6 +5,27 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.13.0] — 2026-07-30
+
+### Adicionado
+- **Sub-aba "📱 Notificações WhatsApp"** em Configurações, para definir quem recebe o aviso de cada chamado — no lugar do número único e fixo de antes.
+- **Cadastro de supervisores** (nome, número e liga/desliga). Desativar suspende as notificações da pessoa sem perder as atribuições dela.
+- **Supervisor por regional**: vale para todas as cidades daquela regional.
+- **Exceções por cidade**, com prioridade sobre a regional. Necessário porque uma regional pode ser dividida entre supervisores — é o caso real de *Noroeste de Minas*, onde parte das cidades é de um supervisor e parte de outro.
+- **Cópia fixa opcional**: mantém o comportamento atual de mandar tudo para um número, agora podendo ser desligado quando os supervisores assumirem.
+- **Simulador "Quem receberia?"**: escolhe uma cidade e mostra exatamente quem seria notificado, útil para conferir as exceções antes de valer em produção.
+- **Aviso de cobertura**: aponta quantas regionais ainda estão sem supervisor e quantas cidades cairiam só na cópia fixa.
+
+### Alterado
+- A notificação agora envia para **vários destinatários**. Cada envio é independente: um número inválido não impede os outros de receberem, e o conjunto continua sendo best-effort — falha de WhatsApp nunca afeta o chamado, que já foi criado.
+
+### Notas técnicas
+- Configuração em `notificacoes.json` (mesmo padrão do `cidades.json`: backup + escrita atômica). Está no `.gitignore`, porque guarda telefones de pessoas.
+- **Compatível com o que já roda**: sem o arquivo, a configuração padrão reproduz o comportamento antigo — cópia fixa ligada no `WHATSAPP_DESTINO` do `.env`. Nada muda até você configurar.
+- Diferente do `cidades.json`, um `notificacoes.json` inválido **não derruba o app**: cai no padrão e registra o erro, porque ficar sem notificação é melhor que ficar sem sistema.
+- Números são normalizados (só dígitos) e validados na gravação: precisam começar com 55 e ter 12–13 dígitos.
+- Destinos repetidos são unificados — se o supervisor for o mesmo número da cópia fixa, a mensagem vai uma vez só.
+
 ## [1.12.0] — 2026-07-30
 
 ### Adicionado
@@ -192,6 +213,7 @@ e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - Formulário de solicitação, execução do fluxo pai + filho, anexo de imagens e painel de parâmetros do `.env`.
 
 [1.6.2]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.6.2
+[1.13.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.13.0
 [1.12.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.12.0
 [1.11.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.11.0
 [1.10.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.10.0
