@@ -5,6 +5,20 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.12.0] — 2026-07-30
+
+### Adicionado
+- **Sub-aba "🏙️ Cidades"** em Configurações, para gerenciar o `cidades.json` pela interface: editar a regional de uma cidade, acrescentar e remover cidades, por empresa — sem precisar mexer no arquivo à mão nem reiniciar o app.
+- A coluna **Regional é uma lista fechada** com as regionais que têm fila ROT mapeada. Isso impede, na origem, cadastrar cidade que faria a automação parar depois de já ter criado o chamado pai.
+- **Aviso quando há regional sem fila ROT** em uso na empresa selecionada (hoje é o caso de "São Paulo", usada por Barueri, Cotia, Maravilhas e São Paulo), explicando o efeito e como resolver.
+- Contadores de cidades da empresa e de regionais disponíveis.
+
+### Notas técnicas
+- A gravação faz **backup** (`cidades.json.bak`) e é **atômica** (arquivo temporário + `os.replace`). O cuidado é proposital: um `cidades.json` truncado no meio de uma escrita derruba o app inteiro na carga seguinte, porque `carregar_cidades_por_empresa()` chama `st.stop()` quando o JSON está inválido.
+- Grava com `ensure_ascii=False` para manter os acentos legíveis no arquivo.
+- Salvamento recusa lista vazia e cidades duplicadas, e ignora linhas incompletas avisando quantas foram.
+- Regionais já em uso mas ainda não mapeadas continuam disponíveis na lista, para a edição não apagar dado existente sem querer.
+
 ## [1.11.0] — 2026-07-30
 
 ### Alterado
@@ -178,6 +192,7 @@ e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - Formulário de solicitação, execução do fluxo pai + filho, anexo de imagens e painel de parâmetros do `.env`.
 
 [1.6.2]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.6.2
+[1.12.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.12.0
 [1.11.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.11.0
 [1.10.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.10.0
 [1.9.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.9.0

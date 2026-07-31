@@ -89,6 +89,12 @@
 - [x] Senha do painel com hash PBKDF2 + `compare_digest`, com migração assistida pelo próprio painel
 - [x] Podar backups `.bak` antigos no servidor (mantendo 5 recentes + todos os de banco)
 
+### Gerenciamento de cidades pela UI (v1.12.0)
+- [x] Sub-aba Cidades para editar/adicionar/remover cidades por empresa
+- [x] Regional como lista fechada (só as que têm fila ROT mapeada)
+- [x] Aviso de regional sem fila ROT em uso
+- [x] Gravação atômica com backup, validando vazios e duplicatas
+
 ## 🔜 Backlog
 
 - [ ] Avaliar tornar o cliente do chamado configurável (hoje fixo no código, decisão adiada de propósito)

@@ -155,6 +155,33 @@ def carregar_cidades_por_empresa():
 
 CIDADES_POR_EMPRESA = carregar_cidades_por_empresa()
 
+def salvar_cidades_por_empresa(dados):
+    """Grava o cidades.json com segurança: backup antes, escrita atômica depois.
+
+    Vale o cuidado extra porque um cidades.json truncado no meio de uma escrita
+    derruba o app INTEIRO na próxima carga - `carregar_cidades_por_empresa()`
+    chama `st.stop()` quando o JSON está inválido. Escrevendo num temporário e
+    usando os.replace (troca atômica), o arquivo bom nunca fica pela metade.
+    """
+    if not isinstance(dados, dict) or not dados:
+        raise ValueError("Estrutura de cidades vazia ou inválida; nada foi gravado.")
+
+    if os.path.exists(CIDADES_JSON_PATH):
+        try:
+            with open(CIDADES_JSON_PATH, "rb") as origem:
+                conteudo = origem.read()
+            with open(CIDADES_JSON_PATH + ".bak", "wb") as destino:
+                destino.write(conteudo)
+        except OSError as e:
+            logger.warning(f"⚠️ Não foi possível fazer backup do cidades.json: {e}")
+
+    temporario = CIDADES_JSON_PATH + ".tmp"
+    with open(temporario, "w", encoding="utf-8") as f:
+        # ensure_ascii=False preserva os acentos ("Patrocínio", não "Patrocínio")
+        json.dump(dados, f, ensure_ascii=False, indent=2, sort_keys=True)
+    os.replace(temporario, CIDADES_JSON_PATH)
+    logger.info(f"cidades.json atualizado ({sum(len(v) for v in dados.values())} cidades).")
+
 # --- CHANGELOG (exibido na aba própria) ---
 CHANGELOG_PATH = os.path.join(BASE_DIR, "CHANGELOG.md")
 
@@ -1297,7 +1324,7 @@ if st.session_state.get("_ultimo_sucesso_msg"):
     st.toast(st.session_state.pop("_ultimo_sucesso_msg"), icon="🎉")
 
 st.title("🔧 SOLICITAÇÃO DE POSTES")
-st.caption("Automação OTRS — Postes v1.11.0")
+st.caption("Automação OTRS — Postes v1.12.0")
 
 tab_solicitacao, tab_historico, tab_config, tab_changelog = st.tabs(
     ["📝 Formulário de Solicitação", "📜 Histórico", "⚙️ Configurações", "🗒️ Changelog"]
@@ -1707,9 +1734,9 @@ with tab_config:
 
                 st.markdown("---")
 
-                # Sub-abas dentro de Configurações: por ora só os parâmetros do
-                # .env, mas a estrutura já permite acrescentar outras seções.
-                sub_parametros, = st.tabs(["🔧 Parâmetros do .env"])
+                # Sub-abas dentro de Configurações (todas já protegidas pela
+                # senha, que é validada no nível da aba).
+                sub_parametros, sub_cidades = st.tabs(["🔧 Parâmetros do .env", "🏙️ Cidades"])
 
                 with sub_parametros:
                     st.markdown("### 🔐 Credenciais do OTRS")
@@ -1757,6 +1784,100 @@ with tab_config:
                         config_mgr.set("MODO_HEADLESS", str(headless_novo))
                         config_mgr.save()
                         st.success("Configurações atualizadas no arquivo físico `.env` com sucesso!")
+
+                with sub_cidades:
+                    st.markdown("### 🏙️ Cidades por empresa")
+                    st.caption(
+                        "Cada cidade precisa de uma **regional**, que decide para qual fila ROT "
+                        "o chamado filho vai. Regional sem fila mapeada faz a automação parar "
+                        "depois de criar o chamado pai — por isso a coluna é uma lista fechada."
+                    )
+
+                    empresa_cid = st.selectbox(
+                        "Empresa:", sorted(CIDADES_POR_EMPRESA.keys()), key="cidades_empresa"
+                    )
+                    cidades_empresa = CIDADES_POR_EMPRESA.get(empresa_cid, {})
+
+                    # Opções da coluna Regional: as que têm fila ROT mapeada +
+                    # as que já estão em uso (para não perder dado existente que
+                    # ainda não foi mapeado, como "São Paulo").
+                    regionais_mapeadas = set(FILA_ROT_POR_REGIONAL)
+                    regionais_em_uso = {r for r in cidades_empresa.values() if r}
+                    opcoes_regional = sorted(regionais_mapeadas | regionais_em_uso)
+
+                    sem_fila = sorted(regionais_em_uso - regionais_mapeadas)
+                    if sem_fila:
+                        st.warning(
+                            f"⚠️ Regional sem fila ROT mapeada em uso nesta empresa: **{', '.join(sem_fila)}**. "
+                            "Chamados dessas cidades vão falhar depois de criar o chamado pai. "
+                            "Mapeie a fila em `FILA_ROT_POR_REGIONAL` (no código) ou troque a regional dessas cidades."
+                        )
+
+                    col_c1, col_c2 = st.columns(2)
+                    col_c1.metric("Cidades nesta empresa", len(cidades_empresa))
+                    col_c2.metric("Regionais disponíveis", len(regionais_mapeadas))
+
+                    st.markdown(
+                        "Edite direto na tabela: altere a regional, acrescente linhas no fim "
+                        "ou selecione uma linha e aperte *delete* para remover."
+                    )
+                    linhas_cidades = [
+                        {"Cidade": c, "Regional": r} for c, r in sorted(cidades_empresa.items())
+                    ]
+                    editado = st.data_editor(
+                        linhas_cidades,
+                        num_rows="dynamic",
+                        use_container_width=True,
+                        hide_index=True,
+                        column_config={
+                            "Cidade": st.column_config.TextColumn("Cidade", required=True),
+                            "Regional": st.column_config.SelectboxColumn(
+                                "Regional", options=opcoes_regional, required=True
+                            ),
+                        },
+                        key=f"editor_cidades_{empresa_cid}",
+                    )
+
+                    if st.button("💾 Salvar cidades", type="primary", key="btn_salvar_cidades"):
+                        # st.data_editor devolve list[dict] ou DataFrame conforme
+                        # a versão/entrada; normalizamos antes de validar.
+                        registros = editado if isinstance(editado, list) else editado.to_dict("records")
+
+                        novo_mapa, vazias, duplicadas = {}, 0, []
+                        for reg in registros:
+                            cidade = (reg.get("Cidade") or "").strip()
+                            regional = (reg.get("Regional") or "").strip()
+                            if not cidade or not regional:
+                                vazias += 1
+                                continue
+                            if cidade in novo_mapa:
+                                duplicadas.append(cidade)
+                                continue
+                            novo_mapa[cidade] = regional
+
+                        if not novo_mapa:
+                            st.error("❌ Nada foi salvo: a lista ficaria vazia.")
+                        elif duplicadas:
+                            st.error(
+                                f"❌ Nada foi salvo: cidade repetida — **{', '.join(sorted(set(duplicadas)))}**. "
+                                "Cada cidade só pode aparecer uma vez por empresa."
+                            )
+                        else:
+                            try:
+                                completo = dict(CIDADES_POR_EMPRESA)
+                                completo[empresa_cid] = novo_mapa
+                                salvar_cidades_por_empresa(completo)
+                                msg = f"✅ {len(novo_mapa)} cidade(s) salva(s) em `cidades.json` para **{empresa_cid}**."
+                                if vazias:
+                                    msg += f" ({vazias} linha(s) incompleta(s) foram ignoradas.)"
+                                st.session_state["_msg_cidades"] = msg
+                                st.rerun()
+                            except Exception as e:
+                                logger.error(f"❌ Erro ao salvar cidades.json: {e}", exc_info=True)
+                                st.error(f"❌ Não foi possível salvar: {e}")
+
+                    if st.session_state.get("_msg_cidades"):
+                        st.success(st.session_state.pop("_msg_cidades"))
 
             elif senha_master_digitada:
                 _registrar_tentativa_falha_painel()

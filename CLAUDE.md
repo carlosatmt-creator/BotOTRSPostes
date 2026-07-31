@@ -14,10 +14,10 @@ Aplicação **Streamlit + Selenium** que automatiza a abertura de chamados de tr
 - **1. `ConfigManager`** — lê/grava o `.env`.
 - **2. `OTRSRobot`** — o robô Selenium. `executar(dados)` faz o fluxo completo e retorna `(sucesso, chamado_pai, chamado_filho)`. `consultar_status_chamados(numeros)` lê o estado atual dos chamados (**somente leitura**) e retorna `{numero: texto_do_estado}`.
 - **`EvolutionWhatsApp` / `notificar_supervisor_whatsapp()`** — notificação opcional por WhatsApp (Evolution GO) após um chamado criado com sucesso. Best-effort: nunca afeta o resultado da automação.
-- **3. Interface Streamlit** — 4 abas: **Formulário de Solicitação**, **Histórico**, **Configurações** (com a sub-aba *Parâmetros do .env*), **Changelog**.
+- **3. Interface Streamlit** — 4 abas: **Formulário de Solicitação**, **Histórico**, **Configurações** (sub-abas *Parâmetros do .env* e *Cidades*), **Changelog**.
 
 Dados de apoio:
-- `cidades.json` — mapa `empresa → { cidade → regional }`. Editar aqui (não no código) para adicionar/remover cidades.
+- `cidades.json` — mapa `empresa → { cidade → regional }`. Desde a v1.12.0 dá para editar pela aba **Configurações → Cidades**; a gravação é atômica e faz backup em `.bak`, porque um JSON inválido aqui derruba o app inteiro (`st.stop()` na carga).
 - `logs/historico.db` — SQLite com os chamados abertos (data, assunto, chamado pai/filho e o status de cada um). Fica em `logs/` de propósito, pois essa pasta é volume persistente no Docker. O schema evolui por `ALTER TABLE` condicional em `_conexao_historico()` — para acrescentar coluna, basta declará-la em `_COLUNAS_STATUS`; nunca recrie a tabela, há dados de produção nela.
 
 ## Como rodar / testar
