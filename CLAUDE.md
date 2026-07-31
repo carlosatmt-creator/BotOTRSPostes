@@ -14,7 +14,7 @@ Aplicação **Streamlit + Selenium** que automatiza a abertura de chamados de tr
 - **1. `ConfigManager`** — lê/grava o `.env`.
 - **2. `OTRSRobot`** — o robô Selenium. `executar(dados)` faz o fluxo completo e retorna `(sucesso, chamado_pai, chamado_filho)`. `consultar_status_chamados(numeros)` lê o estado atual dos chamados (**somente leitura**) e retorna `{numero: texto_do_estado}`.
 - **`EvolutionWhatsApp` / `notificar_supervisor_whatsapp()`** — notificação opcional por WhatsApp (Evolution GO) após um chamado criado com sucesso. Best-effort: nunca afeta o resultado da automação.
-- **3. Interface Streamlit** — 4 abas: **Formulário de Solicitação**, **Histórico**, **Parâmetros do .env**, **Changelog**.
+- **3. Interface Streamlit** — 4 abas: **Formulário de Solicitação**, **Histórico**, **Configurações** (com a sub-aba *Parâmetros do .env*), **Changelog**.
 
 Dados de apoio:
 - `cidades.json` — mapa `empresa → { cidade → regional }`. Editar aqui (não no código) para adicionar/remover cidades.

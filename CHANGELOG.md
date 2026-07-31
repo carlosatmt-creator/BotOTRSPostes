@@ -5,6 +5,12 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.11.0] — 2026-07-30
+
+### Alterado
+- Aba **"Parâmetros do .env"** renomeada para **"Configurações"**, nome mais adequado agora que ela concentra mais do que só o `.env`.
+- Os campos de configuração passaram a ficar dentro da sub-aba **"🔧 Parâmetros do .env"**, deixando espaço para outras seções serem acrescentadas sem poluir a tela. A autenticação continua no nível da aba, protegendo tudo que estiver dentro dela.
+
 ## [1.10.0] — 2026-07-30
 
 ### Segurança
@@ -172,6 +178,7 @@ e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - Formulário de solicitação, execução do fluxo pai + filho, anexo de imagens e painel de parâmetros do `.env`.
 
 [1.6.2]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.6.2
+[1.11.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.11.0
 [1.10.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.10.0
 [1.9.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.9.0
 [1.8.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.8.0

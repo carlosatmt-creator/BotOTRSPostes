@@ -7,7 +7,7 @@ O operador preenche um formulário simples (empresa, cidade, data, horário, loc
 ## Stack
 
 - **Python 3.11**
-- **Streamlit** — interface web (3 abas: Formulário, Histórico, Parâmetros do .env)
+- **Streamlit** — interface web (4 abas: Formulário, Histórico, Configurações, Changelog)
 - **Selenium + webdriver-manager** — automação do Chrome headless
 - **SQLite** — histórico de chamados abertos
 - **Docker / ZimaOS (CasaOS)** — deploy em servidor self-hosted
@@ -29,7 +29,7 @@ Copie `env.example` para `.env`. Os campos principais:
 | Variável | Descrição |
 |---|---|
 | `USUARIO` / `SENHA` | Credenciais de login no OTRS |
-| `SENHA_PAINEL_ADMIN` | Senha da aba "Parâmetros do .env" dentro do app |
+| `SENHA_PAINEL_ADMIN_HASH` | Senha da aba "Configurações" (hash PBKDF2; veja `SENHA_PAINEL_ADMIN` para o modo legado) |
 | `URL_SISTEMA` | URL do OTRS |
 | `MODO_HEADLESS` | `True` em servidor/Docker; `False` só com ambiente gráfico local |
 | `MODO_DEBUG` | Nível de log da aplicação |
@@ -51,4 +51,4 @@ Copie `env.example` para `.env`. Os campos principais:
 
 ## Versões
 
-Veja o [CHANGELOG](CHANGELOG.md). Versão atual: **v1.10.0**.
+Veja o [CHANGELOG](CHANGELOG.md). Versão atual: **v1.11.0**.
