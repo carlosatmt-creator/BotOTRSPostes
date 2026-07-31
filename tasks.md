@@ -94,12 +94,12 @@
 - [x] Regional como lista fechada (só as que têm fila ROT mapeada)
 - [x] Aviso de regional sem fila ROT em uso
 - [x] Gravação atômica com backup, validando vazios e duplicatas
+- [x] Regional "São Paulo" resolvida: as 4 cidades (Barueri, Cotia, Maravilhas, São Paulo) foram removidas pela própria UI — todas as regionais em uso agora têm fila ROT mapeada
 
 ## 🔜 Backlog
 
 - [ ] Avaliar tornar o cliente do chamado configurável (hoje fixo no código, decisão adiada de propósito)
 
-- [ ] Definir a fila ROT correta para a regional "São Paulo" (Barueri, Cotia, Maravilhas) — hoje bloqueia de propósito
 - [ ] Centralizar os demais seletores CSS fixos (`#Subject`, `#submitRichText`, iframe do editor) num só bloco
 
 - [ ] Filtro por período (data) na aba Histórico, se o volume crescer muito
