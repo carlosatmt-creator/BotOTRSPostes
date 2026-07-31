@@ -1424,7 +1424,7 @@ if st.session_state.get("_ultimo_sucesso_msg"):
     st.toast(st.session_state.pop("_ultimo_sucesso_msg"), icon="🎉")
 
 st.title("🔧 SOLICITAÇÃO DE POSTES")
-st.caption("Automação OTRS — Postes v1.13.0")
+st.caption("Automação OTRS — Postes v1.13.1")
 
 tab_solicitacao, tab_historico, tab_config, tab_changelog = st.tabs(
     ["📝 Formulário de Solicitação", "📜 Histórico", "⚙️ Configurações", "🗒️ Changelog"]
@@ -2007,11 +2007,18 @@ with tab_config:
                          "Ativo": bool((d or {}).get("ativo", True))}
                         for nome, d in sorted((notif.get("supervisores") or {}).items())
                     ]
+                    # Uma linha em branco quando não há ninguém cadastrado: com a
+                    # lista vazia o st.data_editor não consegue descobrir quais são
+                    # as colunas e renderiza uma grade inútil, sem nem o "+" para
+                    # acrescentar linha. Linhas totalmente vazias são descartadas
+                    # na hora de salvar, então isso não cria supervisor fantasma.
+                    if not linhas_sup:
+                        linhas_sup = [{"Supervisor": "", "Número (55+DDD)": "", "Ativo": True}]
                     sup_editado = st.data_editor(
                         linhas_sup, num_rows="dynamic", use_container_width=True, hide_index=True,
                         column_config={
-                            "Supervisor": st.column_config.TextColumn("Supervisor", required=True),
-                            "Número (55+DDD)": st.column_config.TextColumn("Número (55+DDD)", required=True),
+                            "Supervisor": st.column_config.TextColumn("Supervisor"),
+                            "Número (55+DDD)": st.column_config.TextColumn("Número (55+DDD)"),
                             "Ativo": st.column_config.CheckboxColumn("Ativo", default=True),
                         },
                         key="editor_supervisores",
@@ -2050,11 +2057,15 @@ with tab_config:
                     linhas_exc = [
                         {"Cidade": c, "Supervisor": s} for c, s in sorted(por_cid_atual.items())
                     ]
+                    # Mesmo motivo do editor de supervisores: lista vazia impede o
+                    # st.data_editor de montar as colunas.
+                    if not linhas_exc:
+                        linhas_exc = [{"Cidade": "", "Supervisor": ""}]
                     exc_editado = st.data_editor(
                         linhas_exc, num_rows="dynamic", use_container_width=True, hide_index=True,
                         column_config={
-                            "Cidade": st.column_config.SelectboxColumn("Cidade", options=todas_cidades, required=True),
-                            "Supervisor": st.column_config.SelectboxColumn("Supervisor", options=nomes_sup, required=True),
+                            "Cidade": st.column_config.SelectboxColumn("Cidade", options=[""] + todas_cidades),
+                            "Supervisor": st.column_config.SelectboxColumn("Supervisor", options=[""] + nomes_sup),
                         },
                         key="editor_excecoes",
                     )

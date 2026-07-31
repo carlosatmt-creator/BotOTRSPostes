@@ -5,6 +5,12 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.13.1] — 2026-07-30
+
+### Corrigido
+- **Não dava para cadastrar supervisor nem exceção por cidade.** Sem ninguém cadastrado, a tabela ia vazia para o `st.data_editor`, que precisa de pelo menos uma linha para descobrir quais são as colunas — o resultado era uma grade sem colunas e sem o botão de adicionar linha. Agora, quando a lista está vazia, é exibida uma linha em branco para preencher. Linhas totalmente vazias continuam sendo descartadas ao salvar, então isso não cria cadastro fantasma.
+- As colunas dessas tabelas deixaram de ser `required`: com a linha em branco inicial, a marcação de obrigatório aparecia como erro antes mesmo de o usuário digitar. A validação de verdade continua no momento de salvar, com mensagem explicando o que falta.
+
 ## [1.13.0] — 2026-07-30
 
 ### Adicionado
@@ -213,6 +219,7 @@ e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - Formulário de solicitação, execução do fluxo pai + filho, anexo de imagens e painel de parâmetros do `.env`.
 
 [1.6.2]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.6.2
+[1.13.1]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.13.1
 [1.13.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.13.0
 [1.12.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.12.0
 [1.11.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.11.0
