@@ -14,6 +14,7 @@ import secrets
 import mimetypes
 from datetime import datetime, timedelta, timezone
 from functools import wraps
+from urllib.parse import urljoin
 import streamlit as st
 
 # --- BLOCO DE IMPORTS SEGUROS ---
@@ -860,6 +861,79 @@ CONTRATO_BUSCA = "dso"
 # JS que seleciona uma <option> e avisa o OTRS. O disparo tem que ser via
 # jQuery: os campos "Modernize" do OTRS escondem o <select> real e as
 # atualizações em cascata (Fila -> Serviço -> SLA) escutam o change do jQuery.
+# --- ESCOLHA DO ARTIGO PARA A DIVISÃO ---
+# O chamado pai nem sempre tem um artigo só: nas filas da Sempre o OTRS
+# acrescenta notificações automáticas ("Ticket criado: ..."), e é a ÚLTIMA delas
+# que fica aberta na tela. Como o link "Dividir" pertence ao artigo aberto, a
+# divisão saía de uma notificação sem anexo - e o chamado filho nascia sem a
+# imagem da localização, que é justamente o que a equipe de campo precisa ver.
+# Nas filas da OnNet o problema não aparecia porque só existe um artigo.
+_PREFIXO_NOTIFICACAO_AUTOMATICA = "ticket criado:"
+
+_JS_LISTAR_ARTIGOS = r"""
+const out = [];
+document.querySelectorAll('#ArticleTableBody tr[id^="Row"]').forEach(tr => {
+  // Coluna do clipe: <a class="Attachment">2</a> quando há anexo,
+  // <span class="NoContent"></span> quando não há.
+  const tdAnexo = tr.querySelector('td.Attachments');
+  const linkAnexo = tdAnexo ? tdAnexo.querySelector('a.Attachment') : null;
+  let anexos = 0;
+  if (linkAnexo) {
+    const n = parseInt((linkAnexo.textContent || '').trim(), 10);
+    anexos = Number.isNaN(n) ? 1 : n;
+  }
+  // Cada linha carrega exatamente um ArticleID no HTML (conferido no OTRS real).
+  // Se aparecer mais de um, deixamos nulo em vez de arriscar o artigo errado.
+  const ids = [...new Set([...tr.outerHTML.matchAll(/ArticleID=(\d+)/g)].map(m => m[1]))];
+  out.push({
+    numero: parseInt(((tr.querySelector('td.No') || {}).innerText || '0').trim(), 10) || 0,
+    assunto: ((tr.querySelector('td.Subject') || {}).innerText || '').trim(),
+    anexos: anexos,
+    article_id: ids.length === 1 ? ids[0] : null,
+    ativo: /\bActive\b/.test(tr.className)
+  });
+});
+return out;
+"""
+
+def escolher_artigo_para_dividir(artigos):
+    """Decide de qual artigo sair a divisão. Devolve (artigo, motivo).
+
+    Cascata, do critério mais forte para o mais fraco:
+      1. artigos que têm anexo (é o e-mail original, o único que carrega a imagem);
+      2. havendo empate, descarta as notificações automáticas do OTRS;
+      3. persistindo, fica com o de menor número - o mais antigo.
+
+    Nunca escolhe por posição fixa: a quantidade de artigos muda conforme a fila
+    (1 na OnNet, 3 na Sempre) e pode mudar de novo.
+    """
+    candidatos = [a for a in (artigos or []) if a.get("article_id")]
+    if not candidatos:
+        return None, "nenhum artigo com ArticleID identificável"
+
+    com_anexo = [a for a in candidatos if (a.get("anexos") or 0) >= 1]
+    if com_anexo:
+        escolhidos, motivo = com_anexo, "tem anexo"
+    else:
+        # Chamado aberto sem imagem: o formulário permite. Aqui NÃO abortamos -
+        # seguimos pelos outros critérios, senão deixaríamos de criar o filho de
+        # um chamado legítimo. O log registra que foi por falta de anexo.
+        escolhidos, motivo = candidatos, "nenhum artigo tem anexo; usando os demais critérios"
+
+    if len(escolhidos) > 1:
+        sem_notificacao = [
+            a for a in escolhidos
+            if not (a.get("assunto") or "").strip().lower().startswith(_PREFIXO_NOTIFICACAO_AUTOMATICA)
+        ]
+        if sem_notificacao:
+            escolhidos = sem_notificacao
+            motivo += " + fora as notificações automáticas"
+
+    escolhido = min(escolhidos, key=lambda a: a.get("numero") or 0)
+    if len(escolhidos) > 1:
+        motivo += " + o mais antigo"
+    return escolhido, motivo
+
 _JS_SELECIONAR_OPTION = """
 const sel = document.querySelector(arguments[0]);
 if (!sel) return {ok: false, erro: 'campo nao encontrado'};
@@ -1276,47 +1350,79 @@ class OTRSRobot:
             # "Split" se o idioma do agente no OTRS mudar, e o robô quebrava no
             # meio (deixando o pai criado e órfão). O link de divisão é o único
             # que aponta para AgentTicketPhone carregando LinkTicketID.
-            self.log_status("✂️ Localizando a opção 'Dividir'...")
-            seletores_dividir = [
-                (By.CSS_SELECTOR, 'a[href*="Action=AgentTicketPhone"][href*="LinkTicketID="]'),
-                (By.LINK_TEXT, "Dividir"),          # reserva, caso a URL mude
-                (By.PARTIAL_LINK_TEXT, "Dividir"),
-            ]
-            for pos, (tipo, seletor) in enumerate(seletores_dividir, start=1):
-                try:
-                    wait_nav.until(EC.element_to_be_clickable((tipo, seletor))).click()
-                    break
-                except Exception as e:
-                    if pos == len(seletores_dividir):
-                        logger.error("❌ Nenhum seletor encontrou o link 'Dividir'.")
-                        raise
-                    logger.info(f"Seletor de 'Dividir' #{pos} não serviu ({type(e).__name__}); tentando o próximo.")
+            self.log_status("✂️ Escolhendo o artigo de origem da divisão...")
+
+            # O link "Dividir" da página pertence ao artigo que está ABERTO, e o
+            # OTRS abre o último por padrão. Em vez de clicar nele, descobrimos
+            # qual artigo é o original e trocamos o ArticleID na própria URL do
+            # link - clicar na linha da tabela não troca o artigo (testado).
+            wait_nav.until(EC.presence_of_element_located((By.CSS_SELECTOR, "#ArticleTableBody")))
+            artigos = self.driver.execute_script(_JS_LISTAR_ARTIGOS) or []
+            escolhido, motivo = escolher_artigo_para_dividir(artigos)
+
+            if not escolhido:
+                resumo = " | ".join(
+                    f"#{a.get('numero')} anexos={a.get('anexos')} {str(a.get('assunto'))[:50]!r}"
+                    for a in artigos
+                )
+                logger.error(
+                    f"❌ Nenhum artigo utilizável para dividir no chamado {num_chamado}. "
+                    f"{len(artigos)} artigo(s) encontrado(s): {resumo or '(nenhum)'}"
+                )
+                raise ItemNaoEncontrado(
+                    f"Não identifiquei o artigo original do chamado {num_chamado} para dividir "
+                    f"({len(artigos)} artigo(s) na lista). O chamado filho não foi criado para "
+                    f"não sair sem a imagem da localização."
+                )
+
+            logger.info(
+                f"Artigo escolhido para dividir no chamado {num_chamado}: #{escolhido['numero']} "
+                f"(ArticleID={escolhido['article_id']}, anexos={escolhido['anexos']}, "
+                f"motivo={motivo}) assunto={escolhido['assunto'][:70]!r}"
+            )
+            self.log_status(
+                f"✂️ Dividindo a partir do artigo #{escolhido['numero']} "
+                f"({escolhido['anexos']} anexo(s)) — {motivo}."
+            )
+
+            link_dividir = wait_nav.until(EC.presence_of_element_located(
+                (By.CSS_SELECTOR, 'a[href*="Action=AgentTicketPhone"][href*="LinkTicketID="]')
+            ))
+            href_dividir = link_dividir.get_attribute("href") or ""
+            url_dividir = re.sub(r"ArticleID=\d+", f"ArticleID={escolhido['article_id']}", href_dividir)
+            if "ArticleID=" not in url_dividir:
+                # URL sem ArticleID (versão diferente do OTRS): usa o link como está.
+                logger.warning("⚠️ Link de dividir sem ArticleID; seguindo com o artigo aberto.")
+                link_dividir.click()
+            else:
+                self.driver.get(urljoin(self.driver.current_url, url_dividir))
             self.esperar_ajax()
 
-            # --- H. CONFIRMAR DIVISÃO NO MODAL ---
-            # Antes: sleep(2) fixo, clique via jQuery ($) e sleep(3) fixo. Agora
-            # esperamos o botão aparecer de fato (em vez de torcer para 2s dar) e
-            # clicamos sem depender do jQuery global, que some se o OTRS trocar
-            # de biblioteca. O clique nativo dispara os handlers do OTRS
-            # normalmente, inclusive os registrados via jQuery.
-            self.log_status("💥 Confirmando a divisão do chamado no modal...")
-            wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, "#SplitSubmit")))
-            clicou = self.driver.execute_script("""
-                const b = document.querySelector('#SplitSubmit');
-                if (!b) return false;
-                b.click();
-                return true;
-            """)
-            if not clicou:
-                raise ItemNaoEncontrado("Botão de confirmar divisão (#SplitSubmit) não encontrado no modal.")
-            # A divisão troca de página; esperar o formulário do filho carregar é
-            # a condição real - o sleep(3) só chutava esse tempo.
-            try:
-                WebDriverWait(self.driver, timeout_padrao).until(
-                    EC.presence_of_element_located((By.CSS_SELECTOR, "#Dest"))
-                )
-            except TimeoutException:
-                logger.warning("⚠️ Formulário do chamado filho demorou a aparecer; seguindo mesmo assim.")
+            # --- H. CONFIRMAR DIVISÃO (modal só existe no caminho do clique) ---
+            # Indo pela URL, o OTRS já entrega o formulário do chamado filho
+            # direto - o modal com #SplitSubmit só aparece quando a divisão é
+            # feita clicando no link. Por isso a etapa é condicional: se o botão
+            # estiver lá (caminho antigo/reserva), clicamos; se não, já estamos
+            # no formulário e seguir em frente é o correto.
+            if self.driver.find_elements(By.CSS_SELECTOR, "#SplitSubmit"):
+                self.log_status("💥 Confirmando a divisão do chamado no modal...")
+                self.driver.execute_script("document.querySelector('#SplitSubmit').click();")
+                try:
+                    WebDriverWait(self.driver, timeout_padrao).until(
+                        EC.presence_of_element_located((By.CSS_SELECTOR, "#Dest"))
+                    )
+                except TimeoutException:
+                    logger.warning("⚠️ Formulário do chamado filho demorou a aparecer; seguindo mesmo assim.")
+            else:
+                logger.info("Divisão feita pela URL do artigo escolhido; formulário do filho já aberto.")
+                try:
+                    WebDriverWait(self.driver, timeout_padrao).until(
+                        EC.presence_of_element_located((By.CSS_SELECTOR, "#Dest"))
+                    )
+                except TimeoutException:
+                    raise ItemNaoEncontrado(
+                        "Após a divisão, o formulário do chamado filho não carregou (campo de fila ausente)."
+                    )
             self.esperar_ajax()
 
             # --- I. FILA DO CHAMADO FILHO ---
@@ -1424,7 +1530,7 @@ if st.session_state.get("_ultimo_sucesso_msg"):
     st.toast(st.session_state.pop("_ultimo_sucesso_msg"), icon="🎉")
 
 st.title("🔧 SOLICITAÇÃO DE POSTES")
-st.caption("Automação OTRS — Postes v1.13.1")
+st.caption("Automação OTRS — Postes v1.14.0")
 
 tab_solicitacao, tab_historico, tab_config, tab_changelog = st.tabs(
     ["📝 Formulário de Solicitação", "📜 Histórico", "⚙️ Configurações", "🗒️ Changelog"]

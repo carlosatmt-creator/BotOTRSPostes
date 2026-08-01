@@ -5,6 +5,22 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.14.0] — 2026-08-01
+
+### Corrigido
+- **Chamado filho nascia sem a imagem da localização nas filas da Sempre.** O link "Dividir" pertence ao artigo que está **aberto** na tela, e o OTRS abre o último por padrão. Nas filas da Sempre o chamado pai nasce com 3 artigos (o #1 é o e-mail original, único com anexo; os #2 e #3 são notificações automáticas *"Ticket criado: ..."*), então a divisão saía de uma notificação — e a equipe de campo ficava sem ver a localização da obra. Nas filas da OnNet o problema não aparecia porque só existe 1 artigo.
+
+### Alterado
+- O artigo de origem da divisão passou a ser escolhido por **conteúdo, não por posição**, em cascata: (1) artigos com anexo; (2) descartando as notificações automáticas; (3) o mais antigo. A quantidade de artigos varia por fila e pode mudar de novo, então nada de índice fixo.
+- A divisão agora é feita **trocando o `ArticleID` na própria URL** do link "Dividir", em vez de clicar nele. Clicar na linha da tabela não troca o artigo aberto (testado por JS e por clique real do Selenium), e só existe um link "Dividir" por página.
+- Log de auditoria a cada execução: `Artigo escolhido para dividir no chamado N: #1 (ArticleID=..., anexos=1, motivo=tem anexo) assunto='...'`.
+- A confirmação no modal (`#SplitSubmit`) virou etapa **condicional**: indo pela URL o OTRS entrega o formulário do filho direto, sem modal. Se o botão existir (caminho antigo), ele ainda é usado.
+
+### Notas técnicas
+- Seletores conferidos no OTRS real: tabela `#ArticleTableBody`, linhas `tr#Row<N>`, colunas `td.No`, `td.Subject` e `td.Attachments` (`<a class="Attachment">1</a>` com anexo × `<span class="NoContent">` sem). O `ArticleID` de cada linha é único dentro do HTML dela.
+- **Chamado sem imagem não aborta**: o formulário permite abrir sem foto, então nesse caso a cascata segue pelos critérios de assunto e antiguidade, registrando no log que foi por falta de anexo. O abort fica para quando nenhum artigo é identificável — aí com log do número do chamado, quantidade de artigos e assuntos.
+- Validado com chamados reais nas duas empresas: **Sempre** (3 artigos → escolheu o #1) e **OnNet** (1 artigo → comportamento inalterado). Nos dois casos o chamado filho ficou **com o anexo**.
+
 ## [1.13.1] — 2026-07-30
 
 ### Corrigido
@@ -219,6 +235,7 @@ e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - Formulário de solicitação, execução do fluxo pai + filho, anexo de imagens e painel de parâmetros do `.env`.
 
 [1.6.2]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.6.2
+[1.14.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.14.0
 [1.13.1]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.13.1
 [1.13.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.13.0
 [1.12.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.12.0

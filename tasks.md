@@ -104,6 +104,13 @@
 - [x] Envio a múltiplos destinatários, independentes entre si
 - [x] Simulador "quem receberia?" e aviso de cobertura
 
+### Imagem no chamado filho (v1.14.0)
+- [x] Escolher o artigo de origem da divisão por conteúdo (anexo > assunto > antiguidade), não por posição
+- [x] Dividir trocando o ArticleID na URL (clicar na linha não troca o artigo)
+- [x] Log de auditoria do artigo escolhido
+- [x] Não abortar chamado sem imagem; abortar só quando nenhum artigo é identificável
+- [x] Validado com chamados reais na Sempre (3 artigos) e na OnNet (1 artigo)
+
 ## 🔜 Backlog
 
 - [ ] Avaliar tornar o cliente do chamado configurável (hoje fixo no código, decisão adiada de propósito)
