@@ -682,7 +682,14 @@ class EvolutionWhatsApp:
     def enviar_texto(self, numero, texto):
         self._post("/send/text", {"number": numero, "text": texto})
 
-    def enviar_imagem(self, numero, caminho_arquivo, legenda):
+    def enviar_midia(self, numero, caminho_arquivo, legenda):
+        """Envia imagem ou documento, conforme a extensão. Devolve o tipo usado.
+
+        `type` "image" para foto e "document" para o resto (PDF) - ambos
+        confirmados por envio real. Mandar PDF como "image" geraria mídia
+        quebrada no WhatsApp.
+        """
+        tipo = "image" if eh_imagem(caminho_arquivo) else "document"
         with open(caminho_arquivo, "rb") as f:
             # A Evolution GO quer base64 "puro" no campo `url` - um prefixo
             # data:<mime>;base64, (comum em outras APIs) faz ela responder
@@ -690,11 +697,14 @@ class EvolutionWhatsApp:
             b64 = base64.b64encode(f.read()).decode("utf-8")
         self._post("/send/media", {
             "number": numero,
-            "type": "image",
+            "type": tipo,
             "url": b64,
             "caption": legenda,
+            # No documento é o filename que o WhatsApp mostra para quem recebe,
+            # então a extensão precisa vir junto.
             "filename": os.path.basename(caminho_arquivo),
         })
+        return tipo
 
 def notificar_supervisor_whatsapp(config, dados, chamado_filho, caminhos_imagens, status_cb=None):
     """Best-effort: qualquer falha aqui é logada e engolida - o WhatsApp é um
@@ -716,14 +726,12 @@ def notificar_supervisor_whatsapp(config, dados, chamado_filho, caminhos_imagens
         texto = montar_mensagem_whatsapp(dados, chamado_filho, url_chamado)
 
         cliente = EvolutionWhatsApp(config)
-        # Só imagem vai por WhatsApp: o /send/media é chamado com type "image" e
-        # mandar um PDF por ali produziria mídia quebrada. O PDF continua anexado
-        # no chamado, que é onde ele importa.
-        primeira_imagem = next(
-            (a for a in (caminhos_imagens or []) if os.path.exists(a) and eh_imagem(a)), None
-        )
-        if not primeira_imagem and caminhos_imagens:
-            logger.info("Nenhuma imagem entre os anexos; o WhatsApp vai só com o texto.")
+        # Um anexo por notificação: imagem tem preferência (é o que a equipe de
+        # campo precisa bater o olho); não havendo, vai o PDF como documento.
+        disponiveis = [a for a in (caminhos_imagens or []) if os.path.exists(a)]
+        anexo = next((a for a in disponiveis if eh_imagem(a)), None) or (disponiveis[0] if disponiveis else None)
+        if not anexo and caminhos_imagens:
+            logger.info("Nenhum anexo acessível; o WhatsApp vai só com o texto.")
 
         # Cada destinatário é independente: uma falha (número inválido, por
         # exemplo) não pode impedir que os outros recebam.
@@ -732,8 +740,9 @@ def notificar_supervisor_whatsapp(config, dados, chamado_filho, caminhos_imagens
             try:
                 avisar(f"📲 Enviando WhatsApp para {rotulo}...")
                 cliente.enviar_texto(numero, texto)
-                if primeira_imagem:
-                    cliente.enviar_imagem(numero, primeira_imagem, f"Anexo {chamado_filho or '?'}")
+                if anexo:
+                    tipo = cliente.enviar_midia(numero, anexo, f"Anexo {chamado_filho or '?'}")
+                    logger.info(f"Anexo enviado a {rotulo} como {tipo}: {os.path.basename(anexo)}")
                 enviados += 1
                 avisar(f"✅ WhatsApp enviado para {rotulo}.")
             except Exception as e:
@@ -1558,7 +1567,7 @@ if st.session_state.get("_ultimo_sucesso_msg"):
     st.toast(st.session_state.pop("_ultimo_sucesso_msg"), icon="🎉")
 
 st.title("🔧 SOLICITAÇÃO DE POSTES")
-st.caption("Automação OTRS — Postes v1.15.0")
+st.caption("Automação OTRS — Postes v1.16.0")
 
 tab_solicitacao, tab_historico, tab_config, tab_changelog = st.tabs(
     ["📝 Formulário de Solicitação", "📜 Histórico", "⚙️ Configurações", "🗒️ Changelog"]
@@ -1637,7 +1646,7 @@ with tab_solicitacao:
     )
     st.caption(
         "Imagens aparecem no corpo do chamado; PDFs vão como anexo. "
-        "A notificação por WhatsApp envia a primeira imagem."
+        "A notificação por WhatsApp envia um anexo: a imagem, ou o PDF se não houver imagem."
     )
 
     caminhos_temporarios = []

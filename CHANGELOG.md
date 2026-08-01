@@ -5,6 +5,20 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.16.0] — 2026-08-01
+
+### Adicionado
+- **PDF também vai por WhatsApp**, como documento. Antes só imagem era enviada e o PDF ficava apenas no chamado.
+
+### Alterado
+- `EvolutionWhatsApp.enviar_imagem()` virou `enviar_midia()`, escolhendo o `type` pela extensão: `"image"` para foto, `"document"` para PDF. O `filename` acompanha, porque é o que o WhatsApp mostra a quem recebe um documento.
+- A notificação leva **um anexo por chamado**: a imagem tem preferência (é o que a equipe de campo precisa bater o olho); não havendo imagem, vai o PDF. Vale para todos os destinatários, supervisores incluídos.
+- O log passou a registrar o anexo enviado e como (`Anexo enviado a Supervisor X como document: arquivo.pdf`).
+
+### Notas técnicas
+- O `type: "document"` foi confirmado por envio real antes de virar código: a Evolution GO responde `Type: DocumentMessage`. O Swagger dela só declara `type: string`, sem listar os valores aceitos — era essa incerteza que mantinha o recurso no backlog.
+- Formato do arquivo é o mesmo da imagem: base64 puro no campo `url`, sem prefixo `data:`.
+
 ## [1.15.0] — 2026-08-01
 
 ### Adicionado
@@ -247,6 +261,7 @@ e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - Formulário de solicitação, execução do fluxo pai + filho, anexo de imagens e painel de parâmetros do `.env`.
 
 [1.6.2]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.6.2
+[1.16.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.16.0
 [1.15.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.15.0
 [1.14.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.14.0
 [1.13.1]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.13.1

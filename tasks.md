@@ -117,9 +117,13 @@
 - [x] WhatsApp envia a primeira imagem (não o primeiro arquivo)
 - [x] Validado com chamado real levando PDF + imagem
 
+### PDF por WhatsApp (v1.16.0)
+- [x] Confirmado por envio real que a Evolution aceita `type: "document"` (responde `DocumentMessage`)
+- [x] `enviar_midia()` escolhe image/document pela extensão
+- [x] Um anexo por notificação, imagem com preferência; vale para os supervisores
+
 ## 🔜 Backlog
 
-- [ ] Avaliar enviar PDF por WhatsApp como documento (a Evolution não documenta os valores de `type`; exigiria teste de envio real)
 
 - [ ] Avaliar tornar o cliente do chamado configurável (hoje fixo no código, decisão adiada de propósito)
 
