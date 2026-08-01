@@ -5,6 +5,18 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.15.0] — 2026-08-01
+
+### Adicionado
+- O campo de anexos passou a aceitar **PDF** além de imagem, e virou **"📎 Adicione arquivos (Imagens ou PDFs):"**.
+
+### Notas técnicas
+- Imagem e PDF têm destinos diferentes, então não bastou liberar a extensão:
+  - **Corpo do chamado**: só imagens são embutidas como `<img>`; um PDF viraria uma figura quebrada. PDFs são citados pelo nome numa linha "Arquivos anexados: ...", para quem lê o chamado saber que existem.
+  - **Anexo no OTRS**: os dois vão normalmente.
+  - **WhatsApp**: envia a **primeira imagem**, não o primeiro arquivo — o `/send/media` é chamado com `type: "image"` e um PDF por ali geraria mídia quebrada. Só com PDFs, a notificação vai apenas com o texto e registra o motivo no log.
+- Validado com chamado real levando **PDF e imagem juntos** (PDF em primeiro, de propósito): 1 imagem embutida, PDF só anexado, e o chamado filho recebeu **os dois arquivos**.
+
 ## [1.14.0] — 2026-08-01
 
 ### Corrigido
@@ -235,6 +247,7 @@ e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - Formulário de solicitação, execução do fluxo pai + filho, anexo de imagens e painel de parâmetros do `.env`.
 
 [1.6.2]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.6.2
+[1.15.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.15.0
 [1.14.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.14.0
 [1.13.1]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.13.1
 [1.13.0]: https://github.com/carlosatmt-creator/BotOTRSPostes/releases/tag/v1.13.0

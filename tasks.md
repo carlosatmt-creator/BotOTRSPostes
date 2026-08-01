@@ -111,7 +111,15 @@
 - [x] Não abortar chamado sem imagem; abortar só quando nenhum artigo é identificável
 - [x] Validado com chamados reais na Sempre (3 artigos) e na OnNet (1 artigo)
 
+### Anexos em PDF (v1.15.0)
+- [x] Uploader aceita PDF, com rótulo "Adicione arquivos (Imagens ou PDFs)"
+- [x] Só imagens embutidas no corpo; PDFs citados pelo nome e anexados
+- [x] WhatsApp envia a primeira imagem (não o primeiro arquivo)
+- [x] Validado com chamado real levando PDF + imagem
+
 ## 🔜 Backlog
+
+- [ ] Avaliar enviar PDF por WhatsApp como documento (a Evolution não documenta os valores de `type`; exigiria teste de envio real)
 
 - [ ] Avaliar tornar o cliente do chamado configurável (hoje fixo no código, decisão adiada de propósito)
 

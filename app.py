@@ -275,6 +275,15 @@ def resolver_destinos_whatsapp(cidade, regional, notif=None):
     return destinos
 
 # --- CHANGELOG (exibido na aba própria) ---
+# --- TIPOS DE ANEXO ---
+# O formulário aceita imagem e PDF, mas eles têm destinos diferentes: imagem é
+# embutida no corpo do chamado (e vai no WhatsApp), PDF só é anexado. Embutir um
+# PDF como <img> geraria uma figura quebrada no chamado.
+EXTENSOES_IMAGEM = (".png", ".jpg", ".jpeg")
+
+def eh_imagem(caminho):
+    return os.path.splitext(caminho or "")[1].lower() in EXTENSOES_IMAGEM
+
 CHANGELOG_PATH = os.path.join(BASE_DIR, "CHANGELOG.md")
 
 def carregar_changelog():
@@ -707,9 +716,14 @@ def notificar_supervisor_whatsapp(config, dados, chamado_filho, caminhos_imagens
         texto = montar_mensagem_whatsapp(dados, chamado_filho, url_chamado)
 
         cliente = EvolutionWhatsApp(config)
-        primeira_imagem = None
-        if caminhos_imagens and os.path.exists(caminhos_imagens[0]):
-            primeira_imagem = caminhos_imagens[0]
+        # Só imagem vai por WhatsApp: o /send/media é chamado com type "image" e
+        # mandar um PDF por ali produziria mídia quebrada. O PDF continua anexado
+        # no chamado, que é onde ele importa.
+        primeira_imagem = next(
+            (a for a in (caminhos_imagens or []) if os.path.exists(a) and eh_imagem(a)), None
+        )
+        if not primeira_imagem and caminhos_imagens:
+            logger.info("Nenhuma imagem entre os anexos; o WhatsApp vai só com o texto.")
 
         # Cada destinatário é independente: uma falha (número inválido, por
         # exemplo) não pode impedir que os outros recebam.
@@ -1296,23 +1310,37 @@ class OTRSRobot:
                 self.driver.execute_script("arguments[0].innerText = arguments[1];", corpo, texto_final)
                 
                 if dados['arquivos']:
-                    self.log_status("🖼️ Embutindo imagens base64 no documento...")
-                    html_imagens = "<br/><br/><div style='display: block; width: 100%;'>"
-                    for idx, arq in enumerate(dados['arquivos']):
-                        if os.path.exists(arq):
+                    existentes = [a for a in dados['arquivos'] if os.path.exists(a)]
+                    imagens = [a for a in existentes if eh_imagem(a)]
+                    outros = [a for a in existentes if not eh_imagem(a)]
+
+                    html_anexos = "<br/><br/>"
+                    if imagens:
+                        self.log_status(f"🖼️ Embutindo {len(imagens)} imagem(ns) no documento...")
+                        html_anexos += "<div style='display: block; width: 100%;'>"
+                        for idx, arq in enumerate(imagens):
                             mime_type, _ = mimetypes.guess_type(arq) or ("image/png", None)
                             with open(arq, "rb") as img_file:
                                 b64_data = base64.b64encode(img_file.read()).decode('utf-8')
-                            html_imagens += (
+                            html_anexos += (
                                 f'<img src="data:{mime_type};base64,{b64_data}" width="200" '
                                 f'style="margin-right: 15px; margin-bottom: 15px; display: inline-block; vertical-align: top;"/>'
                             )
                             if (idx + 1) % 3 == 0:
-                                html_imagens += "<br/>"
-                    html_imagens += "</div><br/>"
+                                html_anexos += "<br/>"
+                        html_anexos += "</div><br/>"
+
+                    if outros:
+                        # PDF não pode virar <img> (ficaria uma figura quebrada).
+                        # Ele segue como anexo do chamado; aqui só citamos o nome
+                        # para quem lê o chamado saber que existe.
+                        nomes = ", ".join(os.path.basename(a) for a in outros)
+                        self.log_status(f"📄 {len(outros)} arquivo(s) não-imagem seguem só como anexo.")
+                        html_anexos += f"<p>Arquivos anexados: {nomes}</p><br/>"
+
                     self.driver.execute_script(
                         "var div = document.createElement('div'); div.innerHTML = arguments[0]; "
-                        "while (div.firstChild) { document.body.appendChild(div.firstChild); }", html_imagens
+                        "while (div.firstChild) { document.body.appendChild(div.firstChild); }", html_anexos
                     )
                 self.driver.switch_to.default_content()
             except Exception as e:
@@ -1530,7 +1558,7 @@ if st.session_state.get("_ultimo_sucesso_msg"):
     st.toast(st.session_state.pop("_ultimo_sucesso_msg"), icon="🎉")
 
 st.title("🔧 SOLICITAÇÃO DE POSTES")
-st.caption("Automação OTRS — Postes v1.14.0")
+st.caption("Automação OTRS — Postes v1.15.0")
 
 tab_solicitacao, tab_historico, tab_config, tab_changelog = st.tabs(
     ["📝 Formulário de Solicitação", "📜 Histórico", "⚙️ Configurações", "🗒️ Changelog"]
@@ -1603,8 +1631,13 @@ with tab_solicitacao:
     # Tratamento de Anexos Nativo do Streamlit - mesma versão do form: ao
     # resetar, vira um uploader novo e a lista de arquivos anexados some.
     arquivos_carregados = st.file_uploader(
-        "📎 Adicione imagens (PNG/JPG):", accept_multiple_files=True, type=["png", "jpg", "jpeg"],
+        "📎 Adicione arquivos (Imagens ou PDFs):", accept_multiple_files=True,
+        type=["png", "jpg", "jpeg", "pdf"],
         key=f"uploader_{_form_versao}"
+    )
+    st.caption(
+        "Imagens aparecem no corpo do chamado; PDFs vão como anexo. "
+        "A notificação por WhatsApp envia a primeira imagem."
     )
 
     caminhos_temporarios = []
