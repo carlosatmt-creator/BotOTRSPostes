@@ -29,3 +29,4 @@ venv/
 #  geram planilhas/fotos que não pertencem a este projeto)
 *.xlsx
 fotos_ctos/
+.pytest_cache/

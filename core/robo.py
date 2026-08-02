@@ -1,0 +1,815 @@
+"""O robô Selenium que dirige a interface web do OTRS."""
+import base64
+import logging
+import mimetypes
+import os
+import re
+import time
+from functools import lru_cache, wraps
+from urllib.parse import urljoin
+
+from selenium import webdriver
+from selenium.webdriver.chrome.service import Service
+from selenium.webdriver.common.by import By
+from selenium.webdriver.common.keys import Keys
+from selenium.webdriver.support import expected_conditions as EC
+from selenium.webdriver.support.ui import WebDriverWait
+from selenium.common.exceptions import (NoSuchElementException,
+                                        StaleElementReferenceException,
+                                        TimeoutException)
+from webdriver_manager.chrome import ChromeDriverManager
+
+from core.arquivos import eh_imagem
+from core.validacao import validar_dados
+
+logger = logging.getLogger(__name__)
+
+# Navegadores e drivers instalados pelo próprio sistema operacional. A ordem
+# importa: onde existe google-chrome (produção x86 atual) nada muda, porque ele
+# vem primeiro e o Selenium já o encontra sozinho. O Chromium só entra em cena
+# onde o Chrome não existe - caso do ARM64, para o qual o Google não publica
+# build do Chrome (validado em hardware Ampere: Chromium 151 roda o fluxo todo).
+NAVEGADORES_DO_SISTEMA = ("/usr/bin/google-chrome", "/usr/bin/google-chrome-stable",
+                          "/usr/bin/chromium", "/usr/bin/chromium-browser")
+DRIVERS_DO_SISTEMA = ("/usr/bin/chromedriver", "/usr/lib/chromium/chromedriver",
+                      "/usr/lib/chromium-browser/chromedriver")
+
+def _primeiro_executavel(caminhos):
+    """Primeiro caminho da lista que existe e é executável (None se nenhum)."""
+    for caminho in caminhos:
+        if os.path.isfile(caminho) and os.access(caminho, os.X_OK):
+            return caminho
+    return None
+
+@lru_cache(maxsize=1)
+def obter_caminho_chromedriver():
+    # Cacheado por processo para não checar/baixar o driver de novo a cada
+    # clique em "Iniciar Automação" - importante em ambientes Docker/ZimaOS
+    # onde a saída de rede pode ser restrita ou lenta. Era `st.cache_resource`;
+    # `lru_cache` faz o mesmo aqui e não amarra o núcleo ao Streamlit.
+    #
+    # O driver do sistema tem prioridade porque, quando existe, veio do mesmo
+    # pacote do navegador e as versões batem por construção. O webdriver_manager
+    # baixa por fora e pode dessincronizar do browser instalado - foi assim que
+    # o robô quebrou num ambiente novo. Onde não há driver de sistema (produção
+    # x86 hoje, e Windows local), o comportamento continua exatamente o de antes.
+    driver_do_sistema = _primeiro_executavel(DRIVERS_DO_SISTEMA)
+    if driver_do_sistema:
+        logger.info(f"Usando chromedriver do sistema: {driver_do_sistema}")
+        return driver_do_sistema
+    return ChromeDriverManager().install()
+
+class ItemNaoEncontrado(Exception):
+    """O item pedido não existe na lista do OTRS (fila, serviço, cliente...).
+
+    Fica de fora dos tipos que o `retry` repete de propósito: se a opção não
+    está no dropdown, tentar de novo não muda nada - só multiplica o tempo até
+    o operador ver o erro. Diferente de um timeout, que costuma ser transitório.
+    """
+
+def retry(max_attempts=None, delay=None):
+    def decorator(func):
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            instancia_robo = args[0] if args else None
+            attempts = max_attempts
+            wait_time = delay
+            
+            if attempts is None:
+                attempts = int(instancia_robo.config.get("NUMERO_TENTATIVAS", "3")) if instancia_robo and hasattr(instancia_robo, 'config') else 3
+            if wait_time is None:
+                wait_time = int(instancia_robo.config.get("DELAY_ENTRE_TENTATIVAS", "2")) if instancia_robo and hasattr(instancia_robo, 'config') else 2
+
+            for tentativa in range(1, attempts + 1):
+                try:
+                    return func(*args, **kwargs)
+                except (TimeoutException, StaleElementReferenceException, NoSuchElementException) as e:
+                    if tentativa == attempts:
+                        logger.error(f"❌ {func.__name__} falhou após {attempts} tentativas: {e}")
+                        raise
+                    logger.warning(f"⚠️ {func.__name__} falhou (tentativa {tentativa}/{attempts}). Aguardando {wait_time}s...")
+                    time.sleep(wait_time)
+        return wrapper
+    return decorator
+
+# ==============================================================================
+# 2. O ROBÔ (BACKEND - Selenium Headless Otimizado para Docker)
+# ==============================================================================
+
+# --- IDENTIDADE DOS ITENS SELECIONADOS NO OTRS ---
+# Antes o robô escolhia os itens por POSIÇÃO (contando setas para baixo no
+# dropdown). Isso falhava de um jeito perigoso: se o OTRS ganhasse uma fila
+# nova antes da esperada, a contagem apontava para OUTRO item e o chamado era
+# criado sem erro nenhum, só que na equipe errada. Agora tudo é escolhido pelo
+# NOME; se o item não existir, o robô para com erro claro em vez de chutar.
+#
+# Os valores das <option> de fila vêm no formato "<id>||<caminho>" (ex.
+# "314||DSO::PROJETOS OnNET::CEMIG OnNET"). Casamos só pelo caminho, porque o
+# id numérico pode variar entre instalações do OTRS.
+FILA_POR_EMPRESA = {
+    "OnNet": "DSO::PROJETOS OnNET::CEMIG OnNET",
+    "Sempre": "DSO::PROJETOS::CEMIG",
+}
+
+# Regional (como vem do cidades.json) -> fila ROT do chamado filho.
+# Conferido item a item contra a ordem real do dropdown: o mapa antigo de
+# setas apontava exatamente para estas filas.
+FILA_ROT_POR_REGIONAL = {
+    "Alto Paranaíba": "DSO::ROT::ALTO PARANAIBA",
+    "Central Mineira": "DSO::ROT::CENTRAL MINEIRA",
+    "Centro Oeste": "DSO::ROT::CENTRO OESTE",
+    "Grande BH": "DSO::ROT::GRANDE BH",
+    "Metropolitana 2 - Intersete": "DSO::ROT::METROPOLITANA 2 - INTERSETE",
+    "Metrop. Sub 1": "DSO::ROT::METROPOLITANA SUB 1",
+    "Metrop. Sub 2": "DSO::ROT::METROPOLITANA SUB 2",
+    "Metrop. Sub 3": "DSO::ROT::METROPOLITANA SUB 3",
+    "Noroeste de Minas": "DSO::ROT::NOROESTE DE MINAS",
+    "Oeste de Minas": "DSO::ROT::OESTE DE MINAS",
+    "Sul de Minas": "DSO::ROT::SUL",
+}
+# Antes, regional sem fila mapeada (ex. "São Paulo", das cidades Barueri/Cotia/
+# Maravilhas) caía silenciosamente em NOROESTE DE MINAS - o chamado ia para a
+# equipe errada sem ninguém perceber. Agora o robô para e avisa: é melhor o
+# operador saber na hora do que descobrir depois que o chamado sumiu na fila
+# errada. Para liberar uma regional nova, basta mapeá-la acima.
+
+CLIENTE_BUSCA = "carlos"
+CLIENTE_ESPERADO = "CARLOS AUGUSTO MATIAS"
+
+# Cada fila tem seu próprio catálogo de serviços, e os nomes NÃO são iguais
+# entre as empresas: na OnNet é "Troca de Postes" (plural) e na Sempre é
+# "Troca de Poste" (singular). O código antigo não percebia isso porque
+# buscava só por "troca" e contava setas.
+SERVICO_PAI_POR_EMPRESA = {
+    "OnNet": "Troca de Postes",
+    "Sempre": "Troca de Poste",
+}
+SERVICO_FILHO = "Acompanhamento de Manutenção de Postes"
+TIPO_CHAMADO = "Interno"
+SLA_CHAMADO = "5 dias"
+CONTRATO_BUSCA = "dso"
+
+# JS que seleciona uma <option> e avisa o OTRS. O disparo tem que ser via
+# jQuery: os campos "Modernize" do OTRS escondem o <select> real e as
+# atualizações em cascata (Fila -> Serviço -> SLA) escutam o change do jQuery.
+# --- ESCOLHA DO ARTIGO PARA A DIVISÃO ---
+# O chamado pai nem sempre tem um artigo só: nas filas da Sempre o OTRS
+# acrescenta notificações automáticas ("Ticket criado: ..."), e é a ÚLTIMA delas
+# que fica aberta na tela. Como o link "Dividir" pertence ao artigo aberto, a
+# divisão saía de uma notificação sem anexo - e o chamado filho nascia sem a
+# imagem da localização, que é justamente o que a equipe de campo precisa ver.
+# Nas filas da OnNet o problema não aparecia porque só existe um artigo.
+_PREFIXO_NOTIFICACAO_AUTOMATICA = "ticket criado:"
+
+_JS_LISTAR_ARTIGOS = r"""
+const out = [];
+document.querySelectorAll('#ArticleTableBody tr[id^="Row"]').forEach(tr => {
+  // Coluna do clipe: <a class="Attachment">2</a> quando há anexo,
+  // <span class="NoContent"></span> quando não há.
+  const tdAnexo = tr.querySelector('td.Attachments');
+  const linkAnexo = tdAnexo ? tdAnexo.querySelector('a.Attachment') : null;
+  let anexos = 0;
+  if (linkAnexo) {
+    const n = parseInt((linkAnexo.textContent || '').trim(), 10);
+    anexos = Number.isNaN(n) ? 1 : n;
+  }
+  // Cada linha carrega exatamente um ArticleID no HTML (conferido no OTRS real).
+  // Se aparecer mais de um, deixamos nulo em vez de arriscar o artigo errado.
+  const ids = [...new Set([...tr.outerHTML.matchAll(/ArticleID=(\d+)/g)].map(m => m[1]))];
+  out.push({
+    numero: parseInt(((tr.querySelector('td.No') || {}).innerText || '0').trim(), 10) || 0,
+    assunto: ((tr.querySelector('td.Subject') || {}).innerText || '').trim(),
+    anexos: anexos,
+    article_id: ids.length === 1 ? ids[0] : null,
+    ativo: /\bActive\b/.test(tr.className)
+  });
+});
+return out;
+"""
+
+def escolher_artigo_para_dividir(artigos):
+    """Decide de qual artigo sair a divisão. Devolve (artigo, motivo).
+
+    Cascata, do critério mais forte para o mais fraco:
+      1. artigos que têm anexo (é o e-mail original, o único que carrega a imagem);
+      2. havendo empate, descarta as notificações automáticas do OTRS;
+      3. persistindo, fica com o de menor número - o mais antigo.
+
+    Nunca escolhe por posição fixa: a quantidade de artigos muda conforme a fila
+    (1 na OnNet, 3 na Sempre) e pode mudar de novo.
+    """
+    candidatos = [a for a in (artigos or []) if a.get("article_id")]
+    if not candidatos:
+        return None, "nenhum artigo com ArticleID identificável"
+
+    com_anexo = [a for a in candidatos if (a.get("anexos") or 0) >= 1]
+    if com_anexo:
+        escolhidos, motivo = com_anexo, "tem anexo"
+    else:
+        # Chamado aberto sem imagem: o formulário permite. Aqui NÃO abortamos -
+        # seguimos pelos outros critérios, senão deixaríamos de criar o filho de
+        # um chamado legítimo. O log registra que foi por falta de anexo.
+        escolhidos, motivo = candidatos, "nenhum artigo tem anexo; usando os demais critérios"
+
+    if len(escolhidos) > 1:
+        sem_notificacao = [
+            a for a in escolhidos
+            if not (a.get("assunto") or "").strip().lower().startswith(_PREFIXO_NOTIFICACAO_AUTOMATICA)
+        ]
+        if sem_notificacao:
+            escolhidos = sem_notificacao
+            motivo += " + fora as notificações automáticas"
+
+    escolhido = min(escolhidos, key=lambda a: a.get("numero") or 0)
+    if len(escolhidos) > 1:
+        motivo += " + o mais antigo"
+    return escolhido, motivo
+
+_JS_SELECIONAR_OPTION = """
+const sel = document.querySelector(arguments[0]);
+if (!sel) return {ok: false, erro: 'campo nao encontrado'};
+const alvo = (arguments[1] || '').trim().toLowerCase();
+// Alguns campos (o Serviço do chamado filho) fazem o OTRS abrir um confirm()
+// nativo — "vai sobrescrever o texto, continuar?" — dentro do próprio evento
+// de mudança. Esperar o alerta depois vira corrida: ele aparece no meio da
+// chamada e derruba o Selenium. Respondendo aqui, de forma determinística,
+// o diálogo nem chega a existir. `false` = "Cancelar", que é exatamente o que
+// o robô respondia antes (mantém o texto que já montamos).
+if (arguments[2]) { window.confirm = function () { return false; }; }
+const opcoes = Array.from(sel.options);
+// 1) casa pelo caminho depois de "||" (formato das filas), 2) pelo texto exato,
+// 3) por texto contido - nessa ordem, do mais específico para o mais genérico.
+let op = opcoes.find(o => (o.value || '').split('||').pop().trim().toLowerCase() === alvo)
+      || opcoes.find(o => (o.text  || '').trim().toLowerCase() === alvo)
+      || opcoes.find(o => (o.text  || '').trim().toLowerCase().includes(alvo));
+if (!op) {
+    return {ok: false, erro: 'item nao encontrado',
+            disponiveis: opcoes.map(o => (o.text || '').trim()).filter(Boolean).slice(0, 40)};
+}
+sel.value = op.value;
+if (window.jQuery) { window.jQuery(sel).trigger('change'); }
+else { sel.dispatchEvent(new Event('change', {bubbles: true})); }
+return {ok: true, texto: (op.text || '').trim(), valor: op.value};
+"""
+
+class OTRSRobot:
+    def __init__(self, config_manager, status_callback=None):
+        self.config = config_manager
+        self.status_callback = status_callback
+        self.driver = None
+        # URL base do index.pl, capturada no login e usada depois para o logout.
+        self.base_index = None
+
+    def _fazer_logout(self):
+        """Encerra a sessão no OTRS. Best-effort - nunca atrapalha o encerramento.
+
+        Fechar só o navegador NÃO derruba a sessão: ela fica pendurada no
+        servidor até expirar por inatividade. Como o OTRS limita sessões
+        simultâneas por usuário, acumular sessões acaba fazendo os próximos
+        logins serem recusados com "Limite de sessão por usuário atingido".
+        """
+        if not self.driver or not self.base_index:
+            return
+        try:
+            # Precisa CLICAR no link da página, não montar a URL na mão: o Znuny
+            # exige um ChallengeToken na querystring e recusa o logout sem ele
+            # ("Ocorreu um erro"), deixando a sessão pendurada assim mesmo.
+            # Procurado pelo href (e não pelo texto "Sair") para não depender
+            # do idioma configurado no OTRS.
+            links = self.driver.find_elements(By.CSS_SELECTOR, 'a[href*="Action=Logout"]')
+            if not links:
+                logger.warning("⚠️ Link de logout não encontrado; a sessão vai expirar sozinha.")
+                return
+            self.driver.execute_script("arguments[0].click();", links[0])
+            WebDriverWait(self.driver, 10).until(
+                EC.presence_of_element_located((By.CSS_SELECTOR, "#User"))
+            )
+            logger.info("Sessão do OTRS encerrada (logout explícito).")
+        except Exception as e:
+            logger.warning(f"⚠️ Não foi possível encerrar a sessão do OTRS: {e}")
+
+    def log_status(self, msg):
+        if self.status_callback:
+            self.status_callback(msg)
+        logger.info(msg)
+
+    def esperar_ajax(self, timeout=15):
+        try:
+            wait_ajax = WebDriverWait(self.driver, timeout)
+            wait_ajax.until(lambda d: d.execute_script("return typeof jQuery === 'undefined' || jQuery.active === 0"))
+            time.sleep(0.5)
+        except Exception as e:
+            logger.warning(f"⚠️ Tempo limite do AJAX atingido ({type(e).__name__}).")
+
+    @retry()
+    def selecionar_item(self, nome_campo, seletor_select, texto_alvo, wait_obj=None,
+                        timeout_opcoes=20, suprimir_confirm=False):
+        """Seleciona um item de um campo do OTRS pelo NOME (não por posição).
+
+        `seletor_select` é o <select> real por trás do campo (ex. "#Dest"), não
+        o input "_Search" que aparece na tela. Campos que dependem de AJAX
+        (Serviço só carrega depois da Fila, SLA depois do Serviço) começam
+        vazios, então esperamos as opções aparecerem antes de tentar casar.
+        """
+        self.log_status(f"📌 Preenchendo {nome_campo}...")
+        try:
+            wait_obj.until(EC.presence_of_element_located((By.CSS_SELECTOR, seletor_select)))
+
+            # Espera o campo ter opções de verdade (mais que o "-" vazio).
+            try:
+                WebDriverWait(self.driver, timeout_opcoes).until(
+                    lambda d: d.execute_script(
+                        "const s=document.querySelector(arguments[0]);"
+                        "return s ? Array.from(s.options).filter(o=>(o.value||'').trim()).length : 0;",
+                        seletor_select) > 0
+                )
+            except TimeoutException:
+                logger.warning(f"⚠️ {nome_campo}: nenhuma opção carregou em {timeout_opcoes}s; tentando mesmo assim.")
+
+            resultado = self.driver.execute_script(
+                _JS_SELECIONAR_OPTION, seletor_select, texto_alvo, suprimir_confirm)
+            if not resultado or not resultado.get("ok"):
+                disponiveis = (resultado or {}).get("disponiveis") or []
+                raise ItemNaoEncontrado(
+                    f"{nome_campo}: não achei '{texto_alvo}' em {seletor_select}. "
+                    f"Opções disponíveis: {disponiveis}"
+                )
+
+            self.log_status(f"✅ OK ({nome_campo}: {resultado.get('texto')})")
+            return resultado.get("texto")
+        except Exception as e:
+            logger.error(f"❌ ERRO em {nome_campo}: {e}")
+            raise
+
+    @retry()
+    def selecionar_cliente(self, texto_busca, nome_esperado, wait_obj):
+        """Escolhe o cliente no autocomplete pelo NOME, não pela posição na lista.
+
+        O campo de cliente não é um <select> - é um autocomplete do jQuery UI,
+        então aqui digitamos e clicamos no item certo da lista suspensa.
+        """
+        self.log_status("📌 Preenchendo CLIENTE...")
+        try:
+            campo = wait_obj.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "#ToCustomer")))
+            campo.click()
+            time.sleep(0.3)
+            campo.send_keys(Keys.CONTROL + "a")
+            campo.send_keys(Keys.BACKSPACE)
+            campo.send_keys(texto_busca)
+
+            # Espera a lista do autocomplete aparecer com algum item.
+            WebDriverWait(self.driver, 20).until(
+                lambda d: d.execute_script(
+                    "return document.querySelectorAll('ul.ui-autocomplete li').length;") > 0
+            )
+            time.sleep(0.8)  # deixa a lista terminar de montar
+
+            clicado = self.driver.execute_script("""
+                const alvo = (arguments[0] || '').trim().toLowerCase();
+                const itens = Array.from(document.querySelectorAll('ul.ui-autocomplete li'));
+                const achado = itens.find(li => (li.textContent || '').toLowerCase().includes(alvo));
+                if (!achado) {
+                    return {ok: false, disponiveis: itens.map(li => (li.textContent||'').trim().slice(0,60)).slice(0, 25)};
+                }
+                achado.click();
+                return {ok: true, texto: (achado.textContent || '').trim().slice(0, 80)};
+            """, nome_esperado)
+
+            if not clicado or not clicado.get("ok"):
+                raise ItemNaoEncontrado(
+                    f"CLIENTE: não achei '{nome_esperado}' no autocomplete. "
+                    f"Opções: {(clicado or {}).get('disponiveis')}"
+                )
+            self.log_status(f"✅ OK (CLIENTE: {clicado.get('texto')})")
+            return clicado.get("texto")
+        except Exception as e:
+            logger.error(f"❌ ERRO em CLIENTE: {e}")
+            raise
+
+    def _criar_driver(self, headless):
+        """Cria o Chrome com as opções usadas tanto na automação quanto na consulta de status."""
+        options = webdriver.ChromeOptions()
+        # "normal" já é o padrão do Selenium; declarar explicitamente é inofensivo e
+        # evita um bug de ambiente: em Python 3.14/3.15 o str-enum do Selenium é
+        # serializado como "PageLoadStrategy.normal" e o chromedriver rejeita a
+        # sessão. Em produção (Python 3.11) não muda nada.
+        options.set_capability("pageLoadStrategy", "normal")
+        # Em servidores/Docker/ZimaOS sem monitor, headless precisa ficar ligado -
+        # sem isso o Chrome não consegue abrir e o robô quebra. Só desligue via
+        # MODO_HEADLESS=False se estiver rodando localmente com ambiente gráfico.
+        if headless:
+            options.add_argument("--headless=new")
+        options.add_argument("--no-sandbox")
+        options.add_argument("--disable-dev-shm-usage")
+        options.add_argument("--disable-gpu")
+        options.add_argument("--window-size=1920,1080")
+        # Só apontamos o binário quando o navegador do sistema NÃO é o Chrome:
+        # nesse caso o Selenium procuraria "google-chrome", não acharia, e falharia.
+        # Onde há Chrome (produção atual e Windows local) deixamos o Selenium
+        # resolver sozinho, como sempre fez.
+        navegador = _primeiro_executavel(NAVEGADORES_DO_SISTEMA)
+        if navegador and "chromium" in navegador:
+            logger.info(f"Google Chrome ausente; usando Chromium do sistema: {navegador}")
+            options.binary_location = navegador
+        return webdriver.Chrome(service=Service(obter_caminho_chromedriver()), options=options)
+
+    def _fazer_login(self, wait_login, url_sistema, usuario, senha):
+        """Login no OTRS. Retorna a URL base do index.pl (varia por instalação)."""
+        self.driver.get(url_sistema)
+        wait_login.until(EC.presence_of_element_located((By.CSS_SELECTOR, "#User"))).send_keys(usuario)
+        self.driver.find_element(By.CSS_SELECTOR, "#Password").send_keys(senha)
+        self.driver.find_element(By.CSS_SELECTOR, "#LoginButton").click()
+        wait_login.until(EC.presence_of_element_located((By.CSS_SELECTOR, "#nav-Tickets")))
+        self.base_index = self.driver.current_url.split("?")[0]
+        return self.base_index
+
+    def consultar_status_chamados(self, numeros):
+        """Consulta o estado atual de cada chamado no OTRS. SOMENTE LEITURA.
+
+        Abre a tela de detalhes (AgentTicketZoom aceita TicketNumber na URL) e lê
+        o "selo" de estado do chamado. Não altera estado, fila, dono nem nada -
+        apenas visualiza, então é seguro rodar quantas vezes quiser.
+
+        Retorna {numero: texto_do_estado}. Números não encontrados ficam de fora.
+        """
+        resultados = {}
+        if not numeros:
+            return resultados
+
+        timeout_login = int(self.config.get("TIMEOUT_LOGIN", "15"))
+        timeout_navegacao = int(self.config.get("TIMEOUT_NAVEGACAO", "10"))
+        url_sistema = self.config.get("URL_SISTEMA", "https://atende.sempre.net.br/")
+        usuario = self.config.get("USUARIO", "")
+        senha = self.config.get("SENHA", "")
+        headless = str(self.config.get("MODO_HEADLESS", "True")).strip().lower() in ("true", "1", "yes", "sim")
+
+        self.driver = None
+        try:
+            self.log_status(f"🔎 Consultando status de {len(numeros)} chamado(s) no OTRS...")
+            self.driver = self._criar_driver(headless)
+            wait_login = WebDriverWait(self.driver, timeout_login)
+            wait_estado = WebDriverWait(self.driver, timeout_navegacao)
+
+            try:
+                base_index = self._fazer_login(wait_login, url_sistema, usuario, senha)
+            except TimeoutException:
+                self.log_status("❌ Falha no login ao consultar status. Verifique as credenciais.")
+                return resultados
+
+            for pos, numero in enumerate(numeros, start=1):
+                self.log_status(f"🔎 ({pos}/{len(numeros)}) Chamado {numero}...")
+                try:
+                    self.driver.get(f"{base_index}?Action=AgentTicketZoom;TicketNumber={numero}")
+                    # O estado aparece num selo com classe "StateID-<n>" na coluna lateral.
+                    selo = wait_estado.until(EC.presence_of_element_located(
+                        (By.CSS_SELECTOR, 'span.Value.pill[class*="StateID-"]')
+                    ))
+                    texto = (selo.text or "").strip()
+                    if texto:
+                        resultados[numero] = texto
+                        logger.info(f"Status do chamado {numero}: {texto}")
+                    else:
+                        logger.warning(f"⚠️ Selo de estado vazio para o chamado {numero}.")
+                except Exception as e:
+                    # Chamado inexistente/sem permissão/tela diferente: registra e segue
+                    # em frente, para um chamado problemático não abortar a atualização toda.
+                    logger.warning(f"⚠️ Não foi possível ler o status do chamado {numero}: {type(e).__name__}")
+
+            self.log_status(f"✅ Status atualizado para {len(resultados)} de {len(numeros)} chamado(s).")
+            return resultados
+        except Exception as e:
+            logger.error(f"❌ Erro ao consultar status: {e}", exc_info=True)
+            self.log_status(f"❌ Erro ao consultar status: {e}")
+            return resultados
+        finally:
+            self._fazer_logout()
+            if self.driver:
+                try:
+                    self.driver.quit()
+                except Exception:
+                    pass
+
+    def executar(self, dados):
+        self.driver = None
+        timeout_padrao = int(self.config.get("TIMEOUT_PADRAO", "20"))
+        timeout_login = int(self.config.get("TIMEOUT_LOGIN", "15"))
+        timeout_navegacao = int(self.config.get("TIMEOUT_NAVEGACAO", "10"))
+        url_sistema = self.config.get("URL_SISTEMA", "https://atende.sempre.net.br/")
+        usuario = self.config.get("USUARIO", "")
+        senha = self.config.get("SENHA", "")
+        headless = str(self.config.get("MODO_HEADLESS", "True")).strip().lower() in ("true", "1", "yes", "sim")
+
+        # Guardado fora do try: se algo estourar depois do chamado pai já ter
+        # sido criado, precisamos devolver o número dele mesmo assim. Caso
+        # contrário o chamado existe no OTRS e ninguém fica sabendo - foi o que
+        # gerou chamados órfãos, criados e invisíveis para o histórico.
+        num_chamado = None
+
+        try:
+            erros = validar_dados(dados)
+            if erros:
+                self.log_status(f"❌ Validação falhou: {', '.join(erros)}")
+                return False, None, None
+            
+            modo_desc = "headless (sem interface gráfica)" if headless else "com interface gráfica"
+            self.log_status(f"📱 Abrindo Chrome em modo {modo_desc} para [{dados['empresa']}]...")
+            
+            self.driver = self._criar_driver(headless)
+            wait = WebDriverWait(self.driver, timeout_padrao)
+            wait_login = WebDriverWait(self.driver, timeout_login)
+            wait_nav = WebDriverWait(self.driver, timeout_navegacao)
+            
+            # --- A. LOGIN ---
+            self.log_status(f"🔐 Acessando {url_sistema}...")
+            self.driver.get(url_sistema)
+            
+            try:
+                wait_login.until(EC.presence_of_element_located((By.CSS_SELECTOR, "#User"))).send_keys(usuario)
+                self.driver.find_element(By.CSS_SELECTOR, "#Password").send_keys(senha)
+                self.driver.find_element(By.CSS_SELECTOR, "#LoginButton").click()
+                wait_login.until(EC.presence_of_element_located((By.CSS_SELECTOR, "#nav-Tickets")))
+                self.base_index = self.driver.current_url.split("?")[0]
+                self.log_status("✅ Login efetuado com sucesso!")
+            except TimeoutException:
+                self.log_status("❌ Falha no Login. Verifique as credenciais.")
+                return False, None, None
+            
+            # --- B. NAVEGAÇÃO ---
+            self.log_status("📋 Navegando para Novo Ticket...")
+            wait_nav.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "#nav-Tickets > a > span"))).click()
+            wait_nav.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "#nav-Tickets-Newemailticket > a"))).click()
+            
+            # --- C. PREENCHIMENTO DOS CAMPOS ---
+            self.log_status("📋 Preenchendo campos dinâmicos do formulário...")
+            self.selecionar_cliente(CLIENTE_BUSCA, CLIENTE_ESPERADO, wait_obj=wait)
+            self.esperar_ajax()
+
+            fila_empresa = FILA_POR_EMPRESA.get(dados["empresa"])
+            if not fila_empresa:
+                raise ItemNaoEncontrado(
+                    f"Empresa '{dados['empresa']}' não tem fila mapeada em FILA_POR_EMPRESA."
+                )
+            self.selecionar_item("FILA", "#Dest", fila_empresa, wait_obj=wait)
+            self.esperar_ajax()
+
+            servico_pai = SERVICO_PAI_POR_EMPRESA.get(dados["empresa"])
+            if not servico_pai:
+                raise ItemNaoEncontrado(
+                    f"Empresa '{dados['empresa']}' não tem serviço mapeado em SERVICO_PAI_POR_EMPRESA."
+                )
+            self.selecionar_item("SERVIÇO", "#ServiceID", servico_pai, wait_obj=wait)
+            self.esperar_ajax()
+
+            self.selecionar_item("TIPO", "#TypeID", TIPO_CHAMADO, wait_obj=wait)
+            self.esperar_ajax()
+
+            self.selecionar_item("SLA", "#SLAID", SLA_CHAMADO, wait_obj=wait)
+            self.esperar_ajax()
+
+            self.selecionar_item("CONTRATO", "#DynamicField_CustomerContract", CONTRATO_BUSCA, wait_obj=wait)
+            self.esperar_ajax()
+            
+            # --- D. ASSUNTO E TEXTO ---
+            self.log_status("📝 Preenchendo assunto e corpo...")
+            campo_assunto = wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, "#Subject")))
+            campo_assunto.clear()
+            campo_assunto.send_keys(dados['assunto'])
+            
+            div_bar = "=" * 50
+            texto_final = (f"{div_bar}\n"
+                           f"Cidade: {dados['cidade']}\n"
+                           f"Regional: {dados['regiao']}\n"
+                           f"Localização: {dados['localizacao']}\n"
+                           f"Data da troca de Postes: {dados['data']}\n"
+                           f"Quantidade de Postes: {dados['qtd_postes']}\n"
+                           f"Horário: {dados['horario']}\n"
+                           f"{div_bar}\n\n"
+                           f"{dados['texto']}\n\n"
+                           f"{div_bar}")
+            
+            try:
+                iframe = self.driver.find_element(By.CSS_SELECTOR, "iframe.cke_wysiwyg_frame")
+                self.driver.switch_to.frame(iframe)
+                corpo = self.driver.find_element(By.CSS_SELECTOR, "body")
+                corpo.click()
+                self.driver.execute_script("arguments[0].innerText = arguments[1];", corpo, texto_final)
+                
+                if dados['arquivos']:
+                    existentes = [a for a in dados['arquivos'] if os.path.exists(a)]
+                    imagens = [a for a in existentes if eh_imagem(a)]
+                    outros = [a for a in existentes if not eh_imagem(a)]
+
+                    html_anexos = "<br/><br/>"
+                    if imagens:
+                        self.log_status(f"🖼️ Embutindo {len(imagens)} imagem(ns) no documento...")
+                        html_anexos += "<div style='display: block; width: 100%;'>"
+                        for idx, arq in enumerate(imagens):
+                            mime_type, _ = mimetypes.guess_type(arq) or ("image/png", None)
+                            with open(arq, "rb") as img_file:
+                                b64_data = base64.b64encode(img_file.read()).decode('utf-8')
+                            html_anexos += (
+                                f'<img src="data:{mime_type};base64,{b64_data}" width="200" '
+                                f'style="margin-right: 15px; margin-bottom: 15px; display: inline-block; vertical-align: top;"/>'
+                            )
+                            if (idx + 1) % 3 == 0:
+                                html_anexos += "<br/>"
+                        html_anexos += "</div><br/>"
+
+                    if outros:
+                        # PDF não pode virar <img> (ficaria uma figura quebrada).
+                        # Ele segue como anexo do chamado; aqui só citamos o nome
+                        # para quem lê o chamado saber que existe.
+                        nomes = ", ".join(os.path.basename(a) for a in outros)
+                        self.log_status(f"📄 {len(outros)} arquivo(s) não-imagem seguem só como anexo.")
+                        html_anexos += f"<p>Arquivos anexados: {nomes}</p><br/>"
+
+                    self.driver.execute_script(
+                        "var div = document.createElement('div'); div.innerHTML = arguments[0]; "
+                        "while (div.firstChild) { document.body.appendChild(div.firstChild); }", html_anexos
+                    )
+                self.driver.switch_to.default_content()
+            except Exception as e:
+                logger.warning(f"⚠️ Editor rich-text (iframe) não encontrado, usando campo de texto simples como fallback: {e}")
+                self.driver.switch_to.default_content()
+                campo_simples = self.driver.find_element(By.CSS_SELECTOR, "#RichText")
+                campo_simples.clear()
+                self.driver.execute_script("arguments[0].value = arguments[1];", campo_simples, texto_final)
+            
+            # --- E. UPLOAD DE ARQUIVOS ---
+            if dados['arquivos']:
+                self.log_status(f"📎 Anexando {len(dados['arquivos'])} arquivo(s)...")
+                try:
+                    input_file = self.driver.find_element(By.CSS_SELECTOR, "input[type='file']")
+                    for arq in dados['arquivos']:
+                        if os.path.exists(arq):
+                            input_file.send_keys(arq)
+                            time.sleep(0.8)
+                except Exception as e:
+                    logger.warning(f"⚠️ Erro no upload: {e}")
+
+            # --- F. ENVIO E CAPTURA ---
+            self.log_status("🚀 Enviando o chamado principal...")
+            wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "#submitRichText"))).click()
+            
+            link_notificacao = wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".MessageBox.Notice p a")))
+            num_chamado = "".join(re.findall(r"\d+", link_notificacao.text))
+            self.log_status(f"🎉 Chamado {num_chamado} criado com sucesso!")
+            
+            link_notificacao.click()
+            self.esperar_ajax()
+
+            # --- G. OPÇÃO DIVIDIR ---
+            # Procurado pela ESTRUTURA do link, não pelo texto: "Dividir" vira
+            # "Split" se o idioma do agente no OTRS mudar, e o robô quebrava no
+            # meio (deixando o pai criado e órfão). O link de divisão é o único
+            # que aponta para AgentTicketPhone carregando LinkTicketID.
+            self.log_status("✂️ Escolhendo o artigo de origem da divisão...")
+
+            # O link "Dividir" da página pertence ao artigo que está ABERTO, e o
+            # OTRS abre o último por padrão. Em vez de clicar nele, descobrimos
+            # qual artigo é o original e trocamos o ArticleID na própria URL do
+            # link - clicar na linha da tabela não troca o artigo (testado).
+            wait_nav.until(EC.presence_of_element_located((By.CSS_SELECTOR, "#ArticleTableBody")))
+            artigos = self.driver.execute_script(_JS_LISTAR_ARTIGOS) or []
+            escolhido, motivo = escolher_artigo_para_dividir(artigos)
+
+            if not escolhido:
+                resumo = " | ".join(
+                    f"#{a.get('numero')} anexos={a.get('anexos')} {str(a.get('assunto'))[:50]!r}"
+                    for a in artigos
+                )
+                logger.error(
+                    f"❌ Nenhum artigo utilizável para dividir no chamado {num_chamado}. "
+                    f"{len(artigos)} artigo(s) encontrado(s): {resumo or '(nenhum)'}"
+                )
+                raise ItemNaoEncontrado(
+                    f"Não identifiquei o artigo original do chamado {num_chamado} para dividir "
+                    f"({len(artigos)} artigo(s) na lista). O chamado filho não foi criado para "
+                    f"não sair sem a imagem da localização."
+                )
+
+            logger.info(
+                f"Artigo escolhido para dividir no chamado {num_chamado}: #{escolhido['numero']} "
+                f"(ArticleID={escolhido['article_id']}, anexos={escolhido['anexos']}, "
+                f"motivo={motivo}) assunto={escolhido['assunto'][:70]!r}"
+            )
+            self.log_status(
+                f"✂️ Dividindo a partir do artigo #{escolhido['numero']} "
+                f"({escolhido['anexos']} anexo(s)) — {motivo}."
+            )
+
+            link_dividir = wait_nav.until(EC.presence_of_element_located(
+                (By.CSS_SELECTOR, 'a[href*="Action=AgentTicketPhone"][href*="LinkTicketID="]')
+            ))
+            href_dividir = link_dividir.get_attribute("href") or ""
+            url_dividir = re.sub(r"ArticleID=\d+", f"ArticleID={escolhido['article_id']}", href_dividir)
+            if "ArticleID=" not in url_dividir:
+                # URL sem ArticleID (versão diferente do OTRS): usa o link como está.
+                logger.warning("⚠️ Link de dividir sem ArticleID; seguindo com o artigo aberto.")
+                link_dividir.click()
+            else:
+                self.driver.get(urljoin(self.driver.current_url, url_dividir))
+            self.esperar_ajax()
+
+            # --- H. CONFIRMAR DIVISÃO (modal só existe no caminho do clique) ---
+            # Indo pela URL, o OTRS já entrega o formulário do chamado filho
+            # direto - o modal com #SplitSubmit só aparece quando a divisão é
+            # feita clicando no link. Por isso a etapa é condicional: se o botão
+            # estiver lá (caminho antigo/reserva), clicamos; se não, já estamos
+            # no formulário e seguir em frente é o correto.
+            if self.driver.find_elements(By.CSS_SELECTOR, "#SplitSubmit"):
+                self.log_status("💥 Confirmando a divisão do chamado no modal...")
+                self.driver.execute_script("document.querySelector('#SplitSubmit').click();")
+                try:
+                    WebDriverWait(self.driver, timeout_padrao).until(
+                        EC.presence_of_element_located((By.CSS_SELECTOR, "#Dest"))
+                    )
+                except TimeoutException:
+                    logger.warning("⚠️ Formulário do chamado filho demorou a aparecer; seguindo mesmo assim.")
+            else:
+                logger.info("Divisão feita pela URL do artigo escolhido; formulário do filho já aberto.")
+                try:
+                    WebDriverWait(self.driver, timeout_padrao).until(
+                        EC.presence_of_element_located((By.CSS_SELECTOR, "#Dest"))
+                    )
+                except TimeoutException:
+                    raise ItemNaoEncontrado(
+                        "Após a divisão, o formulário do chamado filho não carregou (campo de fila ausente)."
+                    )
+            self.esperar_ajax()
+
+            # --- I. FILA DO CHAMADO FILHO ---
+            self.log_status("📋 Selecionando a Fila do Chamado Filho...")
+            regional_atual = dados.get('regiao', '')
+            fila_filho = FILA_ROT_POR_REGIONAL.get(regional_atual)
+            if not fila_filho:
+                raise ItemNaoEncontrado(
+                    f"A regional '{regional_atual}' não tem fila ROT mapeada, então o chamado "
+                    f"filho iria para a equipe errada. O chamado pai já foi criado. "
+                    f"Mapeie essa regional em FILA_ROT_POR_REGIONAL. "
+                    f"Regionais disponíveis: {sorted(FILA_ROT_POR_REGIONAL)}"
+                )
+
+            self.selecionar_item("FILA", "#Dest", fila_filho, wait_obj=wait)
+            self.esperar_ajax()
+
+            # --- J. CAMPOS CHAMADO FILHO ---
+            self.log_status("📋 Preenchendo campos do Chamado Filho...")
+            # suprimir_confirm: aqui o OTRS abre o confirm() de "sobrescrever o
+            # texto". Respondemos "não" dentro do próprio JS (ver comentário em
+            # _JS_SELECIONAR_OPTION), então nenhum alerta nativo chega a abrir.
+            self.selecionar_item("SERVIÇO", "#ServiceID", SERVICO_FILHO,
+                                 wait_obj=wait, suprimir_confirm=True)
+            self.esperar_ajax()
+
+            # Rede de segurança: se em alguma versão do OTRS o alerta ainda
+            # escapar, tratamos aqui em vez de deixar quebrar a execução.
+            try:
+                WebDriverWait(self.driver, 3).until(EC.alert_is_present())
+                self.driver.switch_to.alert.dismiss()
+                self.esperar_ajax()
+            except TimeoutException:
+                pass
+
+            self.selecionar_item("SLA", "#SLAID", SLA_CHAMADO, wait_obj=wait)
+            self.esperar_ajax()
+
+            # --- K. FINALIZAR E ENVIAR ---
+            # O sleep(5) fixo daqui existia para "deixar o formulário assentar".
+            # A condição real é o botão de envio estar clicável e não haver AJAX
+            # pendente - com o sleep fixo, num dia lento 5s não bastava e num dia
+            # normal eram 5s jogados fora em toda execução.
+            self.log_status("⏳ Aguardando o formulário do filho ficar pronto...")
+            self.esperar_ajax()
+            btn_enviar_filho = wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "#submitRichText")))
+            self.driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", btn_enviar_filho)
+            time.sleep(0.5)
+            btn_enviar_filho.click()
+            self.esperar_ajax()
+
+            num_chamado_filho = None
+            try:
+                link_notificacao_filho = wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".MessageBox.Notice p a")))
+                num_chamado_filho = "".join(re.findall(r"\d+", link_notificacao_filho.text))
+                self.log_status(f"🎉 Chamado filho {num_chamado_filho} criado com sucesso!")
+            except Exception as e:
+                logger.warning(f"⚠️ Não foi possível capturar o número do chamado filho: {e}")
+
+            self.log_status("🎉 [SUCESSO] Processo concluído de ponta a ponta com sucesso!")
+            return True, num_chamado, num_chamado_filho
+
+        except Exception as e:
+            logger.error(f"❌ Erro crítico: {str(e)}", exc_info=True)
+            self.log_status(f"❌ Erro crítico na execução: {str(e)}")
+            if num_chamado:
+                # O pai chegou a ser criado antes da falha: devolvemos o número
+                # para quem chamou registrar no histórico. Sem isso o chamado
+                # fica existindo no OTRS sem ninguém saber.
+                logger.warning(f"⚠️ Chamado pai {num_chamado} foi criado, mas o processo falhou depois.")
+                self.log_status(f"⚠️ Atenção: o chamado pai {num_chamado} JÁ FOI CRIADO no OTRS.")
+            return False, num_chamado, None
+        finally:
+            self._fazer_logout()
+            if self.driver:
+                try: self.driver.quit()
+                except Exception: pass

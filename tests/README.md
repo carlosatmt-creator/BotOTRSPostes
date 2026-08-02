@@ -25,30 +25,26 @@ escapar, o teste falha ali, antes de tocar em dado de produção.
 O robô Selenium nunca é instanciado de verdade: os testes do executor injetam
 um dublê (`RoboDuble`) que só registra que foi chamado.
 
-## `OTRS_BOT_SEM_EXECUTOR`
+## Onde patchar
 
-`app.py` é um monólito: `import app` executa o corpo do módulo, incluindo a
-subida do executor de agendamentos. Sem proteção, rodar a suíte ligaria uma
-thread apontando para o banco **real** — que abriria chamado no OTRS se
-houvesse agendamento vencido.
+Duas armadilhas que os testes já cobrem:
 
-Por isso o `conftest.py` define `OTRS_BOT_SEM_EXECUTOR=1` antes do import, e o
-`app.py` respeita essa variável. Os testes que exercitam o executor chamam
-`iniciar_executor_agendamentos.__wrapped__()` explicitamente.
+- **Substitua o nome onde ele é USADO, não onde é definido.** `core.executor`
+  importou `OTRSRobot` para o próprio namespace, então patchar `core.robo.OTRSRobot`
+  não teria efeito nenhum. Daí a fixture `executor_mod`.
+- **Caminhos: patche o módulo dono.** As funções leem o global do próprio módulo
+  em tempo de chamada; o reexport em `core/__init__.py` guarda o valor original e
+  não acompanha o monkeypatch. Daí as fixtures `anexos_dir` e `banco_mod`.
 
-Em produção a variável não existe e o executor sobe normalmente.
+## Sem efeito colateral no import
 
-## Limitações conhecidas
+Importar `core` não cria arquivo de log, não sobe thread e não apaga nada em
+disco — o que só é verdade porque `configurar_logging()` e
+`iniciar_executor_agendamentos()` são chamadas explícitas do ponto de entrada.
 
-Ainda por causa do monólito, `import app` executa também a interface Streamlit
-em "bare mode" e roda a faxina de arranque (`limpar_logs_antigos`,
-`limpar_uploads_antigos`) contra as pastas reais — ou seja, rodar os testes
-apaga logs com mais de 30 dias e uploads órfãos com mais de 24h, exatamente
-como um start normal do app faria. É inofensivo, mas não é ideal.
-
-Isso some quando a lógica for extraída para um módulo sem Streamlit, momento em
-que os testes passam a importar esse módulo em vez do `app`. O `conftest.py` foi
-escrito para absorver essa mudança num ponto só.
+Antes da extração do `core/`, `import app` executava a interface inteira e subia
+um executor apontando para o banco real. É por isso que a suíte roda em ~1s e
+não precisa mais de variável de escape.
 
 ## O que está coberto
 

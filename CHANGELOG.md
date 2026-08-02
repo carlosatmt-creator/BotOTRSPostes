@@ -5,6 +5,28 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.19.0] — 2026-08-02 — lógica extraída para `core/`
+
+### Alterado
+- **A lógica saiu do `app.py` e virou o pacote `core/`**, que não importa Streamlit. O `app.py` passou de 3.133 para 1.133 linhas e é hoje só a interface. Nada mudou para quem usa o sistema — é preparação de estrutura.
+- Motivação: qualquer coisa que precisasse da lógica sem a tela (executor em processo próprio, uma API HTTP, os próprios testes) esbarrava no fato de `import app` executar a interface inteira. Foi por isso que o executor de agendamentos nasceu como thread dentro do Streamlit em vez de processo separado.
+- Módulos: `config`, `arquivos`, `cidades`, `notificacoes`, `horario`, `validacao`, `seguranca`, `banco`, `whatsapp`, `robo`, `executor`. O `core/__init__.py` é a API pública que o `app.py` consome.
+- **Importar `core` deixou de ter efeito colateral.** O logging virou `configurar_logging()`, chamada pelo ponto de entrada — antes rodava no corpo do módulo, então qualquer import criava arquivo de log e apagava logs/uploads antigos.
+- `carregar_cidades_por_empresa()` levanta `CidadesIndisponiveis` em vez de chamar `st.stop()`: quem decide como mostrar erro é a interface. O `app.py` traduz qualquer falha de carga do núcleo numa mensagem legível, papel que o antigo bloco de "imports seguros" cumpria.
+- `obter_caminho_chromedriver()` usa `lru_cache` no lugar de `st.cache_resource`, e a thread do executor garante instância única pela checagem de nome de thread — nenhum dos dois depende mais de Streamlit.
+
+### Corrigido
+- `use_container_width` → `width="stretch"` nas ocorrências restantes (parâmetro depreciado com remoção marcada para 31/12/2025, já vencida).
+
+### Notas técnicas
+- A extração foi feita **movendo faixas de linha por script**, não reescrevendo código à mão, com verificação automática de que a união das faixas cobria exatamente as 2.011 linhas de lógica — sem buraco e sem duplicata. Nenhuma linha foi retipada.
+- Três bugs que só existiriam depois do movimento foram pegos por verificação estática (`pyflakes`), não por sorte:
+  - `BASE_DIR` e o `ConfigManager` usavam `__file__`, que passou a apontar para `core/`. O app procuraria `core/.env` e `core/cidades.json`; o login no OTRS falharia sem explicação.
+  - `base64` e `mimetypes` ficaram sem import em `core/robo.py` (usados ao embutir imagem no corpo do chamado).
+  - `FILA_ROT_POR_REGIONAL` ficou indefinido no `app.py`, o que quebraria a sub-aba **Cidades** — um caminho que fica atrás da senha do painel e não dá para exercitar clicando.
+- Verificado que `core` importa e funciona **com o Streamlit bloqueado no `sys.meta_path`**, que é a prova de que o desacoplamento é real e não só aparente.
+- Os 62 testes passaram antes e depois, e agora importam `core` direto: a suíte não passa mais pelo `app.py` nem pelo Streamlit.
+
 ## [1.18.0] — 2026-08-02 — agendamento de chamados
 
 ### Adicionado

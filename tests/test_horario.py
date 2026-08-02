@@ -60,41 +60,41 @@ CASOS = [
 
 @pytest.mark.parametrize("entrada,esperado,motivo", CASOS,
                          ids=[c[2] for c in CASOS])
-def test_extrai_horario(app, entrada, esperado, motivo):
-    assert app.extrair_primeiro_horario(entrada) == esperado
+def test_extrai_horario(core, entrada, esperado, motivo):
+    assert core.extrair_primeiro_horario(entrada) == esperado
 
 
-def test_padrao_none_permite_saber_que_nao_leu(app):
+def test_padrao_none_permite_saber_que_nao_leu(core):
     """Com `padrao=None` dá para distinguir 'li 07:00' de 'não li nada'.
 
     A tela usa isso para avisar que a hora é um chute, e não algo que estava
     escrito na notificação.
     """
-    assert app.extrair_primeiro_horario("Não informado", padrao=None) is None
-    assert app.extrair_primeiro_horario("07:00", padrao=None) == "07:00"
+    assert core.extrair_primeiro_horario("Não informado", padrao=None) is None
+    assert core.extrair_primeiro_horario("07:00", padrao=None) == "07:00"
 
 
-def test_sugestao_e_d_menos_1_na_hora_lida(app):
+def test_sugestao_e_d_menos_1_na_hora_lida(core):
     from datetime import date
     obra = date(2026, 8, 12)
-    data, hora, lido = app.sugerir_agendamento(obra, "12:00 às 17:00")
+    data, hora, lido = core.sugerir_agendamento(obra, "12:00 às 17:00")
     assert data == date(2026, 8, 11), "sugestão deve ser D-1 da obra"
     assert hora.strftime("%H:%M") == "12:00"
     assert lido == "12:00", "deve informar que a hora veio da notificação"
 
 
-def test_sugestao_cai_no_padrao_quando_nao_da_para_ler(app):
+def test_sugestao_cai_no_padrao_quando_nao_da_para_ler(core):
     from datetime import date
-    data, hora, lido = app.sugerir_agendamento(date(2026, 8, 12), "Não informado")
+    data, hora, lido = core.sugerir_agendamento(date(2026, 8, 12), "Não informado")
     assert data == date(2026, 8, 11)
-    assert hora.strftime("%H:%M") == app.HORARIO_AGENDAMENTO_PADRAO
+    assert hora.strftime("%H:%M") == core.HORARIO_AGENDAMENTO_PADRAO
     assert lido is None, "None sinaliza que a hora é padrão, não lida"
 
 
 @pytest.mark.parametrize("dias,esperado", [
     (1, "D-1"), (3, "D-3"), (0, "no mesmo dia"), (-2, "D+2"),
 ])
-def test_rotulo_de_distancia_nao_mente(app, dias, esperado):
+def test_rotulo_de_distancia_nao_mente(core, dias, esperado):
     """O padrão sugerido é D-1, mas o campo é editável.
 
     Escrever "D-1" fixo no resumo seria mentira assim que o usuário mudasse a
@@ -102,4 +102,4 @@ def test_rotulo_de_distancia_nao_mente(app, dias, esperado):
     """
     from datetime import date, timedelta
     obra = date(2026, 8, 12)
-    assert app.descrever_distancia_da_obra(obra - timedelta(days=dias), obra) == esperado
+    assert core.descrever_distancia_da_obra(obra - timedelta(days=dias), obra) == esperado

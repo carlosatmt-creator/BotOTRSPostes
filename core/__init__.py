@@ -1,0 +1,62 @@
+"""Núcleo do BotOTRSPostes — toda a lógica, sem nenhuma dependência de interface.
+
+Importar `core` (ou qualquer submódulo) **não** deve ter efeito colateral: nada
+de escrever em disco, subir thread ou desenhar tela. Quem faz isso é o ponto de
+entrada, chamando `configurar_logging()` e `iniciar_executor_agendamentos()`
+explicitamente.
+
+É essa separação que permite a mesma lógica servir a interfaces diferentes: hoje
+o `app.py` (Streamlit), amanhã um executor em processo próprio ou uma API HTTP.
+
+O `import` abaixo é a API pública. `app.py` importa daqui, então acrescentar algo
+ao núcleo exige apenas expor o nome nesta lista.
+"""
+# Reexportação intencional: os nomes existem para quem importa `core`, então
+# "imported but unused" aqui é esperado (daí o noqa no fim do bloco).
+from core.arquivos import (EXTENSOES_IMAGEM, TEMP_UPLOADS_DIR, eh_imagem,
+                           limpar_uploads_antigos)
+from core.banco import (AG_CANCELADO, AG_ERRO, AG_EXECUTADO, AG_EXECUTANDO,
+                        AG_PENDENTE, AG_REVISAO, AG_STATUS_ABERTOS,
+                        AGENDAMENTOS_ANEXOS_DIR, HISTORICO_DB_PATH,
+                        _finalizar_agendamento, _remover_anexos_agendamento,
+                        agendamentos_a_executar, atualizar_datahora_agendamento,
+                        atualizar_status_no_historico, cancelar_agendamento,
+                        classificar_estado_otrs, criar_agendamento,
+                        destravar_execucoes_interrompidas,
+                        devolver_agendamento_para_pendente,
+                        limpar_anexos_agendamentos_orfaos,
+                        listar_agendamentos, listar_chamados_historico,
+                        marcar_para_revisao, numeros_para_verificar,
+                        obter_agendamento, reivindicar_agendamento,
+                        salvar_chamado_historico)
+from core.cidades import (CIDADES_JSON_PATH, CIDADES_POR_EMPRESA,
+                          CidadesIndisponiveis, carregar_cidades_por_empresa,
+                          obter_cidades_empresa, obter_regiao_cidade,
+                          salvar_cidades_por_empresa)
+from core.config import (BASE_DIR, CHANGELOG_PATH, FUSO_BRASIL, LOG_DIR,
+                         ConfigManager, agora_br, carregar_changelog,
+                         configurar_logging, limpar_logs_antigos)
+from core.executor import (EXECUTOR_INTERVALO_S, EXECUTOR_NOME_THREAD,
+                           executar_agendamento,
+                           iniciar_executor_agendamentos)
+from core.horario import (HORARIO_AGENDAMENTO_PADRAO,
+                          descrever_distancia_da_obra,
+                          extrair_primeiro_horario, sugerir_agendamento)
+from core.notificacoes import (NOTIFICACOES_JSON_PATH, carregar_notificacoes,
+                               normalizar_numero_whatsapp,
+                               resolver_destinos_whatsapp, salvar_notificacoes)
+from core.robo import (CLIENTE_ESPERADO, FILA_POR_EMPRESA,
+                       FILA_ROT_POR_REGIONAL, ItemNaoEncontrado, OTRSRobot,
+                       SERVICO_FILHO, SERVICO_PAI_POR_EMPRESA, SLA_CHAMADO,
+                       TIPO_CHAMADO, escolher_artigo_para_dividir,
+                       obter_caminho_chromedriver)
+from core.seguranca import (AUTOMACAO_LOCK_FILE, LOCKOUT_DURACAO_MINUTOS,
+                            LOCKOUT_MAX_TENTATIVAS, _painel_esta_bloqueado,
+                            _registrar_tentativa_falha_painel,
+                            _resetar_lockout_painel, adquirir_lock_automacao,
+                            gerar_hash_senha, liberar_lock_automacao,
+                            painel_usa_senha_em_texto_puro,
+                            senha_painel_confere, verificar_hash_senha)
+from core.validacao import validar_dados
+from core.whatsapp import (EvolutionWhatsApp, montar_mensagem_whatsapp,
+                           notificar_supervisor_whatsapp, saudacao_por_horario)  # noqa: F401

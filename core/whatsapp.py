@@ -1,0 +1,144 @@
+"""Notificação por WhatsApp via Evolution GO. Sempre best-effort."""
+import base64
+import logging
+import os
+
+import requests
+
+from core.arquivos import eh_imagem
+from core.config import agora_br
+from core.notificacoes import resolver_destinos_whatsapp
+
+logger = logging.getLogger(__name__)
+
+# --- NOTIFICAÇÃO VIA WHATSAPP (Evolution GO) ---
+# Recurso experimental (checkbox "Enviar chamado via Whatsapp"): avisa um
+# supervisor regional por WhatsApp depois que o chamado é criado com sucesso.
+# A Evolution GO roda no mesmo servidor ZimaOS (network_mode: host no
+# docker-compose, então "127.0.0.1:4100" já alcança). A API usa rotas
+# /send/text e /send/media (não o padrão /message/sendText/{instance} do
+# Evolution Node) e autentica com o header "apikey" = token da instância.
+def saudacao_por_horario(agora=None):
+    """06:00-11:59 Bom dia | 12:00-17:59 Boa tarde | 18:00-05:59 Boa noite."""
+    hora = (agora or agora_br()).hour
+    if 6 <= hora < 12:
+        return "Bom dia"
+    if 12 <= hora < 18:
+        return "Boa tarde"
+    return "Boa noite"
+
+def montar_mensagem_whatsapp(dados, chamado_filho, url_chamado, agora=None):
+    agora = agora or agora_br()
+    return (
+        f"{saudacao_por_horario(agora)}!\n"
+        f"Foi criado o chamado \"{dados['assunto']}\" com número \"{chamado_filho or '?'}\"\n"
+        f"\n"
+        f"Data: {agora.strftime('%d/%m/%Y')}\n"
+        # Horário do CHAMADO (digitado no formulário), não o horário de envio -
+        # o campo aceita texto livre (ex. "7:00 as 16:00", "manhã"), diferente
+        # do horário em que a mensagem de WhatsApp é efetivamente disparada.
+        f"Horario: {dados['horario']}\n"
+        f"Cidade: {dados['cidade']}\n"
+        f"Regional: {dados['regiao']}\n"
+        f"Quantidade de Postes: {dados['qtd_postes']}\n"
+        f"Localização: {dados['localizacao']}\n"
+        f"\n"
+        f"Para mais detalhes acessar o chamado no OTRS pelo Link {url_chamado}"
+    )
+
+class EvolutionWhatsApp:
+    """Cliente mínimo da Evolution GO. Cada chamada tem timeout curto e não
+    deixa exceção de rede escapar - quem decide o que fazer com falha é
+    quem chama (aqui, sempre `notificar_supervisor_whatsapp`, que é best-effort)."""
+
+    def __init__(self, config):
+        self.base_url = (config.get("EVOLUTION_API_URL") or "").rstrip("/")
+        self.api_key = config.get("EVOLUTION_API_KEY", "")
+
+    def _post(self, rota, payload):
+        resp = requests.post(
+            f"{self.base_url}{rota}",
+            json=payload,
+            headers={"apikey": self.api_key, "Content-Type": "application/json"},
+            timeout=(5, 20),
+        )
+        resp.raise_for_status()
+        return resp
+
+    def enviar_texto(self, numero, texto):
+        self._post("/send/text", {"number": numero, "text": texto})
+
+    def enviar_midia(self, numero, caminho_arquivo, legenda):
+        """Envia imagem ou documento, conforme a extensão. Devolve o tipo usado.
+
+        `type` "image" para foto e "document" para o resto (PDF) - ambos
+        confirmados por envio real. Mandar PDF como "image" geraria mídia
+        quebrada no WhatsApp.
+        """
+        tipo = "image" if eh_imagem(caminho_arquivo) else "document"
+        with open(caminho_arquivo, "rb") as f:
+            # A Evolution GO quer base64 "puro" no campo `url` - um prefixo
+            # data:<mime>;base64, (comum em outras APIs) faz ela responder
+            # 400 "invalid base64 encoding". Confirmado por teste real.
+            b64 = base64.b64encode(f.read()).decode("utf-8")
+        self._post("/send/media", {
+            "number": numero,
+            "type": tipo,
+            "url": b64,
+            "caption": legenda,
+            # No documento é o filename que o WhatsApp mostra para quem recebe,
+            # então a extensão precisa vir junto.
+            "filename": os.path.basename(caminho_arquivo),
+        })
+        return tipo
+
+def notificar_supervisor_whatsapp(config, dados, chamado_filho, caminhos_imagens, status_cb=None):
+    """Best-effort: qualquer falha aqui é logada e engolida - o WhatsApp é um
+    aviso extra, nunca pode derrubar o resultado de sucesso da criação do
+    chamado no OTRS (que já aconteceu antes desta função ser chamada)."""
+    def avisar(msg):
+        logger.info(msg)
+        if status_cb:
+            status_cb(msg)
+
+    try:
+        destinos = resolver_destinos_whatsapp(dados.get("cidade"), dados.get("regiao"))
+        if not destinos:
+            avisar("⚠️ WhatsApp: nenhum destinatário configurado para esta cidade/regional - notificação pulada.")
+            return False
+
+        url_template = config.get("OTRS_URL_CHAMADO", "")
+        url_chamado = url_template.format(numero=chamado_filho or "") if chamado_filho else url_template.format(numero="")
+        texto = montar_mensagem_whatsapp(dados, chamado_filho, url_chamado)
+
+        cliente = EvolutionWhatsApp(config)
+        # Um anexo por notificação: imagem tem preferência (é o que a equipe de
+        # campo precisa bater o olho); não havendo, vai o PDF como documento.
+        disponiveis = [a for a in (caminhos_imagens or []) if os.path.exists(a)]
+        anexo = next((a for a in disponiveis if eh_imagem(a)), None) or (disponiveis[0] if disponiveis else None)
+        if not anexo and caminhos_imagens:
+            logger.info("Nenhum anexo acessível; o WhatsApp vai só com o texto.")
+
+        # Cada destinatário é independente: uma falha (número inválido, por
+        # exemplo) não pode impedir que os outros recebam.
+        enviados = 0
+        for rotulo, numero in destinos:
+            try:
+                avisar(f"📲 Enviando WhatsApp para {rotulo}...")
+                cliente.enviar_texto(numero, texto)
+                if anexo:
+                    tipo = cliente.enviar_midia(numero, anexo, f"Anexo {chamado_filho or '?'}")
+                    logger.info(f"Anexo enviado a {rotulo} como {tipo}: {os.path.basename(anexo)}")
+                enviados += 1
+                avisar(f"✅ WhatsApp enviado para {rotulo}.")
+            except Exception as e:
+                logger.warning(f"⚠️ Falha ao enviar WhatsApp para {rotulo}: {e}", exc_info=True)
+                avisar(f"⚠️ Falha ao enviar para {rotulo}: {e}")
+
+        avisar(f"📲 WhatsApp: {enviados} de {len(destinos)} destinatário(s) notificado(s).")
+        return enviados > 0
+    except Exception as e:
+        logger.warning(f"⚠️ Falha ao notificar via WhatsApp (chamado seguiu criado normalmente): {e}", exc_info=True)
+        if status_cb:
+            status_cb(f"⚠️ Falha ao notificar via WhatsApp: {e}")
+        return False

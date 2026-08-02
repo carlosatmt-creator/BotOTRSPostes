@@ -7,7 +7,7 @@ O operador preenche um formulário simples (empresa, cidade, data, horário, loc
 ## Stack
 
 - **Python 3.11**
-- **Streamlit** — interface web (4 abas: Formulário, Histórico, Configurações, Changelog)
+- **Streamlit** — interface web (5 abas: Formulário, Agendados, Histórico, Configurações, Changelog)
 - **Selenium + webdriver-manager** — automação do Chrome headless
 - **SQLite** — histórico de chamados abertos
 - **Docker / ZimaOS (CasaOS)** — deploy em servidor self-hosted
@@ -19,6 +19,19 @@ pip install -r requirements.txt
 cp env.example .env      # preencha com credenciais reais (NUNCA commite o .env)
 streamlit run app.py
 ```
+
+Para rodar os testes:
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+## Estrutura
+
+A lógica vive em **`core/`**, um pacote sem nenhuma dependência de interface —
+o `app.py` é só a tela do Streamlit. Ver [`CLAUDE.md`](CLAUDE.md) para o mapa
+dos módulos.
 
 O Chrome é baixado automaticamente pelo `webdriver-manager`. Em servidor sem monitor, mantenha `MODO_HEADLESS=True` no `.env`.
 
@@ -51,4 +64,4 @@ Copie `env.example` para `.env`. Os campos principais:
 
 ## Versões
 
-Veja o [CHANGELOG](CHANGELOG.md). Versão atual: **v1.18.0**.
+Veja o [CHANGELOG](CHANGELOG.md). Versão atual: **v1.19.0**.

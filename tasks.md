@@ -146,6 +146,17 @@
 - [x] `use_container_width` → `width="stretch"` (parâmetro depreciado com remoção já vencida)
 - [x] Política de restart do container corrigida para `unless-stopped`
 
+### Extração do núcleo (v1.19.0)
+- [x] Lógica movida para `core/` (11 módulos), sem nenhuma dependência de Streamlit
+- [x] `app.py` reduzido a interface (3.133 -> 1.133 linhas)
+- [x] Importar `core` sem efeito colateral: logging virou `configurar_logging()` explícito
+- [x] Núcleo levanta exceção em vez de decidir como mostrar erro (`CidadesIndisponiveis`)
+- [x] `lru_cache` / checagem de thread no lugar de `st.cache_resource`
+- [x] Testes importam `core` direto, sem passar pelo `app.py`
+- [x] Verificado que `core` funciona com o Streamlit bloqueado no `sys.meta_path`
+- [ ] Subir o executor como processo próprio (agora possível; fecha a lacuna de arranque)
+- [ ] FastAPI sobre o `core/`, quando houver consumidor
+
 ## 🔜 Backlog
 
 

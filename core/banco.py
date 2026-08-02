@@ -1,0 +1,389 @@
+"""Persistência: histórico de chamados e agendamentos (mesmo arquivo SQLite)."""
+import json
+import logging
+import os
+import sqlite3
+from datetime import datetime
+
+from core.config import LOG_DIR, BASE_DIR, FUSO_BRASIL, agora_br
+
+logger = logging.getLogger(__name__)
+
+# --- HISTÓRICO DE CHAMADOS (SQLite) ---
+# O banco fica dentro de LOG_DIR de propósito: essa pasta já é montada como
+# volume no docker-compose (./logs:/app/logs), então o histórico sobrevive a
+# reinícios/rebuilds do container sem precisar mexer no compose.
+HISTORICO_DB_PATH = os.path.join(LOG_DIR, "historico.db")
+
+# Colunas de status acrescentadas depois da criação original da tabela. Como já
+# existe banco em produção com o schema antigo (4 colunas), a migração é feita
+# com ALTER TABLE condicional a cada abertura de conexão - barato e idempotente.
+_COLUNAS_STATUS = {
+    "status_pai": "TEXT",          # "Aberto" / "Fechado" / "Desconhecido"
+    "estado_pai": "TEXT",          # texto cru do OTRS, ex. "fechado com êxito"
+    "status_filho": "TEXT",
+    "estado_filho": "TEXT",
+    "status_verificado_em": "TEXT",
+}
+
+def _conexao_historico():
+    conn = sqlite3.connect(HISTORICO_DB_PATH)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS chamados (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            data_criacao TEXT NOT NULL,
+            assunto TEXT NOT NULL,
+            chamado_pai TEXT,
+            chamado_filho TEXT
+        )
+    """)
+    existentes = {linha[1] for linha in conn.execute("PRAGMA table_info(chamados)")}
+    for coluna, tipo in _COLUNAS_STATUS.items():
+        if coluna not in existentes:
+            conn.execute(f"ALTER TABLE chamados ADD COLUMN {coluna} {tipo}")
+    return conn
+
+def classificar_estado_otrs(texto_estado):
+    """Converte o estado do OTRS (texto livre, configurável) em Aberto/Fechado.
+
+    A lista de estados do Znuny é configurável por instalação, então em vez de
+    depender do StateID numérico classificamos pelo texto. Só é considerado
+    fechado o que claramente encerra o chamado; qualquer outra coisa (novo,
+    aberto, pendente, ou um estado customizado desconhecido) conta como Aberto,
+    que é o padrão seguro para uma tela de "o que ainda precisa de atenção".
+    """
+    t = (texto_estado or "").strip().lower()
+    if not t:
+        return "Desconhecido"
+    encerrados = ("fechado", "closed", "mesclado", "merged", "removido", "removed", "cancelad")
+    return "Fechado" if t.startswith(encerrados) else "Aberto"
+
+def salvar_chamado_historico(assunto, chamado_pai, chamado_filho):
+    with _conexao_historico() as conn:
+        conn.execute(
+            "INSERT INTO chamados (data_criacao, assunto, chamado_pai, chamado_filho,"
+            " status_pai, status_filho) VALUES (?, ?, ?, ?, ?, ?)",
+            (agora_br().strftime("%d/%m/%Y %H:%M:%S"), assunto, chamado_pai, chamado_filho,
+             # Recém-criado no OTRS nasce aberto; a verificação real vem depois.
+             "Aberto" if chamado_pai else None,
+             "Aberto" if chamado_filho else None),
+        )
+
+def listar_chamados_historico():
+    with _conexao_historico() as conn:
+        conn.row_factory = sqlite3.Row
+        cursor = conn.execute(
+            "SELECT data_criacao, assunto, chamado_pai, chamado_filho, status_pai, estado_pai,"
+            " status_filho, estado_filho, status_verificado_em FROM chamados ORDER BY id DESC"
+        )
+        return [dict(row) for row in cursor.fetchall()]
+
+def numeros_para_verificar(somente_pendentes=True):
+    """Números de chamado que precisam ter o status consultado no OTRS.
+
+    Por padrão pula os que já constam como Fechado: chamado encerrado raramente
+    reabre e cada consulta custa um carregamento de página no OTRS.
+    """
+    numeros = set()
+    for reg in listar_chamados_historico():
+        for campo_num, campo_status in (("chamado_pai", "status_pai"), ("chamado_filho", "status_filho")):
+            num = (reg.get(campo_num) or "").strip()
+            if not num:
+                continue
+            if somente_pendentes and reg.get(campo_status) == "Fechado":
+                continue
+            numeros.add(num)
+    return sorted(numeros)
+
+def atualizar_status_no_historico(mapa_estados):
+    """Grava os estados consultados. `mapa_estados` = {numero_chamado: texto_estado}."""
+    if not mapa_estados:
+        return 0
+    carimbo = agora_br().strftime("%d/%m/%Y %H:%M:%S")
+    alterados = 0
+    with _conexao_historico() as conn:
+        for numero, texto_estado in mapa_estados.items():
+            simples = classificar_estado_otrs(texto_estado)
+            for campo_num, campo_status, campo_estado in (
+                ("chamado_pai", "status_pai", "estado_pai"),
+                ("chamado_filho", "status_filho", "estado_filho"),
+            ):
+                cur = conn.execute(
+                    f"UPDATE chamados SET {campo_status} = ?, {campo_estado} = ?,"
+                    f" status_verificado_em = ? WHERE {campo_num} = ?",
+                    (simples, texto_estado, carimbo, numero),
+                )
+                alterados += cur.rowcount
+    return alterados
+
+# --- AGENDAMENTO DE CHAMADOS ---
+# A notificação da troca chega com dias de antecedência, mas o chamado só faz
+# sentido perto da obra. Aqui ficam a persistência do agendamento e a execução
+# de um agendamento já gravado. Mora no MESMO banco do histórico (logs/, que é
+# o diretório do bind mount e portanto sobrevive a restart do container).
+#
+# `_conexao_agendamentos()` é separada de `_conexao_historico()` de propósito:
+# são tabelas independentes e não vale a pena mexer numa função que já roda em
+# produção com dados reais. As duas abrem o mesmo arquivo .db, o que o SQLite
+# resolve sem problema.
+AGENDAMENTOS_ANEXOS_DIR = os.path.join(BASE_DIR, "agendamentos_anexos")
+
+# Diretório PRÓPRIO, fora de temp_uploads/: aquele é varrido a cada 24h
+# (limpar_uploads_antigos) e um agendamento para daqui a 10 dias perderia a
+# foto da localização - exatamente o bug que a v1.14.0 corrigiu, ressuscitado
+# por outro caminho. Aqui os anexos só somem quando o agendamento termina.
+AG_PENDENTE = "pendente"
+AG_EXECUTANDO = "executando"    # reivindicado por alguém; ninguém mais pega
+AG_EXECUTADO = "executado"
+AG_ERRO = "erro"
+AG_CANCELADO = "cancelado"
+AG_REVISAO = "revisao"          # venceu depois da obra: não executa sozinho
+AG_STATUS_ABERTOS = (AG_PENDENTE, AG_REVISAO, AG_EXECUTANDO)
+
+def _conexao_agendamentos():
+    conn = sqlite3.connect(HISTORICO_DB_PATH)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS agendamentos (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            criado_em TEXT NOT NULL,
+            executar_em TEXT NOT NULL,
+            status TEXT NOT NULL,
+            dados_json TEXT NOT NULL,
+            arquivos_json TEXT,
+            enviar_whats INTEGER DEFAULT 0,
+            data_obra TEXT,
+            tentativas INTEGER DEFAULT 0,
+            ultimo_erro TEXT,
+            executado_em TEXT,
+            chamado_pai TEXT,
+            chamado_filho TEXT
+        )
+    """)
+    return conn
+
+def _iso_br(dt):
+    """Carimbo ISO-8601 com offset fixo -03:00, ordenável como texto.
+
+    O histórico grava "DD/MM/YYYY HH:MM:SS", que é formato de exibição e não
+    serve para comparar/ordenar. Como o offset é sempre o mesmo, comparação
+    lexicográfica de string equivale a comparação cronológica.
+    """
+    return dt.astimezone(FUSO_BRASIL).isoformat(timespec="seconds")
+
+def criar_agendamento(executar_em, dados, arquivos, enviar_whats, data_obra):
+    """Grava um agendamento pendente. Devolve o id criado.
+
+    Os anexos são MOVIDOS de temp_uploads/ para agendamentos_anexos/ - se
+    ficassem no temporário, a varredura de 24h os apagaria antes da hora.
+    """
+    os.makedirs(AGENDAMENTOS_ANEXOS_DIR, exist_ok=True)
+    guardados = []
+    for origem in (arquivos or []):
+        try:
+            destino = os.path.join(AGENDAMENTOS_ANEXOS_DIR, os.path.basename(origem))
+            os.replace(origem, destino)   # mesmo filesystem (ambos sob BASE_DIR)
+            guardados.append(destino)
+        except OSError as e:
+            logger.warning(f"Não consegui guardar o anexo {origem} do agendamento: {e}")
+
+    dados_sem_arquivos = {k: v for k, v in dados.items() if k != "arquivos"}
+    with _conexao_agendamentos() as conn:
+        cur = conn.execute(
+            "INSERT INTO agendamentos (criado_em, executar_em, status, dados_json,"
+            " arquivos_json, enviar_whats, data_obra) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (_iso_br(agora_br()), _iso_br(executar_em), AG_PENDENTE,
+             json.dumps(dados_sem_arquivos, ensure_ascii=False),
+             json.dumps(guardados, ensure_ascii=False), 1 if enviar_whats else 0, data_obra),
+        )
+        novo_id = cur.lastrowid
+    logger.info(
+        f"Agendamento #{novo_id} criado para {executar_em.strftime('%d/%m/%Y %H:%M')} "
+        f"({dados.get('cidade')}/{dados.get('empresa')}, obra em {data_obra}, "
+        f"{len(guardados)} anexo(s))"
+    )
+    return novo_id
+
+def listar_agendamentos(somente_abertos=False):
+    with _conexao_agendamentos() as conn:
+        conn.row_factory = sqlite3.Row
+        sql = "SELECT * FROM agendamentos"
+        if somente_abertos:
+            marcadores = ",".join("?" * len(AG_STATUS_ABERTOS))
+            sql += f" WHERE status IN ({marcadores})"
+        sql += " ORDER BY executar_em ASC"
+        cur = conn.execute(sql, AG_STATUS_ABERTOS if somente_abertos else ())
+        return [dict(r) for r in cur.fetchall()]
+
+def obter_agendamento(ag_id):
+    with _conexao_agendamentos() as conn:
+        conn.row_factory = sqlite3.Row
+        cur = conn.execute("SELECT * FROM agendamentos WHERE id = ?", (ag_id,))
+        linha = cur.fetchone()
+        return dict(linha) if linha else None
+
+def atualizar_datahora_agendamento(ag_id, novo_dt):
+    """Reagenda. Só mexe no que ainda está em aberto, para não 'ressuscitar'
+    um agendamento já executado ou cancelado."""
+    marcadores = ",".join("?" * len(AG_STATUS_ABERTOS))
+    with _conexao_agendamentos() as conn:
+        cur = conn.execute(
+            f"UPDATE agendamentos SET executar_em = ?, status = ? WHERE id = ?"
+            f" AND status IN ({marcadores})",
+            (_iso_br(novo_dt), AG_PENDENTE, ag_id, *AG_STATUS_ABERTOS),
+        )
+        return cur.rowcount > 0
+
+def cancelar_agendamento(ag_id):
+    marcadores = ",".join("?" * len(AG_STATUS_ABERTOS))
+    with _conexao_agendamentos() as conn:
+        cur = conn.execute(
+            f"UPDATE agendamentos SET status = ? WHERE id = ? AND status IN ({marcadores})",
+            (AG_CANCELADO, ag_id, *AG_STATUS_ABERTOS),
+        )
+        cancelou = cur.rowcount > 0
+    if cancelou:
+        _remover_anexos_agendamento(ag_id)
+        logger.info(f"Agendamento #{ag_id} cancelado.")
+    return cancelou
+
+def _finalizar_agendamento(ag_id, status, chamado_pai=None, chamado_filho=None, erro=None):
+    with _conexao_agendamentos() as conn:
+        conn.execute(
+            "UPDATE agendamentos SET status = ?, executado_em = ?, chamado_pai = ?,"
+            " chamado_filho = ?, ultimo_erro = ?, tentativas = tentativas + 1 WHERE id = ?",
+            (status, _iso_br(agora_br()), chamado_pai, chamado_filho, erro, ag_id),
+        )
+
+def _remover_anexos_agendamento(ag_id):
+    """Apaga os arquivos de um agendamento encerrado (executado/cancelado)."""
+    ag = obter_agendamento(ag_id)
+    if not ag:
+        return
+    for caminho in json.loads(ag.get("arquivos_json") or "[]"):
+        try:
+            if os.path.isfile(caminho):
+                os.remove(caminho)
+        except OSError:
+            pass
+
+def _fim_do_dia_obra(data_obra_txt):
+    """Último instante da data da obra ('DD/MM/YYYY'). None se não der para ler."""
+    try:
+        d = datetime.strptime(data_obra_txt, "%d/%m/%Y").date()
+    except (ValueError, TypeError):
+        return None
+    return datetime.combine(d, datetime.max.time()).replace(tzinfo=FUSO_BRASIL)
+
+def agendamentos_a_executar(agora=None):
+    """Separa os vencidos em (executar, revisar), aplicando a política de atraso.
+
+    O bot pode estar parado na hora marcada (container reiniciado, servidor
+    desligado), então na volta é preciso decidir o que fazer com o que passou:
+
+    - venceu mas a OBRA ainda não passou -> executa, registrando o atraso. O
+      chamado continua útil para a equipe de campo.
+    - venceu e a obra JÁ passou -> não executa sozinho; vira "pendente de
+      revisão". Abrir chamado de troca de poste para obra que já aconteceu
+      gera trabalho inútil na fila da equipe, o que é pior que não abrir.
+
+    Quando a data da obra não é legível, o critério de desempate é executar -
+    é o comportamento que o operador pediu ao agendar.
+    """
+    agora = agora or agora_br()
+    executar, revisar = [], []
+    for ag in listar_agendamentos(somente_abertos=True):
+        if ag["status"] != AG_PENDENTE:
+            continue  # já está em revisão, aguardando decisão humana
+        try:
+            if datetime.fromisoformat(ag["executar_em"]) > agora:
+                continue  # ainda não chegou a hora
+        except (ValueError, TypeError):
+            logger.warning(f"Agendamento #{ag['id']} com executar_em inválido; mandando para revisão.")
+            revisar.append(ag)
+            continue
+        limite = _fim_do_dia_obra(ag.get("data_obra"))
+        (revisar if (limite and agora > limite) else executar).append(ag)
+    return executar, revisar
+
+def reivindicar_agendamento(ag_id):
+    """Marca como 'executando' e devolve True só para quem conseguiu primeiro.
+
+    Sem isso haveria janela para chamado DUPLICADO: dois ciclos do executor (ou
+    o executor e o botão "criar agora") podem ler o mesmo agendamento pendente
+    antes de qualquer um terminar. A trava de automação só serializa - o
+    segundo esperaria e abriria o chamado de novo. O UPDATE condicional resolve
+    porque o SQLite garante atomicidade dele.
+
+    Aceita sair de 'revisao' também: ali é o operador forçando de propósito.
+    """
+    with _conexao_agendamentos() as conn:
+        cur = conn.execute(
+            "UPDATE agendamentos SET status = ? WHERE id = ? AND status IN (?, ?)",
+            (AG_EXECUTANDO, ag_id, AG_PENDENTE, AG_REVISAO),
+        )
+        return cur.rowcount > 0
+
+def devolver_agendamento_para_pendente(ag_id):
+    """Desfaz a reivindicação quando a execução não chegou a começar."""
+    with _conexao_agendamentos() as conn:
+        conn.execute(
+            "UPDATE agendamentos SET status = ? WHERE id = ? AND status = ?",
+            (AG_PENDENTE, ag_id, AG_EXECUTANDO),
+        )
+
+def destravar_execucoes_interrompidas():
+    """Devolve para 'pendente' o que ficou preso em 'executando'.
+
+    Roda uma vez, na subida do processo: se há registro em 'executando' nesse
+    momento, é porque o processo anterior morreu no meio (container reiniciado,
+    queda do servidor) - não existe execução de verdade em andamento. Vale
+    porque só há um container do app; com mais de um, isto precisaria de dono
+    e expiração, como a trava de automação.
+    """
+    with _conexao_agendamentos() as conn:
+        cur = conn.execute(
+            "UPDATE agendamentos SET status = ? WHERE status = ?", (AG_PENDENTE, AG_EXECUTANDO)
+        )
+        if cur.rowcount:
+            logger.warning(
+                f"{cur.rowcount} agendamento(s) presos em '{AG_EXECUTANDO}' de uma execução "
+                f"interrompida foram devolvidos para '{AG_PENDENTE}'."
+            )
+        return cur.rowcount
+
+def marcar_para_revisao(ag_id, motivo):
+    with _conexao_agendamentos() as conn:
+        conn.execute(
+            "UPDATE agendamentos SET status = ?, ultimo_erro = ? WHERE id = ? AND status = ?",
+            (AG_REVISAO, motivo, ag_id, AG_PENDENTE),
+        )
+    logger.warning(f"Agendamento #{ag_id} marcado para revisão: {motivo}")
+
+def limpar_anexos_agendamentos_orfaos():
+    """Remove arquivos de agendamentos_anexos/ que ninguém mais referencia.
+
+    Rede de segurança para restos de agendamento encerrado cuja limpeza falhou.
+    Só apaga o que NÃO está referenciado por agendamento em aberto - por isso
+    não tem prazo em horas, diferente da varredura de temp_uploads/.
+    """
+    removidos = 0
+    try:
+        if not os.path.isdir(AGENDAMENTOS_ANEXOS_DIR):
+            return 0
+        em_uso = set()
+        for ag in listar_agendamentos(somente_abertos=True):
+            for caminho in json.loads(ag.get("arquivos_json") or "[]"):
+                em_uso.add(os.path.basename(caminho))
+        for nome in os.listdir(AGENDAMENTOS_ANEXOS_DIR):
+            if nome in em_uso:
+                continue
+            try:
+                caminho = os.path.join(AGENDAMENTOS_ANEXOS_DIR, nome)
+                if os.path.isfile(caminho):
+                    os.remove(caminho)
+                    removidos += 1
+            except OSError:
+                continue
+    except Exception:
+        pass  # limpeza nunca pode impedir o app de iniciar
+    return removidos

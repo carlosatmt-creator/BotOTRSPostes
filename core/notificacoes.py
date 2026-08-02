@@ -1,0 +1,100 @@
+"""Destinatários das notificações de WhatsApp (notificacoes.json)."""
+import json
+import logging
+import os
+import re
+
+from core.config import BASE_DIR
+
+logger = logging.getLogger(__name__)
+
+# --- NOTIFICAÇÕES DE WHATSAPP (supervisores por regional/cidade) ---
+# Antes existia um único destino fixo (WHATSAPP_DESTINO). Agora cada regional
+# pode ter seu supervisor, com exceções por cidade - necessário porque uma mesma
+# regional pode ser dividida entre dois supervisores (é o caso de Noroeste de
+# Minas, onde parte das cidades é de um e parte de outro).
+NOTIFICACOES_JSON_PATH = os.path.join(BASE_DIR, "notificacoes.json")
+
+def _config_notificacoes_padrao():
+    """Padrão que reproduz o comportamento antigo: manda só para o número fixo."""
+    return {
+        "enviar_supervisor": False,
+        "copia_fixa": {"ativo": True, "nome": "Fixo", "numero": os.getenv("WHATSAPP_DESTINO", "")},
+        "supervisores": {},   # nome -> {"numero": str, "ativo": bool}
+        "por_regional": {},   # regional -> nome do supervisor
+        "por_cidade": {},     # cidade   -> nome do supervisor (exceção)
+    }
+
+def normalizar_numero_whatsapp(numero):
+    """Deixa só os dígitos. '(34) 91234-5678' e '5534912345678' viram o mesmo."""
+    return re.sub(r"\D", "", numero or "")
+
+def carregar_notificacoes():
+    """Lê notificacoes.json. Se não existir, devolve o padrão (comportamento antigo)."""
+    padrao = _config_notificacoes_padrao()
+    try:
+        with open(NOTIFICACOES_JSON_PATH, "r", encoding="utf-8") as f:
+            dados = json.load(f)
+    except FileNotFoundError:
+        return padrao
+    except json.JSONDecodeError as e:
+        # Diferente do cidades.json, aqui NÃO derrubamos o app: sem notificação
+        # o chamado continua sendo criado normalmente.
+        logger.error(f"❌ notificacoes.json inválido ({e}); usando a configuração padrão.")
+        return padrao
+    if not isinstance(dados, dict):
+        return padrao
+    for chave, valor in padrao.items():
+        dados.setdefault(chave, valor)
+    return dados
+
+def salvar_notificacoes(dados):
+    """Grava notificacoes.json com backup e escrita atômica (mesmo cuidado do cidades.json)."""
+    if not isinstance(dados, dict):
+        raise ValueError("Configuração de notificações inválida; nada foi gravado.")
+    if os.path.exists(NOTIFICACOES_JSON_PATH):
+        try:
+            with open(NOTIFICACOES_JSON_PATH, "rb") as origem, \
+                 open(NOTIFICACOES_JSON_PATH + ".bak", "wb") as destino:
+                destino.write(origem.read())
+        except OSError as e:
+            logger.warning(f"⚠️ Não foi possível fazer backup do notificacoes.json: {e}")
+    temporario = NOTIFICACOES_JSON_PATH + ".tmp"
+    with open(temporario, "w", encoding="utf-8") as f:
+        json.dump(dados, f, ensure_ascii=False, indent=2, sort_keys=True)
+    os.replace(temporario, NOTIFICACOES_JSON_PATH)
+    logger.info("notificacoes.json atualizado.")
+
+def resolver_destinos_whatsapp(cidade, regional, notif=None):
+    """Quem recebe a notificação deste chamado.
+
+    Ordem: exceção da cidade > supervisor da regional. A cópia fixa, se ligada,
+    é somada a isso (não substitui). Devolve [(rotulo, numero)] sem repetidos.
+    """
+    notif = notif or carregar_notificacoes()
+    destinos, ja_vistos = [], set()
+
+    def acrescentar(rotulo, numero):
+        num = normalizar_numero_whatsapp(numero)
+        if num and num not in ja_vistos:
+            ja_vistos.add(num)
+            destinos.append((rotulo, num))
+
+    if notif.get("enviar_supervisor"):
+        supervisores = notif.get("supervisores") or {}
+        nome = (notif.get("por_cidade") or {}).get(cidade) \
+            or (notif.get("por_regional") or {}).get(regional)
+        if nome:
+            dados_sup = supervisores.get(nome) or {}
+            if dados_sup.get("ativo", True):
+                acrescentar(f"Supervisor {nome}", dados_sup.get("numero"))
+            else:
+                logger.info(f"Supervisor '{nome}' está desativado; não será notificado.")
+        else:
+            logger.info(f"Sem supervisor definido para cidade='{cidade}' / regional='{regional}'.")
+
+    copia = notif.get("copia_fixa") or {}
+    if copia.get("ativo"):
+        acrescentar(copia.get("nome") or "Cópia fixa", copia.get("numero"))
+
+    return destinos

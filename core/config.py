@@ -1,0 +1,168 @@
+"""Configuração, fuso, logging e leitura do .env.
+
+Nada aqui importa Streamlit: é o módulo que todo o resto do `core` pode usar.
+"""
+import logging
+import os
+from logging.handlers import RotatingFileHandler
+from datetime import datetime, timedelta, timezone
+
+from dotenv import load_dotenv
+
+logger = logging.getLogger(__name__)
+
+# Raiz do PROJETO, não da pasta `core/`: os arquivos de apoio (.env, cidades.json,
+# notificacoes.json, logs/) continuam ao lado do app.py, como sempre estiveram.
+# Sem o `dirname` a mais, tudo passaria a apontar para dentro de core/.
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LOG_DIR = os.path.join(BASE_DIR, "logs")
+os.makedirs(LOG_DIR, exist_ok=True)
+
+# Carrega o .env cedo (antes do logging) só para saber se MODO_DEBUG está ligado.
+# O ConfigManager, mais abaixo, faz o carregamento "oficial" usado pelo resto do app.
+_env_path = os.path.join(BASE_DIR, ".env")
+if os.path.exists(_env_path):
+    load_dotenv(_env_path, override=True)
+_modo_debug = os.getenv("MODO_DEBUG", "True").strip().lower() in ("true", "1", "yes", "sim")
+
+# Fuso de Brasília fixo (UTC-3, sem horário de verão desde 2019). O container
+# roda em UTC por padrão, então sem isso os horários mostrados na tela e
+# gravados no histórico ficavam 3h à frente do horário real (ex: 14:16 virava
+# 17:16 no formulário e no chamado do OTRS).
+FUSO_BRASIL = timezone(timedelta(hours=-3))
+
+def agora_br():
+    return datetime.now(FUSO_BRASIL)
+
+def limpar_logs_antigos(dias=30):
+    """Remove arquivos de log com mais de `dias` dias para não acumular disco no servidor."""
+    limite = datetime.now() - timedelta(days=dias)
+    try:
+        for nome in os.listdir(LOG_DIR):
+            caminho = os.path.join(LOG_DIR, nome)
+            if os.path.isfile(caminho) and datetime.fromtimestamp(os.path.getmtime(caminho)) < limite:
+                os.remove(caminho)
+    except Exception:
+        pass  # limpeza de log nunca deve impedir o app de iniciar
+
+
+
+def configurar_logging():
+    """Prepara o logging do processo. Chamada pelo ponto de entrada, nunca no import.
+
+    Antes isso rodava no corpo do módulo, o que fazia qualquer `import` (teste,
+    script) criar arquivo de log e apagar logs/uploads antigos como efeito
+    colateral. Sendo função explícita, importar o núcleo não mexe em disco.
+
+    Continua sendo idempotente pela checagem de handlers: o Streamlit reexecuta
+    o script a cada interação, e sem isso cada rerun criava um log novo (vazio)
+    e vazava o handler anterior, nunca fechado.
+    """
+    from core.arquivos import limpar_uploads_antigos
+
+    root_logger = logging.getLogger()
+    if root_logger.handlers:
+        return 0
+
+    limpar_logs_antigos()
+    uploads_removidos = limpar_uploads_antigos()
+    log_file = os.path.join(LOG_DIR, f"bot_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log")
+    # RotatingFileHandler com teto de tamanho: um log verboso descontrolado já
+    # gerou um arquivo de >18GB e lotou o disco do servidor (100% cheio,
+    # derrubando outros serviços no mesmo host). Isso trava o crescimento.
+    file_handler = RotatingFileHandler(log_file, maxBytes=20 * 1024 * 1024, backupCount=3, encoding='utf-8')
+    file_handler.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
+    root_logger.addHandler(file_handler)
+    # O logger raiz fica em INFO mesmo com MODO_DEBUG=True: colocar o root em
+    # DEBUG também liga o log ultra-verboso de bibliotecas de terceiros
+    # (Selenium despeja cada request/response HTTP com o navegador em DEBUG) -
+    # foi exatamente isso que causou o arquivo de 18GB acima. Só o NOSSO
+    # logger sobe para DEBUG quando solicitado.
+    root_logger.setLevel(logging.INFO)
+    for _lib_barulhenta in ("selenium", "urllib3", "webdriver_manager", "watchdog"):
+        logging.getLogger(_lib_barulhenta).setLevel(logging.WARNING)
+
+    logging.getLogger("core").setLevel(logging.DEBUG if _modo_debug else logging.INFO)
+    logging.getLogger("app").setLevel(logging.DEBUG if _modo_debug else logging.INFO)
+
+    if uploads_removidos:
+        logger.info(f"🧹 {uploads_removidos} anexo(s) temporário(s) órfão(s) removido(s) de temp_uploads/.")
+    return uploads_removidos
+
+CHANGELOG_PATH = os.path.join(BASE_DIR, "CHANGELOG.md")
+
+def carregar_changelog():
+    try:
+        with open(CHANGELOG_PATH, "r", encoding="utf-8") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+# ==============================================================================
+# 1. GERENCIADOR DE CONFIGURAÇÃO (.env)
+# ==============================================================================
+class ConfigManager:
+    def __init__(self, filepath=".env"):
+        # BASE_DIR, não `__file__`: este módulo agora vive em core/, e usar o
+        # diretório do arquivo faria o app procurar core/.env - não encontraria
+        # as credenciais e o login no OTRS falharia sem explicação.
+        self.filepath = os.path.join(BASE_DIR, filepath)
+        
+        self.config = {
+            "USUARIO": "", "SENHA": "", "TIMEOUT_PADRAO": "20",
+            "TIMEOUT_LOGIN": "15", "TIMEOUT_NAVEGACAO": "10",
+            "MODO_HEADLESS": "True", "MODO_DEBUG": "True",
+            "NUMERO_TENTATIVAS": "3", "DELAY_ENTRE_TENTATIVAS": "2",
+            "URL_SISTEMA": "https://atende.sempre.net.br/",
+            "SENHA_PAINEL_ADMIN": "",  # legado, em texto puro; prefira o _HASH abaixo
+            "SENHA_PAINEL_ADMIN_HASH": "",  # PBKDF2 gerado pelo próprio painel
+            # Notificação via WhatsApp (Evolution GO) - opcional, ver README/CLAUDE.md
+            "EVOLUTION_API_URL": "http://127.0.0.1:4100",
+            "EVOLUTION_API_KEY": "",  # token da instância; nunca versionar
+            "WHATSAPP_DESTINO": "",
+            "OTRS_URL_CHAMADO": "https://atende.sempre.net.br/znuny/index.pl?Action=AgentTicketZoom;TicketNumber={numero}",
+        }
+        self.load()
+
+    def load(self):
+        if os.path.exists(self.filepath):
+            load_dotenv(self.filepath, override=True)
+        for key in self.config:
+            val = os.getenv(key)
+            if val is not None:
+                self.config[key] = val
+
+    def get(self, key, default=None):
+        return self.config.get(key, default)
+
+    def set(self, key, value):
+        self.config[key] = str(value)
+
+    def save(self):
+        lines = []
+        written_keys = set()
+        if os.path.exists(self.filepath):
+            with open(self.filepath, "r", encoding="utf-8") as f:
+                lines = f.readlines()
+        
+        new_lines = []
+        for line in lines:
+            stripped = line.strip()
+            if stripped and not stripped.startswith("#") and "=" in stripped:
+                parts = stripped.split("=", 1)
+                key = parts[0].strip()
+                if key in self.config:
+                    new_lines.append(f"{key}={self.config[key]}\n")
+                    written_keys.add(key)
+                    continue
+            new_lines.append(line)
+
+        for key, val in self.config.items():
+            if key not in written_keys:
+                if new_lines and not new_lines[-1].endswith("\n"):
+                    new_lines.append("\n")
+                new_lines.append(f"{key}={val}\n")
+        
+        with open(self.filepath, "w", encoding="utf-8") as f:
+            f.writelines(new_lines)
+        os.environ.update(self.config)
