@@ -5,7 +5,7 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
-## [1.17.0] — 2026-08-01
+## [1.17.0] — 2026-08-02
 
 ### Alterado
 - **Resolução do ChromeDriver e do navegador passou a considerar o que o sistema já tem.** Se existir um `chromedriver` instalado pelo sistema operacional, ele tem prioridade sobre o download do `webdriver_manager`. E, quando o navegador disponível é o Chromium (não o Chrome), o `binary_location` é apontado explicitamente.

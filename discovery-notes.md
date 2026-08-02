@@ -66,7 +66,7 @@ A pasta de trabalho acumulou arquivos de **outras sessões** que não pertencem 
 
 Os commits `v1.0.0`→`v1.4.0` foram reconstruídos a partir de **snapshots reais** do `app.py` preservados como backups no servidor de produção (`app.py.bak-*`), em ordem cronológica pelos timestamps reais dos deploys. Não é uma história fabricada: cada commit é um estado que efetivamente rodou em produção. A partir do commit de documentação, as datas são as reais da publicação no GitHub.
 
-## 9. Viabilidade ARM64 (Oracle Cloud) — testado em 01/08/2026
+## 9. Viabilidade ARM64 (Oracle Cloud) — testado em 02/08/2026
 
 Motivação: avaliar migrar o bot para a VPS Oracle free tier (Ampere, 4 núcleos ARM).
 
