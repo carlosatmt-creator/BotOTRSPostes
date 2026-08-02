@@ -1,0 +1,8 @@
+# Dependências apenas de desenvolvimento/teste.
+# NÃO entram no requirements.txt: o container reinstala aquele arquivo a cada
+# restart, e não faz sentido baixar ferramenta de teste em produção.
+#
+#   pip install -r requirements-dev.txt
+#   python -m pytest
+-r requirements.txt
+pytest>=8.0,<9.0

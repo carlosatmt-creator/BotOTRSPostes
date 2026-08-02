@@ -2121,7 +2121,16 @@ _limpeza_inicial_agendamentos()
 
 # Sobe o executor em segundo plano. Precisa vir depois do config_mgr existir e,
 # como é `cache_resource`, roda uma vez por processo mesmo com os reruns.
-iniciar_executor_agendamentos(config_mgr)
+#
+# A variável de escape existe porque este arquivo é um monólito: qualquer
+# `import app` (suíte de testes, script pontual) executa o corpo do módulo e
+# subiria um executor apontando para o banco real - que abriria chamado de
+# verdade. Deixa de ser necessária quando o executor virar processo próprio,
+# em vez de nascer de um import.
+if os.getenv("OTRS_BOT_SEM_EXECUTOR", "").strip().lower() not in ("1", "true", "sim"):
+    iniciar_executor_agendamentos(config_mgr)
+else:
+    logger.info("OTRS_BOT_SEM_EXECUTOR ativo: executor de agendamentos não foi iniciado.")
 
 _qtd_agendados = len(listar_agendamentos(somente_abertos=True))
 tab_solicitacao, tab_agendados, tab_historico, tab_config, tab_changelog = st.tabs(
