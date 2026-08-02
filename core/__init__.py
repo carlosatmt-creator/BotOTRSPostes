@@ -38,7 +38,7 @@ from core.config import (BASE_DIR, CHANGELOG_PATH, FUSO_BRASIL, LOG_DIR,
                          configurar_logging, limpar_logs_antigos)
 from core.executor import (EXECUTOR_INTERVALO_S, EXECUTOR_NOME_THREAD,
                            executar_agendamento,
-                           iniciar_executor_agendamentos)
+                           iniciar_executor_agendamentos, rodar_executor)
 from core.horario import (HORARIO_AGENDAMENTO_PADRAO,
                           descrever_distancia_da_obra,
                           extrair_primeiro_horario, sugerir_agendamento)

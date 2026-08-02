@@ -5,6 +5,20 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.20.0] — 2026-08-02 — executor como processo próprio e API HTTP
+
+### Adicionado
+- **`executor_main.py`** — o executor de agendamentos agora pode rodar como **processo próprio**, sem Streamlit. Resolve a lacuna registrada na v1.18.0: o Streamlit só executa o `app.py` quando alguém **abre a página**, então depois de um restart o executor embutido ficava parado até o primeiro acesso. Como processo, sobe junto com o container.
+- **`api.py`** — API HTTP (FastAPI) sobre o mesmo `core/`: `/saude`, `/cidades`, `/horario/leitura`, `/agendamentos` (listar, criar, obter, cancelar) e `/historico`, com documentação automática em `/docs`. Base para um front em React e para integrações — por exemplo, criar agendamento a partir do e-mail da CEMIG, sem digitação.
+- `core.rodar_executor()` — laço em primeiro plano, com `Event` de parada. O `executor_main.py` trata `SIGTERM`/`SIGINT` para encerrar com ordem no restart do container, em vez de morrer no meio de uma execução.
+
+### Notas técnicas
+- Os três pontos de entrada (`app.py`, `executor_main.py`, `api.py`) consomem o **mesmo `core/`**. Não há lógica duplicada: a API só traduz HTTP para chamadas do núcleo. Foi a extração da v1.19.0 que tornou isso possível.
+- **A API não abre chamado na hora, de propósito.** Uma execução leva 2-4 minutos de Selenium e não cabe numa requisição HTTP; quem dispara continua sendo o executor. Existe teste que falha se alguém criar uma rota que acione o robô.
+- **Segurança da escrita**: a primeira versão liberava POST/DELETE quando a origem parecia localhost. Isso é falsa segurança — atrás de um proxy reverso, que é como este sistema é publicado, `request.client.host` mostra o IP do **proxy** e todo mundo viraria "localhost". Trocado por token obrigatório (`OTRS_API_TOKEN` + cabeçalho `X-API-Key`, comparado com `compare_digest`). Sem token configurado, escrita fica **desligada** com resposta explicando o que fazer — melhor recusar que abrir por omissão. Leitura segue livre.
+- `fastapi`/`uvicorn` ficam em `requirements-api.txt`, fora do `requirements.txt`: o container do Streamlit reinstala aquele arquivo a cada restart e não precisa de servidor HTTP.
+- 79 testes (eram 62): 4 do executor-processo e 13 da API.
+
 ## [1.19.0] — 2026-08-02 — lógica extraída para `core/`
 
 ### Alterado

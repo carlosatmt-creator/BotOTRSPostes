@@ -154,8 +154,10 @@
 - [x] `lru_cache` / checagem de thread no lugar de `st.cache_resource`
 - [x] Testes importam `core` direto, sem passar pelo `app.py`
 - [x] Verificado que `core` funciona com o Streamlit bloqueado no `sys.meta_path`
-- [ ] Subir o executor como processo próprio (agora possível; fecha a lacuna de arranque)
-- [ ] FastAPI sobre o `core/`, quando houver consumidor
+- [x] Subir o executor como processo próprio (`executor_main.py`) — fecha a lacuna de arranque
+- [x] FastAPI sobre o `core/` (`api.py`), com token obrigatório na escrita
+- [ ] Front em React consumindo a API (decisão separada)
+- [ ] Criar agendamento a partir do e-mail da CEMIG via API, sem digitação
 
 ## 🔜 Backlog
 

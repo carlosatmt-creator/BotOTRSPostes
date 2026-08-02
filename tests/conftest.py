@@ -11,6 +11,8 @@ colateral: não cria log, não sobe thread, não escreve em disco.
 """
 import os
 import sys
+import time
+from datetime import timedelta
 
 import pytest
 
@@ -84,6 +86,50 @@ def executor_mod(core):
     USADO, não onde é definido.
     """
     return _executor
+
+
+class RoboDuble:
+    """Substitui o OTRSRobot. Conta chamadas e pode demorar de propósito."""
+
+    chamadas = []
+    lentidao = 0.0
+
+    def __init__(self, config, status_callback=None):
+        self.status_callback = status_callback
+
+    def executar(self, dados):
+        RoboDuble.chamadas.append(dados.get("cidade"))
+        if RoboDuble.lentidao:
+            time.sleep(RoboDuble.lentidao)
+        n = len(RoboDuble.chamadas)
+        return True, f"PAI{n:03d}", f"FILHO{n:03d}"
+
+
+@pytest.fixture
+def robo(executor_mod, monkeypatch):
+    """Instala o dublê e neutraliza os efeitos colaterais externos.
+
+    Os nomes são substituídos em `core.executor`, onde são USADOS: patchar
+    `core.robo.OTRSRobot` não teria efeito, porque o executor já importou o
+    nome para o próprio namespace.
+    """
+    RoboDuble.chamadas = []
+    RoboDuble.lentidao = 0.0
+    monkeypatch.setattr(executor_mod, "OTRSRobot", RoboDuble)
+    monkeypatch.setattr(executor_mod, "salvar_chamado_historico", lambda *a, **k: None)
+    monkeypatch.setattr(executor_mod, "notificar_supervisor_whatsapp", lambda *a, **k: None)
+    return RoboDuble
+
+
+@pytest.fixture
+def agendar(core, dados_validos):
+    """Cria agendamento com data de execução e data de obra relativas a hoje."""
+    def _agendar(dias_para_executar, dias_ate_a_obra, cidade="Patos de Minas"):
+        obra = (core.agora_br() + timedelta(days=dias_ate_a_obra)).strftime("%d/%m/%Y")
+        dados = dict(dados_validos, cidade=cidade, data=obra)
+        quando = core.agora_br() + timedelta(days=dias_para_executar)
+        return core.criar_agendamento(quando, dados, [], False, obra)
+    return _agendar
 
 
 @pytest.fixture

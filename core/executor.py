@@ -145,16 +145,34 @@ def _ciclo_executor(config):
         )
     return len(executar), len(revisar)
 
-def _loop_executor(config):
+def _loop_executor(config, parar=None):
+    """Laço principal. `parar` é um Event opcional para encerrar com ordem."""
     logger.info(f"Executor de agendamentos iniciado (ciclo de {EXECUTOR_INTERVALO_S}s).")
-    while True:
+    while not (parar and parar.is_set()):
         try:
             _ciclo_executor(config)
         except Exception:
-            # Nunca deixar a thread morrer: se ela cair, os agendamentos param
+            # Nunca deixar o laço morrer: se ele cair, os agendamentos param
             # de disparar silenciosamente, que é o pior desfecho possível.
             logger.exception("[executor] erro no ciclo; seguindo para o próximo.")
-        time.sleep(EXECUTOR_INTERVALO_S)
+        if parar:
+            # `wait` acorda na hora quando o sinal chega, em vez de esperar o
+            # ciclo inteiro - o container tem prazo para encerrar no restart.
+            parar.wait(EXECUTOR_INTERVALO_S)
+        else:
+            time.sleep(EXECUTOR_INTERVALO_S)
+    logger.info("Executor de agendamentos encerrado.")
+
+def rodar_executor(config, parar=None):
+    """Roda o executor em PRIMEIRO PLANO — para quem é um processo próprio.
+
+    Diferente de `iniciar_executor_agendamentos()`, que sobe uma thread dentro
+    do processo do Streamlit, aqui o laço é o trabalho principal. É o que
+    permite o executor viver fora da interface e disparar mesmo que ninguém
+    tenha aberto a página (ver convenção 16 no CLAUDE.md).
+    """
+    destravar_execucoes_interrompidas()
+    _loop_executor(config, parar=parar)
 
 def iniciar_executor_agendamentos(config):
     """Sobe a thread do executor uma única vez por processo.

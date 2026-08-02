@@ -25,10 +25,19 @@ Desde a v1.19.0 a lógica vive em **`core/`**, um pacote que **não importa Stre
 | `core/executor.py` | `executar_agendamento()` e a thread que dispara os agendamentos |
 | `app.py` | **só** Streamlit: 5 abas (Formulário, Agendados, Histórico, Configurações, Changelog) |
 
+Três pontos de entrada, todos sobre o mesmo núcleo:
+
+| Entrada | Para quê |
+|---|---|
+| `streamlit run app.py` | a interface que o operador usa |
+| `python executor_main.py` | só o executor de agendamentos, sem interface — sobe com o container e não depende de alguém abrir a página |
+| `uvicorn api:app` | API HTTP (FastAPI), base para um front em React e para integrações |
+
 Regras que sustentam a separação:
 
 - **Importar `core` não pode ter efeito colateral.** Nada de escrever em disco, subir thread ou desenhar tela. Quem faz isso é o ponto de entrada, chamando `configurar_logging()` e `iniciar_executor_agendamentos()` explicitamente. Foi por isso que o logging deixou de ser executado no corpo do módulo.
 - **O núcleo não decide como mostrar erro.** `carregar_cidades_por_empresa()` levanta `CidadesIndisponiveis`; quem traduz isso em `st.error` + `st.stop()` é o `app.py`.
+- **A escrita pela API HTTP exige token.** `OTRS_API_TOKEN` no `.env` + cabeçalho `X-API-Key`. Não confie em checar `request.client.host` para liberar "localhost": atrás de proxy reverso isso vale para qualquer um.
 - **`core/__init__.py` é a API pública.** O `app.py` importa de lá; expor algo novo é acrescentar o nome àquela lista.
 - Para patchar algo em teste, mire no **módulo que usa** o nome, não no que o define (ex.: `core.executor.OTRSRobot`, não `core.robo.OTRSRobot`) — e nos caminhos, no módulo dono, porque o reexport do pacote não acompanha monkeypatch.
 
@@ -70,8 +79,8 @@ Antes de mexer na estrutura, rode `python -m pyflakes app.py core/*.py`: ele ach
 
 13. **Sempre encerrar a sessão do OTRS**: `_fazer_logout()` roda no `finally` de toda execução. Fechar o navegador não derruba a sessão, e o Znuny limita sessões simultâneas por usuário — sem logout, os logins passam a ser recusados. O logout precisa CLICAR no link da página (ele carrega um `ChallengeToken`); montar `?Action=Logout` na mão não funciona.
 14. **Uma automação por vez**: `adquirir_lock_automacao()` / `liberar_lock_automacao()` protegem o clique de "Iniciar". Liberar sempre em `finally`.
-15. **A variável `OTRS_BOT_SEM_EXECUTOR=1`** impede o `app.py` de subir o executor. Continua útil para importar a interface sem efeito colateral, mas deixou de ser essencial: os testes importam `core` direto, e importar o núcleo não sobe thread nenhuma.
-16. **O executor só nasce na primeira sessão**: o Streamlit executa `app.py` quando alguém abre a página, não quando o container sobe — um `curl` na porta devolve 200 sem rodar o script. Ou seja, depois de um restart o executor de agendamentos fica parado até o primeiro acesso. (Com o `core/` extraído, dá para resolver isso de vez subindo o executor como processo próprio.) Não é falha: quem cobre essa janela é a recuperação de vencidos, que roda no primeiro ciclo e executa o que passou (desde que a obra ainda não tenha ocorrido). Ao verificar um deploy, **abra a página** — checar só o HTTP 200 não prova que a migração do banco rodou nem que a thread subiu.
+15. **A variável `OTRS_BOT_SEM_EXECUTOR=1`** impede o `app.py` de subir o executor embutido. É o que se usa quando o executor roda como processo próprio (`executor_main.py`), para não haver dois. Ter dois não é perigoso — a reivindicação atômica impede chamado duplicado —, mas é desperdício.
+16. **O executor embutido só nasce na primeira sessão**: o Streamlit executa `app.py` quando alguém abre a página, não quando o container sobe — um `curl` na porta devolve 200 sem rodar o script. **Resolvido na v1.20.0** rodando o executor como processo próprio, que sobe junto com o container. A observação segue valendo para verificar deploy: **abra a página**, porque só assim o script do Streamlit roda. Não é falha: quem cobre essa janela é a recuperação de vencidos, que roda no primeiro ciclo e executa o que passou (desde que a obra ainda não tenha ocorrido). Ao verificar um deploy, **abra a página** — checar só o HTTP 200 não prova que a migração do banco rodou nem que a thread subiu.
 17. **Agendamentos**: os anexos vão para `agendamentos_anexos/`, **nunca** para `temp_uploads/` — este é varrido a cada 24h e um agendamento para daqui a 10 dias perderia a foto. O executor é uma thread daemon no próprio processo do Streamlit (subida por `st.cache_resource`, uma vez por processo); ela **não pode chamar `st.*`**, pois roda sem contexto de sessão. Antes de executar qualquer agendamento é obrigatório passar por `reivindicar_agendamento()` — é o `UPDATE` condicional que impede chamado duplicado quando o executor e o botão "criar agora" pegam o mesmo registro. Se a trava de automação estiver ocupada, **adie** (volte para `pendente`); marcar erro perderia o chamado. `executar_em` é ISO-8601 com offset porque precisa ordenar/comparar — não use o formato de exibição do histórico.
 18. **Driver e navegador**: `obter_caminho_chromedriver()` prefere um `chromedriver` do sistema (versões batem com o navegador por construção) e só cai no `webdriver_manager` se não houver. O `binary_location` **só** é definido quando o navegador do sistema é Chromium — onde existe `google-chrome` (produção x86 e Windows local), deixe o Selenium resolver sozinho, senão ele procura por "google-chrome" e falha. Manter `google-chrome` antes de `chromium` em `NAVEGADORES_DO_SISTEMA`. O ARM64 depende disso: o Google não publica Chrome para ARM64 Linux (ver `discovery-notes.md` §9).
 
@@ -81,10 +90,21 @@ Servidor **ZimaOS** (CasaOS) em `10.10.10.10`, pasta `/DATA/AppData/otrs-bot/`. 
 
 > ⚠️ **Drift de infra**: o `Dockerfile` do repo (`python:3.11-slim`, porta 4000) **não** é o que roda em produção — o container real foi criado pelo Portainer/CasaOS via `docker-compose.yml` (porta 4500, imagem `cimg`). Um `docker compose build` produziria uma imagem diferente da que está no ar.
 
-Processo de deploy que funciona (sem rebuild):
-1. Backup do `app.py` remoto (`.bak-<motivo>-<timestamp>`).
-2. Enviar arquivos para `/DATA/AppData/otrs-bot/` e `docker cp` para dentro do container.
-3. `docker restart otrs_streamlit_app`.
-4. Verificar: `curl localhost:4500` (HTTP 200), logs sem `traceback`/`no space`.
+O diretório `/DATA/AppData/otrs-bot` é **bind mount** de `/app` no container (confirmado nos dois sentidos): copiar para o host já basta, o `docker cp` é redundante.
 
-Antes de qualquer deploy, faça `df -h /DATA` — o disco já encheu por causa de log verboso.
+Processo de deploy que funciona (sem rebuild):
+1. `df -h /DATA` — o disco já encheu por causa de log verboso.
+2. Backup do `app.py` remoto **e do banco** (`.bak-<motivo>-<timestamp>`), conferindo que os arquivos existem antes de seguir.
+3. Enviar **`app.py`, a pasta `core/` inteira e o `CHANGELOG.md`**. Desde a v1.19.0 o `app.py` sozinho não roda: ele importa `core`, e sem a pasta o app sobe quebrado.
+4. `docker restart otrs_streamlit_app`.
+5. **Abrir a página** (não só `curl`) — ver convenção 16: sem uma sessão de verdade o script nem executa, então a migração do banco não roda e o executor não sobe.
+6. Verificar: versão no rodapé, as 5 abas sem exceção, contagem do histórico igual à de antes, logs sem `traceback`/`ModuleNotFound`/`no space`.
+
+### Armadilhas de shell no deploy (custaram uma queda)
+
+- **`sudo cmd1 && cmd2` roda só o `cmd1` como root.** O `cmd2` executa como o usuário comum e falha calado em pasta de root. Foi assim que o `mkdir` de `core/` não aconteceu e a produção ficou com `app.py` novo sem o núcleo. Use sempre `sudo sh -c 'cmd1 && cmd2'`.
+- **SFTP entra como o usuário comum.** Uma pasta de staging criada com `sudo` fica de root e o upload falha com *Permission denied*. Crie o staging sem `sudo` (o `/tmp` é world-writable; `$HOME` neste servidor é `/DATA`, que **não** é gravável).
+- **`docker exec ... ls /app/core/*.py` não expande o glob** — não há shell dentro do `exec`. Use `docker exec ... sh -c "..."`.
+- **Script Python solto no container precisa de `-w /app`**, senão `import core` falha por não estar no `sys.path`.
+
+Antes de dar como certo qualquer passo, confira o resultado: `cp` silencioso e `mkdir` que não aconteceu foram exatamente o que quebrou.
