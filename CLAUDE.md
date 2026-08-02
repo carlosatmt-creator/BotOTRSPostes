@@ -86,7 +86,15 @@ Antes de mexer na estrutura, rode `python -m pyflakes app.py core/*.py`: ele ach
 
 ## Deploy (produção)
 
-Servidor **ZimaOS** (CasaOS) em `10.10.10.10`, pasta `/DATA/AppData/otrs-bot/`. Container `otrs_streamlit_app` (imagem `cimg/python:3.11-browsers`) na porta **4500**.
+Servidor **ZimaOS** (CasaOS) em `10.10.10.10`, pasta `/DATA/AppData/otrs-bot/`. Desde a v1.20.0 são **três containers**, todos da imagem `cimg/python:3.11-browsers` e compartilhando o mesmo bind mount:
+
+| Container | O que roda | Porta |
+|---|---|---|
+| `otrs_streamlit_app` | a interface | **4500** (publicada) |
+| `otrs_executor` | `executor_main.py` — dispara os agendamentos | — |
+| `otrs_api` | `uvicorn api:app` | **4600**, só em `127.0.0.1` |
+
+Os três leem o mesmo `logs/historico.db`. Não há risco de chamado duplicado porque toda execução passa por `reivindicar_agendamento()` — mas **`OTRS_BOT_SEM_EXECUTOR=1` precisa estar no `.env`**, senão o Streamlit sobe um segundo executor e os dois disputam à toa.
 
 > ⚠️ **Drift de infra**: o `Dockerfile` do repo (`python:3.11-slim`, porta 4000) **não** é o que roda em produção — o container real foi criado pelo Portainer/CasaOS via `docker-compose.yml` (porta 4500, imagem `cimg`). Um `docker compose build` produziria uma imagem diferente da que está no ar.
 
