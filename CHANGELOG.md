@@ -17,7 +17,8 @@ e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - **A API não abre chamado na hora, de propósito.** Uma execução leva 2-4 minutos de Selenium e não cabe numa requisição HTTP; quem dispara continua sendo o executor. Existe teste que falha se alguém criar uma rota que acione o robô.
 - **Segurança da escrita**: a primeira versão liberava POST/DELETE quando a origem parecia localhost. Isso é falsa segurança — atrás de um proxy reverso, que é como este sistema é publicado, `request.client.host` mostra o IP do **proxy** e todo mundo viraria "localhost". Trocado por token obrigatório (`OTRS_API_TOKEN` + cabeçalho `X-API-Key`, comparado com `compare_digest`). Sem token configurado, escrita fica **desligada** com resposta explicando o que fazer — melhor recusar que abrir por omissão. Leitura segue livre.
 - `fastapi`/`uvicorn` ficam em `requirements-api.txt`, fora do `requirements.txt`: o container do Streamlit reinstala aquele arquivo a cada restart e não precisa de servidor HTTP.
-- 79 testes (eram 62): 4 do executor-processo e 13 da API.
+- `configurar_logging(console=True)` manda o log também para o stdout. Os pontos de entrada que rodam como **serviço** (executor e API) usam isso: sem o handler de console, `docker logs otrs_executor` mostrava só a saída do `pip` e o processo rodava às cegas para quem opera. O Streamlit não usa — já tem a própria saída.
+- 81 testes (eram 62): 6 do executor-processo e 13 da API.
 
 ## [1.19.0] — 2026-08-02 — lógica extraída para `core/`
 

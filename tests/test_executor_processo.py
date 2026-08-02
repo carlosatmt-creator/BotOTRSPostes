@@ -90,3 +90,50 @@ def test_ponto_de_entrada_nao_importa_streamlit():
 
     assert "streamlit" not in importados
     assert "core" in importados
+
+
+def test_logging_com_console_manda_para_stdout(tmp_path, monkeypatch, capsys):
+    """`docker logs` de um container precisa mostrar o que o processo faz.
+
+    Sem o handler de stdout, `docker logs otrs_executor` mostrava só a saída do
+    pip — o processo rodava às cegas para quem opera.
+    """
+    import logging
+
+    from core import config
+
+    monkeypatch.setattr(config, "LOG_DIR", str(tmp_path))
+    raiz = logging.getLogger()
+    handlers_originais = raiz.handlers[:]
+    raiz.handlers.clear()
+    try:
+        config.configurar_logging(console=True)
+        tipos = [type(h).__name__ for h in raiz.handlers]
+        assert "StreamHandler" in tipos, "faltou o handler de console"
+        assert "RotatingFileHandler" in tipos, "o arquivo de log continua obrigatório"
+
+        logging.getLogger("core.teste").warning("mensagem de verificacao")
+        assert "mensagem de verificacao" in capsys.readouterr().out
+    finally:
+        for h in raiz.handlers:
+            h.close()
+        raiz.handlers[:] = handlers_originais
+
+
+def test_logging_sem_console_nao_polui_a_saida(tmp_path, monkeypatch):
+    """O Streamlit já tem a própria saída; duplicar ali não ajuda ninguém."""
+    import logging
+
+    from core import config
+
+    monkeypatch.setattr(config, "LOG_DIR", str(tmp_path))
+    raiz = logging.getLogger()
+    handlers_originais = raiz.handlers[:]
+    raiz.handlers.clear()
+    try:
+        config.configurar_logging()
+        assert "StreamHandler" not in [type(h).__name__ for h in raiz.handlers]
+    finally:
+        for h in raiz.handlers:
+            h.close()
+        raiz.handlers[:] = handlers_originais

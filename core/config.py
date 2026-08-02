@@ -4,6 +4,7 @@ Nada aqui importa Streamlit: é o módulo que todo o resto do `core` pode usar.
 """
 import logging
 import os
+import sys
 from logging.handlers import RotatingFileHandler
 from datetime import datetime, timedelta, timezone
 
@@ -47,8 +48,13 @@ def limpar_logs_antigos(dias=30):
 
 
 
-def configurar_logging():
+def configurar_logging(console=False):
     """Prepara o logging do processo. Chamada pelo ponto de entrada, nunca no import.
+
+    `console=True` também manda tudo para o stdout. É o que os pontos de entrada
+    que rodam como serviço (executor, API) usam: sem isso, `docker logs` mostra
+    só a saída do pip e quem opera fica sem enxergar o que o processo faz. O
+    Streamlit não precisa — ele já tem a própria saída.
 
     Antes isso rodava no corpo do módulo, o que fazia qualquer `import` (teste,
     script) criar arquivo de log e apagar logs/uploads antigos como efeito
@@ -70,9 +76,16 @@ def configurar_logging():
     # RotatingFileHandler com teto de tamanho: um log verboso descontrolado já
     # gerou um arquivo de >18GB e lotou o disco do servidor (100% cheio,
     # derrubando outros serviços no mesmo host). Isso trava o crescimento.
+    formato = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
     file_handler = RotatingFileHandler(log_file, maxBytes=20 * 1024 * 1024, backupCount=3, encoding='utf-8')
-    file_handler.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
+    file_handler.setFormatter(formato)
     root_logger.addHandler(file_handler)
+
+    if console:
+        # stdout, não stderr: é o canal que o Docker trata como saída normal.
+        console_handler = logging.StreamHandler(sys.stdout)
+        console_handler.setFormatter(formato)
+        root_logger.addHandler(console_handler)
     # O logger raiz fica em INFO mesmo com MODO_DEBUG=True: colocar o root em
     # DEBUG também liga o log ultra-verboso de bibliotecas de terceiros
     # (Selenium despeja cada request/response HTTP com o navegador em DEBUG) -

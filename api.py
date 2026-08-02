@@ -29,7 +29,7 @@ from core import (CIDADES_POR_EMPRESA, FUSO_BRASIL, agora_br,
                   listar_chamados_historico, obter_agendamento,
                   obter_regiao_cidade, sugerir_agendamento, validar_dados)
 
-configurar_logging()
+configurar_logging(console=True)   # para `docker logs otrs_api` ser útil
 logger = logging.getLogger(__name__)
 
 app = FastAPI(

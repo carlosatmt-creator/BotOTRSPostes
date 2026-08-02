@@ -27,7 +27,8 @@ logger = logging.getLogger(__name__)
 
 
 def main():
-    configurar_logging()
+    # console=True: sem isso `docker logs otrs_executor` mostraria só o pip.
+    configurar_logging(console=True)
     logger.info("=" * 60)
     logger.info("Executor de agendamentos subindo como PROCESSO PRÓPRIO")
     logger.info(f"  intervalo do ciclo: {EXECUTOR_INTERVALO_S}s")
