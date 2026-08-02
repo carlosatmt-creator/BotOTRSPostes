@@ -5,6 +5,42 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.18.0] — 2026-08-02 — agendamento de chamados
+
+### Adicionado
+- **Agendar chamado para uma data/hora futura**, em vez de criar na hora. A notificação da troca costuma chegar com dias de antecedência, mas o chamado só faz sentido perto da obra.
+- Seletor **"Quando criar o chamado"** em *Detalhes do Chamado*: *Criar chamado agora* (padrão, comportamento de sempre) ou *Agendar chamado*.
+- **Sugestão automática**: D-1 da data da obra, na hora extraída do campo **Horário**. Os dois campos são editáveis — a sugestão é só um ponto de partida.
+- **Aba "🗓️ Agendados"** com contador no título, listando os pendentes com todos os dados, e permitindo **remarcar**, **cancelar** e **criar agora**. Vencidos aparecem destacados e já abertos.
+
+### Notas técnicas
+- `extrair_primeiro_horario()` lê o horário de um texto livre (o campo aceita "12:00 às 17:00", "08h", "Não informado", vazio). Dois cuidados que os testes cobrem: "primeiro" é **por posição no texto**, não por ordem dos padrões — em `"Das 8 às 17h"` o resultado é `08:00`, embora `17h` case com o padrão mais confiável; e hora inválida é descartada com a busca continuando, então `"25:00 e 12:00"` devolve `12:00`. Sem nada legível, cai em **07:00** e a tela avisa que o valor é padrão, não veio da notificação.
+- Hora "crua" (sem `:` nem `h`) só é aceita colada a um marcador de intervalo (`"Das 8 às 17"`). Exigir o marcador é o que evita casar com quantidade de postes ou pedaço de data.
+- Os anexos do agendamento vão para **`agendamentos_anexos/`**, fora de `temp_uploads/`. Aquele diretório é varrido a cada 24h e um agendamento para daqui a 10 dias perderia a foto da localização — seria o bug da v1.14.0 de volta por outro caminho. Coberto por teste que envelhece o arquivo em 10 dias e confirma que ele sobrevive.
+- Tabela `agendamentos` no **mesmo** `historico.db`, criada por `CREATE TABLE IF NOT EXISTS` (nunca recriando nada). Testado contra um banco antigo, só com a tabela `chamados` e dados: a tabela nova aparece e os registros existentes ficam intactos.
+- `executar_em` é gravado em **ISO-8601 com offset** (`2026-08-24T08:00:00-03:00`), que ordena e compara como texto — diferente do `DD/MM/YYYY HH:MM:SS` do histórico, que é formato de exibição.
+- `executar_agendamento()` é deliberadamente **livre de `st.*`**: além do botão "criar agora", quem vai chamá-la é o executor em segundo plano (etapa 3), que roda sem contexto de sessão do Streamlit. Ela revalida os dados na hora de executar (a cidade pode ter sido removida do `cidades.json` no meio do caminho), respeita a trava de automação e, se outra execução estiver em curso, **adia em vez de marcar erro**.
+- A `key` dos campos de agendamento carrega uma assinatura de `(data da obra + horário)`: enquanto elas não mudam, a edição manual do usuário permanece; quando mudam, a sugestão é recalculada. Mesmo idioma de key versionada que resolveu o bug do campo Horário na v1.2.0.
+
+### Executor em segundo plano
+- **Thread daemon** dentro do processo do Streamlit, acordando a cada 60s. Escolhida em vez de cron/systemd porque importar o `app.py` de fora dispara a UI inteira já no import — um agendador externo exigiria antes quebrar o monólito em módulos. O processo do Streamlit é o comando principal do container, então fica de pé continuamente e a thread vive junto.
+- **Recuperação ao subir**: o primeiro ciclo já trata o que venceu enquanto o bot esteve parado, aplicando a política de atraso.
+- **Log de auditoria** em uma linha por execução: `[executor] agendamento #N | previsto ... | real ... | atraso Xmin | resultado ... | pai ... | filho ...`.
+
+### Política de agendamento vencido
+- Venceu mas a **obra ainda não passou** → executa, registrando o atraso. O chamado continua útil para a equipe de campo.
+- Venceu e a **obra já passou** → não executa sozinho; vira **"pendente de revisão"** com o motivo gravado. Abrir chamado de troca de poste para obra já realizada gera trabalho inútil na fila da equipe, o que é pior que não abrir.
+
+### Corrigido
+- `use_container_width` trocado por `width="stretch"` nas 10 ocorrências. O parâmetro estava depreciado **com remoção marcada para 31/12/2025** — data já passada. Ainda funcionava na 1.58 de produção, mas o `requirements.txt` permite `streamlit<2.0.0` e o container reinstala as dependências a cada restart: uma versão que finalmente removesse o parâmetro quebraria as tabelas do Histórico e o editor de supervisores no primeiro restart. As assinaturas foram conferidas na 1.58 de produção antes da troca (`st.button`, `st.dataframe` e `st.data_editor` aceitam `width`).
+- Política de restart do container corrigida de `no` para `unless-stopped` (via `docker update`, sem recriar). O `docker-compose.yml` já declarava `unless-stopped`, mas o container em execução tinha `no` — mais um sintoma do drift de infra. Com agendamento isso deixou de ser detalhe: sem restart automático, um reboot do servidor deixaria os agendamentos sem disparar.
+
+### Notas técnicas do executor
+- **Reivindicação atômica** (`pendente → executando` por `UPDATE` condicional) antes de qualquer execução. Sem isso haveria janela para **chamado duplicado**: dois ciclos, ou o ciclo e o botão "criar agora", podem ler o mesmo agendamento pendente antes de qualquer um terminar — a trava de automação apenas serializa, e o segundo abriria o chamado de novo. Coberto por teste com duas threads disputando o mesmo agendamento, onde o robô é chamado uma única vez.
+- Se a trava de automação estiver ocupada, o agendamento **volta para pendente e é adiado**, em vez de virar erro — marcar erro perderia o chamado.
+- `destravar_execucoes_interrompidas()` devolve para `pendente` o que ficou preso em `executando` quando o processo morreu no meio. Roda só na subida, quando não pode haver execução real em curso. Vale porque só existe um container do app.
+- A thread sobe via `st.cache_resource` (uma vez por processo — uma flag de módulo seria zerada a cada rerun), com checagem adicional por nome de thread, para o caso de alguém limpar o cache pelo menu do Streamlit e acabar com dois executores.
+
 ## [1.17.0] — 2026-08-02
 
 ### Alterado

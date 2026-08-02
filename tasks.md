@@ -129,6 +129,23 @@
 - [x] Viabilidade ARM validada em hardware real (Ampere N1): fluxo completo do robô passou
 - [x] Descartado o falso-negativo da emulação QEMU (Chromium aborta sob `qemu-user`, não no ARM real)
 
+### Agendamento de chamados (v1.18.0)
+- [x] `extrair_primeiro_horario()` — lê o horário do texto livre da notificação, com fallback 07:00
+- [x] Seletor "Criar agora / Agendar" com sugestão D-1 e campos editáveis
+- [x] Validações: bloqueia passado, avisa (sem bloquear) agendamento após a obra, resumo com D-N real
+- [x] Tabela `agendamentos` no mesmo banco, com migração idempotente
+- [x] Anexos em `agendamentos_anexos/`, fora da varredura de 24h de `temp_uploads/`
+- [x] Aba "Agendados": remarcar, cancelar e criar agora
+- [x] Executor em thread daemon (60s), com recuperação de vencidos na subida
+- [x] Reivindicação atômica contra chamado duplicado
+- [x] Política de vencido: executa se a obra não passou; senão vai para revisão
+- [x] Log de auditoria por execução (previsto, real, atraso, resultado, números)
+- [ ] Testar o disparo automático criando um chamado real no OTRS (só o caminho até o robô foi exercitado)
+
+### Higiene (v1.18.0)
+- [x] `use_container_width` → `width="stretch"` (parâmetro depreciado com remoção já vencida)
+- [x] Política de restart do container corrigida para `unless-stopped`
+
 ## 🔜 Backlog
 
 

@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import uuid
 import base64
 import hashlib
@@ -283,6 +284,75 @@ EXTENSOES_IMAGEM = (".png", ".jpg", ".jpeg")
 
 def eh_imagem(caminho):
     return os.path.splitext(caminho or "")[1].lower() in EXTENSOES_IMAGEM
+
+# --- LEITURA DO HORÁRIO INFORMADO NA NOTIFICAÇÃO ---
+# O campo "Horário" é texto livre de propósito: a notificação da troca de postes
+# chega em formatos que variam muito ("12:00 às 17:00", "08h", "Não informado",
+# vazio). Para sugerir a hora do agendamento precisamos extrair daí um horário
+# utilizável, sem nunca falhar - na pior hipótese cai no padrão.
+HORARIO_AGENDAMENTO_PADRAO = "07:00"
+
+# 1) Horário com separador explícito: "12:00", "08h", "17h30", "8:5".
+_RE_HORA_COM_SEPARADOR = re.compile(r"(\d{1,2})\s*(?::|h)\s*(\d{1,2})?", re.IGNORECASE)
+# 2) Hora "crua", sem separador, aceita SÓ quando colada a um marcador de
+#    intervalo ("Das 8 às 17"). Exigir o marcador é o que impede casar com
+#    quantidade de postes ou pedaço de data, que também são números soltos.
+#    O lookbehind evita pegar o "00" de "12:00 às 17:00" como se fosse a hora.
+_RE_HORA_EM_INTERVALO = re.compile(
+    r"(?<![\d:h])(\d{1,2})\s*(?:às|as|até|ate|[-–—])\s*\d{1,2}", re.IGNORECASE
+)
+
+def extrair_primeiro_horario(texto, padrao=HORARIO_AGENDAMENTO_PADRAO):
+    """Extrai o PRIMEIRO horário válido de um texto livre, normalizado em HH:MM.
+
+    "Primeiro" é por posição no texto, não por ordem dos padrões: em
+    "Das 8 às 17h" o horário que interessa é o 8, mesmo o "17h" sendo o que
+    casa com o padrão mais confiável. Hora fora de 0-23 (ou minuto fora de
+    0-59) é descartada e a busca continua, então "25:00 e 12:00" devolve 12:00.
+    Sem nada aproveitável, devolve `padrao` em vez de levantar erro - quem
+    chama está apenas sugerindo um valor que o usuário ainda pode editar.
+    """
+    t = (texto or "").strip()
+    if not t:
+        return padrao
+    candidatos = []
+    for m in _RE_HORA_COM_SEPARADOR.finditer(t):
+        candidatos.append((m.start(), int(m.group(1)), int(m.group(2) or 0)))
+    for m in _RE_HORA_EM_INTERVALO.finditer(t):
+        candidatos.append((m.start(), int(m.group(1)), 0))
+    for _pos, hora, minuto in sorted(candidatos):
+        if 0 <= hora <= 23 and 0 <= minuto <= 59:
+            return f"{hora:02d}:{minuto:02d}"
+    return padrao
+
+def sugerir_agendamento(data_obra, horario_texto):
+    """Sugere quando criar o chamado: D-1 da obra, na hora lida da notificação.
+
+    Devolve `(data, hora, horario_lido)`. `horario_lido` é None quando não deu
+    para extrair nada do texto e a hora veio do padrão - a tela usa isso para
+    avisar que o valor é um chute, não algo que estava na notificação.
+    """
+    lido = extrair_primeiro_horario(horario_texto, padrao=None)
+    hora = datetime.strptime(lido or HORARIO_AGENDAMENTO_PADRAO, "%H:%M").time()
+    return data_obra - timedelta(days=1), hora, lido
+
+def descrever_distancia_da_obra(data_agendamento, data_obra):
+    """'D-1', 'D-3', 'no mesmo dia' ou 'D+2' — para o resumo não mentir.
+
+    O padrão sugerido é D-1, mas o campo é editável; escrever "D-1" fixo no
+    resumo estaria errado assim que o usuário mudasse a data.
+    """
+    dias = (data_obra - data_agendamento).days
+    if dias > 0:
+        return f"D-{dias}"
+    if dias == 0:
+        return "no mesmo dia"
+    return f"D+{abs(dias)}"
+
+# Rótulos do seletor "quando criar". Ficam como constantes porque o texto é
+# comparado para decidir o fluxo - literal repetido aqui viraria bug silencioso.
+MODO_CRIAR_AGORA = "▶️ Criar chamado agora"
+MODO_AGENDAR = "🗓️ Agendar chamado"
 
 CHANGELOG_PATH = os.path.join(BASE_DIR, "CHANGELOG.md")
 
@@ -651,6 +721,278 @@ def atualizar_status_no_historico(mapa_estados):
                 )
                 alterados += cur.rowcount
     return alterados
+
+# --- AGENDAMENTO DE CHAMADOS ---
+# A notificação da troca chega com dias de antecedência, mas o chamado só faz
+# sentido perto da obra. Aqui ficam a persistência do agendamento e a execução
+# de um agendamento já gravado. Mora no MESMO banco do histórico (logs/, que é
+# o diretório do bind mount e portanto sobrevive a restart do container).
+#
+# `_conexao_agendamentos()` é separada de `_conexao_historico()` de propósito:
+# são tabelas independentes e não vale a pena mexer numa função que já roda em
+# produção com dados reais. As duas abrem o mesmo arquivo .db, o que o SQLite
+# resolve sem problema.
+AGENDAMENTOS_ANEXOS_DIR = os.path.join(BASE_DIR, "agendamentos_anexos")
+
+# Diretório PRÓPRIO, fora de temp_uploads/: aquele é varrido a cada 24h
+# (limpar_uploads_antigos) e um agendamento para daqui a 10 dias perderia a
+# foto da localização - exatamente o bug que a v1.14.0 corrigiu, ressuscitado
+# por outro caminho. Aqui os anexos só somem quando o agendamento termina.
+AG_PENDENTE = "pendente"
+AG_EXECUTANDO = "executando"    # reivindicado por alguém; ninguém mais pega
+AG_EXECUTADO = "executado"
+AG_ERRO = "erro"
+AG_CANCELADO = "cancelado"
+AG_REVISAO = "revisao"          # venceu depois da obra: não executa sozinho
+AG_STATUS_ABERTOS = (AG_PENDENTE, AG_REVISAO, AG_EXECUTANDO)
+
+def _conexao_agendamentos():
+    conn = sqlite3.connect(HISTORICO_DB_PATH)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS agendamentos (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            criado_em TEXT NOT NULL,
+            executar_em TEXT NOT NULL,
+            status TEXT NOT NULL,
+            dados_json TEXT NOT NULL,
+            arquivos_json TEXT,
+            enviar_whats INTEGER DEFAULT 0,
+            data_obra TEXT,
+            tentativas INTEGER DEFAULT 0,
+            ultimo_erro TEXT,
+            executado_em TEXT,
+            chamado_pai TEXT,
+            chamado_filho TEXT
+        )
+    """)
+    return conn
+
+def _iso_br(dt):
+    """Carimbo ISO-8601 com offset fixo -03:00, ordenável como texto.
+
+    O histórico grava "DD/MM/YYYY HH:MM:SS", que é formato de exibição e não
+    serve para comparar/ordenar. Como o offset é sempre o mesmo, comparação
+    lexicográfica de string equivale a comparação cronológica.
+    """
+    return dt.astimezone(FUSO_BRASIL).isoformat(timespec="seconds")
+
+def criar_agendamento(executar_em, dados, arquivos, enviar_whats, data_obra):
+    """Grava um agendamento pendente. Devolve o id criado.
+
+    Os anexos são MOVIDOS de temp_uploads/ para agendamentos_anexos/ - se
+    ficassem no temporário, a varredura de 24h os apagaria antes da hora.
+    """
+    os.makedirs(AGENDAMENTOS_ANEXOS_DIR, exist_ok=True)
+    guardados = []
+    for origem in (arquivos or []):
+        try:
+            destino = os.path.join(AGENDAMENTOS_ANEXOS_DIR, os.path.basename(origem))
+            os.replace(origem, destino)   # mesmo filesystem (ambos sob BASE_DIR)
+            guardados.append(destino)
+        except OSError as e:
+            logger.warning(f"Não consegui guardar o anexo {origem} do agendamento: {e}")
+
+    dados_sem_arquivos = {k: v for k, v in dados.items() if k != "arquivos"}
+    with _conexao_agendamentos() as conn:
+        cur = conn.execute(
+            "INSERT INTO agendamentos (criado_em, executar_em, status, dados_json,"
+            " arquivos_json, enviar_whats, data_obra) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (_iso_br(agora_br()), _iso_br(executar_em), AG_PENDENTE,
+             json.dumps(dados_sem_arquivos, ensure_ascii=False),
+             json.dumps(guardados, ensure_ascii=False), 1 if enviar_whats else 0, data_obra),
+        )
+        novo_id = cur.lastrowid
+    logger.info(
+        f"Agendamento #{novo_id} criado para {executar_em.strftime('%d/%m/%Y %H:%M')} "
+        f"({dados.get('cidade')}/{dados.get('empresa')}, obra em {data_obra}, "
+        f"{len(guardados)} anexo(s))"
+    )
+    return novo_id
+
+def listar_agendamentos(somente_abertos=False):
+    with _conexao_agendamentos() as conn:
+        conn.row_factory = sqlite3.Row
+        sql = "SELECT * FROM agendamentos"
+        if somente_abertos:
+            marcadores = ",".join("?" * len(AG_STATUS_ABERTOS))
+            sql += f" WHERE status IN ({marcadores})"
+        sql += " ORDER BY executar_em ASC"
+        cur = conn.execute(sql, AG_STATUS_ABERTOS if somente_abertos else ())
+        return [dict(r) for r in cur.fetchall()]
+
+def obter_agendamento(ag_id):
+    with _conexao_agendamentos() as conn:
+        conn.row_factory = sqlite3.Row
+        cur = conn.execute("SELECT * FROM agendamentos WHERE id = ?", (ag_id,))
+        linha = cur.fetchone()
+        return dict(linha) if linha else None
+
+def atualizar_datahora_agendamento(ag_id, novo_dt):
+    """Reagenda. Só mexe no que ainda está em aberto, para não 'ressuscitar'
+    um agendamento já executado ou cancelado."""
+    marcadores = ",".join("?" * len(AG_STATUS_ABERTOS))
+    with _conexao_agendamentos() as conn:
+        cur = conn.execute(
+            f"UPDATE agendamentos SET executar_em = ?, status = ? WHERE id = ?"
+            f" AND status IN ({marcadores})",
+            (_iso_br(novo_dt), AG_PENDENTE, ag_id, *AG_STATUS_ABERTOS),
+        )
+        return cur.rowcount > 0
+
+def cancelar_agendamento(ag_id):
+    marcadores = ",".join("?" * len(AG_STATUS_ABERTOS))
+    with _conexao_agendamentos() as conn:
+        cur = conn.execute(
+            f"UPDATE agendamentos SET status = ? WHERE id = ? AND status IN ({marcadores})",
+            (AG_CANCELADO, ag_id, *AG_STATUS_ABERTOS),
+        )
+        cancelou = cur.rowcount > 0
+    if cancelou:
+        _remover_anexos_agendamento(ag_id)
+        logger.info(f"Agendamento #{ag_id} cancelado.")
+    return cancelou
+
+def _finalizar_agendamento(ag_id, status, chamado_pai=None, chamado_filho=None, erro=None):
+    with _conexao_agendamentos() as conn:
+        conn.execute(
+            "UPDATE agendamentos SET status = ?, executado_em = ?, chamado_pai = ?,"
+            " chamado_filho = ?, ultimo_erro = ?, tentativas = tentativas + 1 WHERE id = ?",
+            (status, _iso_br(agora_br()), chamado_pai, chamado_filho, erro, ag_id),
+        )
+
+def _remover_anexos_agendamento(ag_id):
+    """Apaga os arquivos de um agendamento encerrado (executado/cancelado)."""
+    ag = obter_agendamento(ag_id)
+    if not ag:
+        return
+    for caminho in json.loads(ag.get("arquivos_json") or "[]"):
+        try:
+            if os.path.isfile(caminho):
+                os.remove(caminho)
+        except OSError:
+            pass
+
+def _fim_do_dia_obra(data_obra_txt):
+    """Último instante da data da obra ('DD/MM/YYYY'). None se não der para ler."""
+    try:
+        d = datetime.strptime(data_obra_txt, "%d/%m/%Y").date()
+    except (ValueError, TypeError):
+        return None
+    return datetime.combine(d, datetime.max.time()).replace(tzinfo=FUSO_BRASIL)
+
+def agendamentos_a_executar(agora=None):
+    """Separa os vencidos em (executar, revisar), aplicando a política de atraso.
+
+    O bot pode estar parado na hora marcada (container reiniciado, servidor
+    desligado), então na volta é preciso decidir o que fazer com o que passou:
+
+    - venceu mas a OBRA ainda não passou -> executa, registrando o atraso. O
+      chamado continua útil para a equipe de campo.
+    - venceu e a obra JÁ passou -> não executa sozinho; vira "pendente de
+      revisão". Abrir chamado de troca de poste para obra que já aconteceu
+      gera trabalho inútil na fila da equipe, o que é pior que não abrir.
+
+    Quando a data da obra não é legível, o critério de desempate é executar -
+    é o comportamento que o operador pediu ao agendar.
+    """
+    agora = agora or agora_br()
+    executar, revisar = [], []
+    for ag in listar_agendamentos(somente_abertos=True):
+        if ag["status"] != AG_PENDENTE:
+            continue  # já está em revisão, aguardando decisão humana
+        try:
+            if datetime.fromisoformat(ag["executar_em"]) > agora:
+                continue  # ainda não chegou a hora
+        except (ValueError, TypeError):
+            logger.warning(f"Agendamento #{ag['id']} com executar_em inválido; mandando para revisão.")
+            revisar.append(ag)
+            continue
+        limite = _fim_do_dia_obra(ag.get("data_obra"))
+        (revisar if (limite and agora > limite) else executar).append(ag)
+    return executar, revisar
+
+def reivindicar_agendamento(ag_id):
+    """Marca como 'executando' e devolve True só para quem conseguiu primeiro.
+
+    Sem isso haveria janela para chamado DUPLICADO: dois ciclos do executor (ou
+    o executor e o botão "criar agora") podem ler o mesmo agendamento pendente
+    antes de qualquer um terminar. A trava de automação só serializa - o
+    segundo esperaria e abriria o chamado de novo. O UPDATE condicional resolve
+    porque o SQLite garante atomicidade dele.
+
+    Aceita sair de 'revisao' também: ali é o operador forçando de propósito.
+    """
+    with _conexao_agendamentos() as conn:
+        cur = conn.execute(
+            "UPDATE agendamentos SET status = ? WHERE id = ? AND status IN (?, ?)",
+            (AG_EXECUTANDO, ag_id, AG_PENDENTE, AG_REVISAO),
+        )
+        return cur.rowcount > 0
+
+def devolver_agendamento_para_pendente(ag_id):
+    """Desfaz a reivindicação quando a execução não chegou a começar."""
+    with _conexao_agendamentos() as conn:
+        conn.execute(
+            "UPDATE agendamentos SET status = ? WHERE id = ? AND status = ?",
+            (AG_PENDENTE, ag_id, AG_EXECUTANDO),
+        )
+
+def destravar_execucoes_interrompidas():
+    """Devolve para 'pendente' o que ficou preso em 'executando'.
+
+    Roda uma vez, na subida do processo: se há registro em 'executando' nesse
+    momento, é porque o processo anterior morreu no meio (container reiniciado,
+    queda do servidor) - não existe execução de verdade em andamento. Vale
+    porque só há um container do app; com mais de um, isto precisaria de dono
+    e expiração, como a trava de automação.
+    """
+    with _conexao_agendamentos() as conn:
+        cur = conn.execute(
+            "UPDATE agendamentos SET status = ? WHERE status = ?", (AG_PENDENTE, AG_EXECUTANDO)
+        )
+        if cur.rowcount:
+            logger.warning(
+                f"{cur.rowcount} agendamento(s) presos em '{AG_EXECUTANDO}' de uma execução "
+                f"interrompida foram devolvidos para '{AG_PENDENTE}'."
+            )
+        return cur.rowcount
+
+def marcar_para_revisao(ag_id, motivo):
+    with _conexao_agendamentos() as conn:
+        conn.execute(
+            "UPDATE agendamentos SET status = ?, ultimo_erro = ? WHERE id = ? AND status = ?",
+            (AG_REVISAO, motivo, ag_id, AG_PENDENTE),
+        )
+    logger.warning(f"Agendamento #{ag_id} marcado para revisão: {motivo}")
+
+def limpar_anexos_agendamentos_orfaos():
+    """Remove arquivos de agendamentos_anexos/ que ninguém mais referencia.
+
+    Rede de segurança para restos de agendamento encerrado cuja limpeza falhou.
+    Só apaga o que NÃO está referenciado por agendamento em aberto - por isso
+    não tem prazo em horas, diferente da varredura de temp_uploads/.
+    """
+    removidos = 0
+    try:
+        if not os.path.isdir(AGENDAMENTOS_ANEXOS_DIR):
+            return 0
+        em_uso = set()
+        for ag in listar_agendamentos(somente_abertos=True):
+            for caminho in json.loads(ag.get("arquivos_json") or "[]"):
+                em_uso.add(os.path.basename(caminho))
+        for nome in os.listdir(AGENDAMENTOS_ANEXOS_DIR):
+            if nome in em_uso:
+                continue
+            try:
+                caminho = os.path.join(AGENDAMENTOS_ANEXOS_DIR, nome)
+                if os.path.isfile(caminho):
+                    os.remove(caminho)
+                    removidos += 1
+            except OSError:
+                continue
+    except Exception:
+        pass  # limpeza nunca pode impedir o app de iniciar
+    return removidos
 
 # --- NOTIFICAÇÃO VIA WHATSAPP (Evolution GO) ---
 # Recurso experimental (checkbox "Enviar chamado via Whatsapp"): avisa um
@@ -1573,6 +1915,166 @@ class OTRSRobot:
                 try: self.driver.quit()
                 except Exception: pass
 
+def executar_agendamento(config, ag, status_cb=None):
+    """Roda o robô para um agendamento já gravado. Devolve (sucesso, pai, filho).
+
+    Deliberadamente SEM nenhum `st.*`: além do botão "criar agora", quem vai
+    chamar isto é o executor em segundo plano (etapa 3), que roda numa thread
+    sem contexto de sessão do Streamlit - qualquer chamada de UI aqui quebraria.
+    Erros são capturados e viram status no banco, nunca exceção para quem chama.
+    """
+    def avisar(msg):
+        logger.info(f"[agendamento #{ag['id']}] {msg}")
+        if status_cb:
+            try:
+                status_cb(msg)
+            except Exception:
+                pass
+
+    # Reivindica ANTES de qualquer coisa: é o que impede o executor e o botão
+    # "criar agora" de abrirem o mesmo chamado duas vezes.
+    if not reivindicar_agendamento(ag["id"]):
+        avisar("⏭️ Já foi reivindicado por outra execução; ignorando.")
+        return False, None, None
+
+    dados = json.loads(ag["dados_json"])
+    dados["arquivos"] = [c for c in json.loads(ag.get("arquivos_json") or "[]") if os.path.isfile(c)]
+
+    faltando = len(json.loads(ag.get("arquivos_json") or "[]")) - len(dados["arquivos"])
+    if faltando:
+        # Não aborta: chamado sem foto ainda é melhor que chamado nenhum, mas
+        # tem que ficar registrado - a equipe de campo depende da localização.
+        avisar(f"⚠️ {faltando} anexo(s) do agendamento não estão mais em disco; seguindo sem eles.")
+
+    # Revalida AGORA, não só na hora de agendar: entre o cadastro e a execução
+    # a cidade pode ter sido removida do cidades.json pela aba Configurações, e
+    # aí o chamado iria para a fila errada (ou falharia no meio do caminho).
+    erros = validar_dados(dados)
+    if erros:
+        msg = "; ".join(erros)
+        avisar(f"❌ Validação falhou na hora de executar: {msg}")
+        _finalizar_agendamento(ag["id"], AG_ERRO, erro=f"Validação: {msg}")
+        return False, None, None
+
+    lock_obtido, dono = adquirir_lock_automacao(quem=f"agendamento #{ag['id']}")
+    if not lock_obtido:
+        # Não é erro: outra automação está rodando. Fica pendente e tenta
+        # de novo no próximo ciclo - marcar como erro aqui perderia o chamado.
+        quem_esta = (dono or {}).get("quem", "desconhecido")
+        avisar(f"⏳ Outra automação em andamento ({quem_esta}); adiando este agendamento.")
+        # Volta para pendente: a execução nem começou, e sem isso o agendamento
+        # ficaria preso em "executando" até o próximo restart do processo.
+        devolver_agendamento_para_pendente(ag["id"])
+        return False, None, None
+
+    try:
+        robot = OTRSRobot(config, status_callback=avisar)
+        sucesso, chamado_pai, chamado_filho = robot.executar(dados)
+
+        if sucesso:
+            salvar_chamado_historico(dados.get("assunto"), chamado_pai, chamado_filho)
+            if ag.get("enviar_whats"):
+                # Antes de apagar os anexos: é a única janela em que os
+                # arquivos ainda existem em disco. Best-effort, como sempre.
+                notificar_supervisor_whatsapp(
+                    config, dados, chamado_filho, dados["arquivos"], status_cb=avisar,
+                )
+            _finalizar_agendamento(ag["id"], AG_EXECUTADO, chamado_pai, chamado_filho)
+            _remover_anexos_agendamento(ag["id"])
+            avisar(f"✅ Chamados criados — pai {chamado_pai}, filho {chamado_filho}.")
+        elif chamado_pai:
+            # Falhou DEPOIS de criar o pai: o chamado existe no OTRS e não pode
+            # ficar invisível (mesma regra do fluxo manual, v1.8.0).
+            salvar_chamado_historico(dados.get("assunto"), chamado_pai, None)
+            _finalizar_agendamento(ag["id"], AG_ERRO, chamado_pai, None,
+                                   erro="Falhou após criar o chamado pai (sem filho)")
+            avisar(f"❌ Falhou após criar o pai {chamado_pai}; registrado no histórico sem filho.")
+        else:
+            _finalizar_agendamento(ag["id"], AG_ERRO, erro="A automação falhou (ver log)")
+            avisar("❌ A automação falhou.")
+        return sucesso, chamado_pai, chamado_filho
+    except Exception as e:
+        logger.exception(f"[agendamento #{ag['id']}] erro inesperado")
+        _finalizar_agendamento(ag["id"], AG_ERRO, erro=f"{type(e).__name__}: {e}")
+        return False, None, None
+    finally:
+        liberar_lock_automacao()
+
+# --- EXECUTOR EM SEGUNDO PLANO ---
+# Thread daemon dentro do próprio processo do Streamlit. Escolhida em vez de
+# cron/systemd porque importar este arquivo de fora dispara a UI inteira
+# (st.set_page_config, construção das abas) já no import: um agendador externo
+# exigiria antes quebrar o monólito em módulos, refatoração grande e arriscada.
+# O processo do Streamlit fica de pé continuamente (é o comando principal do
+# container), então a thread vive junto.
+#
+# O preço é depender do container estar rodando: se ele cair, nada dispara até
+# subir de novo - por isso a recuperação de vencidos no arranque. Vale conferir
+# que a política de restart do container é `unless-stopped`.
+EXECUTOR_INTERVALO_S = 60
+EXECUTOR_NOME_THREAD = "executor-agendamentos"
+
+def _ciclo_executor(config):
+    """Um passo: manda para revisão o que expirou e executa o que está na hora."""
+    executar, revisar = agendamentos_a_executar()
+
+    for ag in revisar:
+        marcar_para_revisao(
+            ag["id"],
+            f"Venceu em {ag['executar_em']} e a obra ({ag.get('data_obra')}) já passou.",
+        )
+
+    for ag in executar:
+        previsto = datetime.fromisoformat(ag["executar_em"])
+        inicio = agora_br()
+        atraso_min = int((inicio - previsto).total_seconds() // 60)
+        sucesso, pai, filho = executar_agendamento(config, ag)
+        # Log de auditoria numa linha só: previsto, real, atraso e desfecho.
+        # É por aqui que se investiga um agendamento que não saiu como esperado.
+        atual = obter_agendamento(ag["id"]) or {}
+        resultado = "OK" if sucesso else f"FALHOU ({atual.get('ultimo_erro') or 'adiado'})"
+        logger.info(
+            f"[executor] agendamento #{ag['id']} | previsto {previsto.strftime('%d/%m/%Y %H:%M')} "
+            f"| real {inicio.strftime('%d/%m/%Y %H:%M')} | atraso {atraso_min}min "
+            f"| resultado {resultado} | pai {pai or '-'} | filho {filho or '-'}"
+        )
+    return len(executar), len(revisar)
+
+def _loop_executor(config):
+    logger.info(f"Executor de agendamentos iniciado (ciclo de {EXECUTOR_INTERVALO_S}s).")
+    while True:
+        try:
+            _ciclo_executor(config)
+        except Exception:
+            # Nunca deixar a thread morrer: se ela cair, os agendamentos param
+            # de disparar silenciosamente, que é o pior desfecho possível.
+            logger.exception("[executor] erro no ciclo; seguindo para o próximo.")
+        time.sleep(EXECUTOR_INTERVALO_S)
+
+@st.cache_resource(show_spinner=False)
+def iniciar_executor_agendamentos(_config):
+    """Sobe a thread do executor uma única vez por processo.
+
+    `cache_resource` é o que garante o "uma vez": o Streamlit reexecuta este
+    arquivo inteiro a cada interação, então uma flag de módulo seria zerada a
+    cada rerun. O parâmetro vai com underscore porque o ConfigManager não é
+    hasheável e o Streamlit não deve tentar usá-lo como chave de cache.
+
+    A checagem por nome é rede de segurança: limpar o cache pelo menu do
+    Streamlit reexecutaria esta função, e duas threads dobrariam as execuções.
+    """
+    if any(t.name == EXECUTOR_NOME_THREAD and t.is_alive() for t in threading.enumerate()):
+        logger.info("Executor de agendamentos já estava rodando; não subi outro.")
+        return None
+
+    destravar_execucoes_interrompidas()
+
+    t = threading.Thread(
+        target=_loop_executor, args=(_config,), name=EXECUTOR_NOME_THREAD, daemon=True
+    )
+    t.start()
+    return t
+
 # ==============================================================================
 # 3. INTERFACE WEB INTERATIVA (STREAMLIT NATIVO)
 # ==============================================================================
@@ -1602,10 +2104,30 @@ if st.session_state.get("_ultimo_sucesso_msg"):
     st.toast(st.session_state.pop("_ultimo_sucesso_msg"), icon="🎉")
 
 st.title("🔧 SOLICITAÇÃO DE POSTES")
-st.caption("Automação OTRS — Postes v1.16.0")
+st.caption("Automação OTRS — Postes v1.18.0")
 
-tab_solicitacao, tab_historico, tab_config, tab_changelog = st.tabs(
-    ["📝 Formulário de Solicitação", "📜 Histórico", "⚙️ Configurações", "🗒️ Changelog"]
+# Rede de segurança para anexos de agendamentos encerrados cuja limpeza falhou.
+# Não pode entrar no bloco de inicialização lá do topo (o `if not
+# root_logger.handlers`), porque naquele ponto estas funções ainda não existem.
+# `cache_resource` garante 1x por processo, e não a cada rerun do Streamlit.
+@st.cache_resource(show_spinner=False)
+def _limpeza_inicial_agendamentos():
+    removidos = limpar_anexos_agendamentos_orfaos()
+    if removidos:
+        logger.info(f"🧹 {removidos} anexo(s) órfão(s) de agendamento removido(s).")
+    return removidos
+
+_limpeza_inicial_agendamentos()
+
+# Sobe o executor em segundo plano. Precisa vir depois do config_mgr existir e,
+# como é `cache_resource`, roda uma vez por processo mesmo com os reruns.
+iniciar_executor_agendamentos(config_mgr)
+
+_qtd_agendados = len(listar_agendamentos(somente_abertos=True))
+tab_solicitacao, tab_agendados, tab_historico, tab_config, tab_changelog = st.tabs(
+    ["📝 Formulário de Solicitação",
+     f"🗓️ Agendados ({_qtd_agendados})" if _qtd_agendados else "🗓️ Agendados",
+     "📜 Histórico", "⚙️ Configurações", "🗒️ Changelog"]
 )
 
 with tab_solicitacao:
@@ -1657,6 +2179,74 @@ with tab_solicitacao:
 
     st.markdown("---")
     st.markdown("### 📱 Detalhes do Chamado")
+
+    # --- QUANDO CRIAR: agora (comportamento de sempre) ou agendado ---
+    # A notificação da troca costuma chegar com dias de antecedência, mas o
+    # chamado só faz sentido perto da obra. Agendar evita abrir cedo demais.
+    modo_criacao = st.radio(
+        "Quando criar o chamado:",
+        [MODO_CRIAR_AGORA, MODO_AGENDAR],
+        horizontal=True,
+        key=f"modo_criacao_{_form_versao}",
+    )
+    agendar = modo_criacao == MODO_AGENDAR
+    agendamento_dt, agendamento_valido = None, False
+
+    if agendar:
+        data_obra = data_input
+        sug_data, sug_hora, horario_lido = sugerir_agendamento(data_obra, horario_sel)
+
+        # A `key` carrega uma assinatura da ORIGEM da sugestão (data da obra +
+        # campo Horário). Enquanto essas duas não mudam, a key é estável e o
+        # que o usuário digitar aqui permanece. Se ele voltar e alterar a data
+        # da obra ou o horário, a key muda, o widget nasce de novo e a sugestão
+        # é recalculada - que é o esperado, já que ela deriva desses campos.
+        # (Mesmo mecanismo de key versionada usado no reset do formulário.)
+        _assin = hashlib.md5(f"{data_sel}|{horario_sel}".encode()).hexdigest()[:8]
+
+        col_ag1, col_ag2 = st.columns(2)
+        with col_ag1:
+            data_ag = st.date_input(
+                "Data do agendamento:", sug_data, format="DD/MM/YYYY",
+                key=f"agendar_data_{_form_versao}_{_assin}",
+            )
+        with col_ag2:
+            # step de 1 minuto: o padrão do Streamlit é 15 min e impediria
+            # gravar horários como 12:29, que aparecem nas notificações.
+            hora_ag = st.time_input(
+                "Hora do agendamento:", sug_hora, step=timedelta(minutes=1),
+                key=f"agendar_hora_{_form_versao}_{_assin}",
+            )
+
+        if horario_lido:
+            st.caption(f"⏰ Hora sugerida a partir do campo **Horário** (“{horario_sel}” → {horario_lido}).")
+        else:
+            st.caption(
+                f"⏰ Não foi possível ler um horário em “{horario_sel}” — "
+                f"sugerindo o padrão **{HORARIO_AGENDAMENTO_PADRAO}**. Ajuste se precisar."
+            )
+
+        agendamento_dt = datetime.combine(data_ag, hora_ag).replace(tzinfo=FUSO_BRASIL)
+        distancia = descrever_distancia_da_obra(data_ag, data_obra)
+
+        if agendamento_dt <= agora_br():
+            st.error(
+                f"⛔ O agendamento está no passado ({agendamento_dt.strftime('%d/%m/%Y às %H:%M')}). "
+                f"Escolha uma data e hora futuras — agora são {agora_br().strftime('%d/%m/%Y %H:%M')}."
+            )
+        else:
+            agendamento_valido = True
+            if data_ag > data_obra:
+                st.warning(
+                    f"⚠️ O agendamento ({data_ag.strftime('%d/%m/%Y')}) cai **depois** da troca de "
+                    f"postes ({data_obra.strftime('%d/%m/%Y')}). Dá para continuar, mas o chamado "
+                    f"nasceria com a obra já realizada."
+                )
+            st.info(
+                f"📅 Chamado será criado em **{agendamento_dt.strftime('%d/%m/%Y')} às "
+                f"{agendamento_dt.strftime('%H:%M')}** ({distancia} da troca de postes em "
+                f"{data_obra.strftime('%d/%m/%Y')})."
+            )
 
     origem_sel = st.radio("Origem da Solicitação:", ["💬 Grupo WhatsApp", "📧 E-mail"], horizontal=True, key=f"origem_sel_{_form_versao}")
 
@@ -1711,25 +2301,40 @@ with tab_solicitacao:
     # Caixa dinâmica de log em tempo real
     status_container = st.empty()
     
-    if st.button("▶ INICIAR AUTOMAÇÃO", type="primary", use_container_width=True):
+    if st.button("🗓️ AGENDAR CHAMADO" if agendar else "▶ INICIAR AUTOMAÇÃO",
+                 type="primary", width="stretch"):
         dados_input = {
             "empresa": empresa_sel, "assunto": assunto_sel, "texto": texto_sel,
             "localizacao": local_sel, "cidade": cidade_sel, "regiao": regiao_sel,
             "data": data_sel, "qtd_postes": qtd_postes_sel, "horario": horario_sel,
             "arquivos": caminhos_temporarios
         }
-        
+
         erros_validacao = validar_dados(dados_input)
         lock_obtido, dono_atual, sucesso = False, None, False
         if erros_validacao:
             st.error(f"Por favor, corrija os erros de validação antes de prosseguir:\n\n" + "\n".join([f"- {e}" for e in erros_validacao]))
+        elif agendar:
+            if not agendamento_valido:
+                st.error("⛔ Corrija a data/hora do agendamento antes de continuar.")
+            else:
+                novo_id = criar_agendamento(
+                    agendamento_dt, dados_input, caminhos_temporarios,
+                    enviar_whats, dados_input["data"],
+                )
+                st.session_state["_resetar_formulario"] = True
+                st.session_state["_ultimo_sucesso_msg"] = (
+                    f"Agendamento #{novo_id} salvo para "
+                    f"{agendamento_dt.strftime('%d/%m/%Y às %H:%M')}"
+                )
+                st.rerun()
         else:
             # Só uma automação por vez: cada execução sobe um Chrome inteiro e
             # usa a mesma sessão do OTRS. Dois operadores clicando junto
             # derrubariam o servidor ou embaralhariam os chamados.
             lock_obtido, dono_atual = adquirir_lock_automacao()
 
-        if not erros_validacao and not lock_obtido:
+        if not erros_validacao and not agendar and not lock_obtido:
             desde = ""
             try:
                 desde = datetime.fromisoformat(dono_atual["inicio"]).strftime("%H:%M:%S")
@@ -1742,7 +2347,7 @@ with tab_solicitacao:
                 + ".\n\nEspere ela terminar antes de iniciar outra — o robô abre um navegador "
                   "por execução e duas ao mesmo tempo atrapalham uma à outra."
             )
-        elif not erros_validacao:
+        elif not erros_validacao and not agendar:
             try:
                 with st.spinner("Executando robô OTRS... Acompanhe o log abaixo:"):
                     # Passa a caixinha de log diretamente como callback
@@ -1793,6 +2398,140 @@ with tab_solicitacao:
                     f"Chamados criados! Pai: {chamado_pai or '?'} / Filho: {chamado_filho or '?'}"
                 )
                 st.rerun()
+
+with tab_agendados:
+    st.markdown("### 🗓️ Chamados Agendados")
+
+    _ROTULO_STATUS = {
+        AG_PENDENTE: "⏳ Pendente", AG_EXECUTANDO: "🤖 Executando agora",
+        AG_EXECUTADO: "✅ Executado", AG_ERRO: "❌ Erro",
+        AG_CANCELADO: "🚫 Cancelado", AG_REVISAO: "⚠️ Pendente de revisão",
+    }
+
+    def _fmt_dt(iso):
+        try:
+            return datetime.fromisoformat(iso).strftime("%d/%m/%Y %H:%M")
+        except (ValueError, TypeError):
+            return iso or "—"
+
+    abertos = listar_agendamentos(somente_abertos=True)
+
+    if not abertos:
+        st.info(
+            "Nenhum chamado agendado no momento. Para criar um, use o **Formulário de "
+            "Solicitação** e escolha *🗓️ Agendar chamado* em “Quando criar o chamado”."
+        )
+    else:
+        st.caption(f"{len(abertos)} agendamento(s) aguardando execução.")
+
+    for ag in abertos:
+        dados = json.loads(ag["dados_json"])
+        anexos = json.loads(ag.get("arquivos_json") or "[]")
+        quando = datetime.fromisoformat(ag["executar_em"])
+        atrasado = quando < agora_br()
+
+        titulo = (
+            f"{'🔴' if atrasado else '⏳'} #{ag['id']} — {_fmt_dt(ag['executar_em'])} — "
+            f"{dados.get('cidade', '?')} ({dados.get('empresa', '?')}) — obra em {ag.get('data_obra', '?')}"
+        )
+        with st.expander(titulo, expanded=atrasado):
+            if atrasado:
+                st.warning(
+                    f"⚠️ Este agendamento já venceu (era para "
+                    f"{_fmt_dt(ag['executar_em'])}) e ainda não foi executado."
+                )
+            if ag["status"] == AG_REVISAO:
+                st.error(
+                    "⚠️ **Pendente de revisão**: venceu depois da data da obra, então não foi "
+                    "criado automaticamente. Abrir chamado de obra já realizada só polui a fila "
+                    "da equipe — confira se ainda faz sentido antes de forçar a criação."
+                )
+
+            col_a, col_b = st.columns(2)
+            with col_a:
+                st.markdown(
+                    f"**Assunto:** {dados.get('assunto', '—')}  \n"
+                    f"**Região:** {dados.get('regiao', '—')}  \n"
+                    f"**Postes:** {dados.get('qtd_postes', '—')}  \n"
+                    f"**Horário na notificação:** {dados.get('horario', '—')}"
+                )
+            with col_b:
+                presentes = sum(1 for c in anexos if os.path.isfile(c))
+                aviso_anexo = "" if presentes == len(anexos) else f" ⚠️ {len(anexos) - presentes} sumiu(ram)"
+                st.markdown(
+                    f"**Status:** {_ROTULO_STATUS.get(ag['status'], ag['status'])}  \n"
+                    f"**Anexos:** {presentes}/{len(anexos)}{aviso_anexo}  \n"
+                    f"**WhatsApp:** {'sim' if ag.get('enviar_whats') else 'não'}  \n"
+                    f"**Criado em:** {_fmt_dt(ag['criado_em'])}"
+                )
+            if dados.get("localizacao"):
+                st.markdown(f"**Localização:** {dados['localizacao']}")
+
+            st.markdown("---")
+            col_d, col_h, col_btn = st.columns([2, 2, 3])
+            with col_d:
+                nova_data = st.date_input(
+                    "Nova data:", quando.date(), format="DD/MM/YYYY", key=f"ag_data_{ag['id']}"
+                )
+            with col_h:
+                nova_hora = st.time_input(
+                    "Nova hora:", quando.time(), step=timedelta(minutes=1), key=f"ag_hora_{ag['id']}"
+                )
+            with col_btn:
+                st.markdown("<br/>", unsafe_allow_html=True)
+                b1, b2, b3 = st.columns(3)
+                if b1.button("💾 Salvar", key=f"ag_salvar_{ag['id']}", width="stretch"):
+                    novo_dt = datetime.combine(nova_data, nova_hora).replace(tzinfo=FUSO_BRASIL)
+                    if novo_dt <= agora_br():
+                        st.error("⛔ A nova data/hora precisa ser no futuro.")
+                    elif atualizar_datahora_agendamento(ag["id"], novo_dt):
+                        st.session_state["_ultimo_sucesso_msg"] = (
+                            f"Agendamento #{ag['id']} remarcado para {novo_dt.strftime('%d/%m/%Y às %H:%M')}"
+                        )
+                        st.rerun()
+                    else:
+                        st.error("Não foi possível remarcar (o agendamento já foi encerrado).")
+                if b2.button("🚫 Cancelar", key=f"ag_cancelar_{ag['id']}", width="stretch"):
+                    if cancelar_agendamento(ag["id"]):
+                        st.session_state["_ultimo_sucesso_msg"] = f"Agendamento #{ag['id']} cancelado"
+                        st.rerun()
+                    else:
+                        st.error("Não foi possível cancelar (o agendamento já foi encerrado).")
+                if b3.button("▶ Criar agora", key=f"ag_agora_{ag['id']}", type="primary", width="stretch"):
+                    caixa = st.empty()
+                    with st.spinner(f"Executando o agendamento #{ag['id']}..."):
+                        ok, pai, filho = executar_agendamento(
+                            config_mgr, ag,
+                            status_cb=lambda m: caixa.code(f"🤖 [STATUS BOT]: {m}"),
+                        )
+                    if ok:
+                        st.session_state["_ultimo_sucesso_msg"] = (
+                            f"Agendamento #{ag['id']} executado! Pai: {pai or '?'} / Filho: {filho or '?'}"
+                        )
+                        st.rerun()
+                    else:
+                        st.error(
+                            "❌ Não foi criado. Veja o log acima — se outra automação estava "
+                            "em andamento, o agendamento continua pendente e pode ser tentado de novo."
+                        )
+
+    # --- encerrados ---
+    encerrados = [a for a in listar_agendamentos() if a["status"] not in AG_STATUS_ABERTOS]
+    if encerrados:
+        with st.expander(f"📁 Agendamentos encerrados ({len(encerrados)})"):
+            st.dataframe(
+                [{
+                    "#": a["id"],
+                    "Previsto para": _fmt_dt(a["executar_em"]),
+                    "Executado em": _fmt_dt(a["executado_em"]) if a["executado_em"] else "—",
+                    "Cidade": json.loads(a["dados_json"]).get("cidade", "—"),
+                    "Status": _ROTULO_STATUS.get(a["status"], a["status"]),
+                    "Pai": a["chamado_pai"] or "—",
+                    "Filho": a["chamado_filho"] or "—",
+                    "Erro": (a["ultimo_erro"] or "")[:80],
+                } for a in reversed(encerrados)],
+                width="stretch", hide_index=True,
+            )
 
 with tab_historico:
     st.markdown("### 📜 Histórico de Chamados Abertos")
@@ -1926,7 +2665,7 @@ with tab_historico:
 
         status_hist_container = st.empty()
 
-        if st.button("🔄 Atualizar status no OTRS", use_container_width=True):
+        if st.button("🔄 Atualizar status no OTRS", width="stretch"):
             numeros = numeros_para_verificar(somente_pendentes=not reverificar_tudo)
             if not numeros:
                 st.info("Nada a verificar: todos os chamados registrados já constam como fechados.")
@@ -1960,7 +2699,7 @@ with tab_historico:
                 linhas,
                 column_config=config_colunas or None,
                 hide_index=True,
-                use_container_width=True,
+                width="stretch",
             )
 
 with tab_config:
@@ -2112,7 +2851,7 @@ with tab_config:
                     editado = st.data_editor(
                         linhas_cidades,
                         num_rows="dynamic",
-                        use_container_width=True,
+                        width="stretch",
                         hide_index=True,
                         column_config={
                             "Cidade": st.column_config.TextColumn("Cidade", required=True),
@@ -2198,7 +2937,7 @@ with tab_config:
                     if not linhas_sup:
                         linhas_sup = [{"Supervisor": "", "Número (55+DDD)": "", "Ativo": True}]
                     sup_editado = st.data_editor(
-                        linhas_sup, num_rows="dynamic", use_container_width=True, hide_index=True,
+                        linhas_sup, num_rows="dynamic", width="stretch", hide_index=True,
                         column_config={
                             "Supervisor": st.column_config.TextColumn("Supervisor"),
                             "Número (55+DDD)": st.column_config.TextColumn("Número (55+DDD)"),
@@ -2217,7 +2956,7 @@ with tab_config:
                         {"Regional": r, "Supervisor": por_reg_atual.get(r, "")} for r in todas_regionais
                     ]
                     reg_editado = st.data_editor(
-                        linhas_reg, use_container_width=True, hide_index=True, num_rows="fixed",
+                        linhas_reg, width="stretch", hide_index=True, num_rows="fixed",
                         column_config={
                             "Regional": st.column_config.TextColumn("Regional", disabled=True),
                             "Supervisor": st.column_config.SelectboxColumn(
@@ -2245,7 +2984,7 @@ with tab_config:
                     if not linhas_exc:
                         linhas_exc = [{"Cidade": "", "Supervisor": ""}]
                     exc_editado = st.data_editor(
-                        linhas_exc, num_rows="dynamic", use_container_width=True, hide_index=True,
+                        linhas_exc, num_rows="dynamic", width="stretch", hide_index=True,
                         column_config={
                             "Cidade": st.column_config.SelectboxColumn("Cidade", options=[""] + todas_cidades),
                             "Supervisor": st.column_config.SelectboxColumn("Supervisor", options=[""] + nomes_sup),
