@@ -47,6 +47,7 @@ Para verificação de UI use o preview do Streamlit e cheque o campo pelo `aria-
 
 13. **Sempre encerrar a sessão do OTRS**: `_fazer_logout()` roda no `finally` de toda execução. Fechar o navegador não derruba a sessão, e o Znuny limita sessões simultâneas por usuário — sem logout, os logins passam a ser recusados. O logout precisa CLICAR no link da página (ele carrega um `ChallengeToken`); montar `?Action=Logout` na mão não funciona.
 14. **Uma automação por vez**: `adquirir_lock_automacao()` / `liberar_lock_automacao()` protegem o clique de "Iniciar". Liberar sempre em `finally`.
+15. **Driver e navegador**: `obter_caminho_chromedriver()` prefere um `chromedriver` do sistema (versões batem com o navegador por construção) e só cai no `webdriver_manager` se não houver. O `binary_location` **só** é definido quando o navegador do sistema é Chromium — onde existe `google-chrome` (produção x86 e Windows local), deixe o Selenium resolver sozinho, senão ele procura por "google-chrome" e falha. Manter `google-chrome` antes de `chromium` em `NAVEGADORES_DO_SISTEMA`. O ARM64 depende disso: o Google não publica Chrome para ARM64 Linux (ver `discovery-notes.md` §9).
 
 ## Deploy (produção)
 

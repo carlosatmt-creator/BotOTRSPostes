@@ -299,11 +299,38 @@ def obter_cidades_empresa(empresa):
 def obter_regiao_cidade(empresa, city):
     return CIDADES_POR_EMPRESA.get(empresa, {}).get(city, "")
 
+# Navegadores e drivers instalados pelo próprio sistema operacional. A ordem
+# importa: onde existe google-chrome (produção x86 atual) nada muda, porque ele
+# vem primeiro e o Selenium já o encontra sozinho. O Chromium só entra em cena
+# onde o Chrome não existe - caso do ARM64, para o qual o Google não publica
+# build do Chrome (validado em hardware Ampere: Chromium 151 roda o fluxo todo).
+NAVEGADORES_DO_SISTEMA = ("/usr/bin/google-chrome", "/usr/bin/google-chrome-stable",
+                          "/usr/bin/chromium", "/usr/bin/chromium-browser")
+DRIVERS_DO_SISTEMA = ("/usr/bin/chromedriver", "/usr/lib/chromium/chromedriver",
+                      "/usr/lib/chromium-browser/chromedriver")
+
+def _primeiro_executavel(caminhos):
+    """Primeiro caminho da lista que existe e é executável (None se nenhum)."""
+    for caminho in caminhos:
+        if os.path.isfile(caminho) and os.access(caminho, os.X_OK):
+            return caminho
+    return None
+
 @st.cache_resource(show_spinner=False)
 def obter_caminho_chromedriver():
     # Cacheado por processo (st.cache_resource) para não checar/baixar o driver
     # de novo a cada clique em "Iniciar Automação" - importante em ambientes
     # Docker/ZimaOS onde a saída de rede pode ser restrita ou lenta.
+    #
+    # O driver do sistema tem prioridade porque, quando existe, veio do mesmo
+    # pacote do navegador e as versões batem por construção. O webdriver_manager
+    # baixa por fora e pode dessincronizar do browser instalado - foi assim que
+    # o robô quebrou num ambiente novo. Onde não há driver de sistema (produção
+    # x86 hoje, e Windows local), o comportamento continua exatamente o de antes.
+    driver_do_sistema = _primeiro_executavel(DRIVERS_DO_SISTEMA)
+    if driver_do_sistema:
+        logger.info(f"Usando chromedriver do sistema: {driver_do_sistema}")
+        return driver_do_sistema
     return ChromeDriverManager().install()
 
 # --- SENHA DO PAINEL ADMIN: HASH EM VEZ DE TEXTO PURO ---
@@ -1135,6 +1162,14 @@ class OTRSRobot:
         options.add_argument("--disable-dev-shm-usage")
         options.add_argument("--disable-gpu")
         options.add_argument("--window-size=1920,1080")
+        # Só apontamos o binário quando o navegador do sistema NÃO é o Chrome:
+        # nesse caso o Selenium procuraria "google-chrome", não acharia, e falharia.
+        # Onde há Chrome (produção atual e Windows local) deixamos o Selenium
+        # resolver sozinho, como sempre fez.
+        navegador = _primeiro_executavel(NAVEGADORES_DO_SISTEMA)
+        if navegador and "chromium" in navegador:
+            logger.info(f"Google Chrome ausente; usando Chromium do sistema: {navegador}")
+            options.binary_location = navegador
         return webdriver.Chrome(service=Service(obter_caminho_chromedriver()), options=options)
 
     def _fazer_login(self, wait_login, url_sistema, usuario, senha):

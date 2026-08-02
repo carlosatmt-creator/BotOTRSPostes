@@ -122,6 +122,13 @@
 - [x] `enviar_midia()` escolhe image/document pela extensão
 - [x] Um anexo por notificação, imagem com preferência; vale para os supervisores
 
+### Driver do sistema e compatibilidade ARM64 (v1.17.0)
+- [x] `chromedriver` do sistema tem prioridade sobre o download do `webdriver_manager`
+- [x] `binary_location` apontado para o Chromium quando não há Google Chrome
+- [x] Verificado que produção (x86) e Windows local seguem pelo caminho antigo, sem mudança de comportamento
+- [x] Viabilidade ARM validada em hardware real (Ampere N1): fluxo completo do robô passou
+- [x] Descartado o falso-negativo da emulação QEMU (Chromium aborta sob `qemu-user`, não no ARM real)
+
 ## 🔜 Backlog
 
 

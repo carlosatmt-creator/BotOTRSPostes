@@ -5,6 +5,21 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.17.0] — 2026-08-01
+
+### Alterado
+- **Resolução do ChromeDriver e do navegador passou a considerar o que o sistema já tem.** Se existir um `chromedriver` instalado pelo sistema operacional, ele tem prioridade sobre o download do `webdriver_manager`. E, quando o navegador disponível é o Chromium (não o Chrome), o `binary_location` é apontado explicitamente.
+- Isso corrige uma fragilidade que já mordeu na prática: o `webdriver_manager` baixa o driver por fora do gerenciador de pacotes e pode dessincronizar da versão do navegador instalado. Quando os dois vêm do mesmo pacote (`apt install chromium chromium-driver`), as versões batem por construção.
+
+### Notas técnicas
+- **Nada muda nos ambientes atuais**, e isso foi verificado, não deduzido:
+  - **Produção (x86)**: não existe `chromedriver` de sistema no container — só `/usr/bin/google-chrome`. A busca não acha nada e cai no `webdriver_manager` (145.0.7632.117), com `binary_location` não definido, exatamente como antes.
+  - **Windows local**: nenhum dos caminhos existe; segue pelo `webdriver_manager`.
+  - **ARM64**: usa `/usr/bin/chromedriver` + `binary_location=/usr/bin/chromium`.
+- A ordem de `NAVEGADORES_DO_SISTEMA` é intencional: `google-chrome` vem antes do `chromium`, para que onde há Chrome o Selenium continue resolvendo sozinho. O `binary_location` só é definido quando o navegador escolhido é Chromium — senão o Selenium procuraria por "google-chrome", não acharia, e falharia.
+- Motivação: o Google **não publica build do Chrome para ARM64 Linux**, e o `webdriver_manager` (Chrome for Testing) também não tem driver ARM. Sem isso, o robô não roda em ARM de jeito nenhum.
+- **Viabilidade ARM validada em hardware real** (Ampere Neoverse-N1, Ubuntu 24.04): o fluxo completo do robô passou — login, formulário, os 9 seletores críticos, a seleção de fila por nome entre 229 opções, o iframe do editor e o logout. Chromium 151 + ChromeDriver 151 pareados pelo apt. Ver `discovery-notes.md` §9.
+
 ## [1.16.0] — 2026-08-01
 
 ### Adicionado

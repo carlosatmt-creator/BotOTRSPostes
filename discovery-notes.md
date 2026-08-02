@@ -65,3 +65,41 @@ A pasta de trabalho acumulou arquivos de **outras sessões** que não pertencem 
 ## 8. Sobre o histórico de commits deste repositório
 
 Os commits `v1.0.0`→`v1.4.0` foram reconstruídos a partir de **snapshots reais** do `app.py` preservados como backups no servidor de produção (`app.py.bak-*`), em ordem cronológica pelos timestamps reais dos deploys. Não é uma história fabricada: cada commit é um estado que efetivamente rodou em produção. A partir do commit de documentação, as datas são as reais da publicação no GitHub.
+
+## 9. Viabilidade ARM64 (Oracle Cloud) — testado em 01/08/2026
+
+Motivação: avaliar migrar o bot para a VPS Oracle free tier (Ampere, 4 núcleos ARM).
+
+**O risco real era o navegador.** O Google **não publica build do Chrome para ARM64 Linux**, e o `webdriver_manager` (Chrome for Testing) também não tem driver ARM. Sem navegador, não há robô.
+
+### Primeiro teste: emulação — resultado enganoso
+
+A primeira tentativa foi emular ARM no servidor x86 via QEMU (`tonistiigi/binfmt` + `--platform linux/arm64`). O `binfmt_misc` **não vinha montado no ZimaOS** e precisou ser montado à mão.
+
+Resultado: o **ChromeDriver rodou** (`/status` → `ready: true`, `arch: aarch64`), mas o **Chromium abortava com SIGABRT** (exit 134), e o Selenium reportava `session deleted as the browser has closed the connection`.
+
+**Esse resultado era falso-negativo.** O QEMU em modo usuário é conhecido por não dar conta do Chromium, que é pesadamente multithread. A emulação não serve para decidir isso — só o hardware real serve.
+
+### Segundo teste: hardware ARM real — passou inteiro
+
+Na VPS Oracle (Ampere Neoverse-N1, Ubuntu 24.04, `aarch64`), em container Debian bookworm, o **fluxo completo do robô passou**:
+
+| Etapa | ARM (Ampere N1) | x86 (servidor atual) |
+|---|---|---|
+| Abrir Chromium headless | 0,5s | 0,2s |
+| Login no OTRS | 9,5s | 9,2s |
+| Abrir formulário de chamado | 4,0s | 2,4s |
+| 9 seletores críticos | todos presentes | todos presentes |
+| Seleção de fila por nome (v1.7.0) | achou `CEMIG` entre 229 | idem |
+| Editor rich-text (iframe) | escreveu OK | escreveu OK |
+| Logout | OK | OK |
+
+Chromium 151 + ChromeDriver 151 nos dois lados, instalados por `apt install chromium chromium-driver` — **versões pareadas por construção**, o que é uma vantagem sobre o `webdriver_manager`.
+
+Só o tempo de abrir o navegador (0,5s × 0,2s) é sinal limpo de CPU; login e formulário misturam rede (a VPS está em São Paulo, o servidor na rede local). O ARM é ~2x mais lento para subir o browser, o que é irrelevante num fluxo de 2-3 minutos.
+
+### O que ficou pendente para uma migração de fato
+
+1. **Evolution GO (WhatsApp) vive no ZimaOS**, em `127.0.0.1:4100`. Mover o bot para a VPS quebra essa chamada. Ou a Evolution migra junto (e o número precisa ser repareado), ou é preciso um túnel — que traz de volta a dependência da rede local.
+2. **A VPS não está ociosa**: já roda 7 containers (portão/MQTT, sistema financeiro, PocketBase, Uptime Kuma, Portainer), com load ~1,8 de 4 núcleos. Um Chrome headless é guloso e vai concorrer.
+3. A favor: 23GB de RAM (20GB livres), IP público (dispensa o túnel Cloudflare), e já tem Docker/Portainer/CasaOS.
