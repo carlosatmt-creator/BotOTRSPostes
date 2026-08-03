@@ -7,6 +7,7 @@ import time
 from datetime import datetime
 
 from core.banco import (AG_ERRO, AG_EXECUTADO, _finalizar_agendamento,
+                        registrar_progresso,
                         _remover_anexos_agendamento, agendamentos_a_executar,
                         devolver_agendamento_para_pendente, marcar_para_revisao,
                         obter_agendamento, reivindicar_agendamento,
@@ -30,6 +31,9 @@ def executar_agendamento(config, ag, status_cb=None):
     """
     def avisar(msg):
         logger.info(f"[agendamento #{ag['id']}] {msg}")
+        # Grava no banco para quem acompanha de fora (API/React) saber em que
+        # passo a execução está, sem precisar ler o arquivo de log.
+        registrar_progresso(ag["id"], msg)
         if status_cb:
             try:
                 status_cb(msg)
@@ -116,7 +120,11 @@ def executar_agendamento(config, ag, status_cb=None):
 # O preço é depender do container estar rodando: se ele cair, nada dispara até
 # subir de novo - por isso a recuperação de vencidos no arranque. Vale conferir
 # que a política de restart do container é `unless-stopped`.
-EXECUTOR_INTERVALO_S = 60
+# Intervalo entre varreduras quando NÃO há nada na fila. Configurável porque a
+# latência aceitável muda conforme o uso: para agendamento em D-1, 60s é
+# irrelevante; para alguém esperando na tela o chamado começar, é uma
+# eternidade. Havendo fila, o executor não dorme entre um item e outro.
+EXECUTOR_INTERVALO_S = int(os.getenv("OTRS_EXECUTOR_INTERVALO_S", "15"))
 EXECUTOR_NOME_THREAD = "executor-agendamentos"
 
 def _ciclo_executor(config):
@@ -149,12 +157,20 @@ def _loop_executor(config, parar=None):
     """Laço principal. `parar` é um Event opcional para encerrar com ordem."""
     logger.info(f"Executor de agendamentos iniciado (ciclo de {EXECUTOR_INTERVALO_S}s).")
     while not (parar and parar.is_set()):
+        houve_trabalho = False
         try:
-            _ciclo_executor(config)
+            executados, _ = _ciclo_executor(config)
+            houve_trabalho = executados > 0
         except Exception:
             # Nunca deixar o laço morrer: se ele cair, os agendamentos param
             # de disparar silenciosamente, que é o pior desfecho possível.
             logger.exception("[executor] erro no ciclo; seguindo para o próximo.")
+
+        if houve_trabalho:
+            # Havia fila: volta já, sem dormir. Sem isto, três pedidos
+            # enfileirados sairiam com um intervalo inteiro entre eles, e quem
+            # está na tela esperando veria a fila andar devagar sem motivo.
+            continue
         if parar:
             # `wait` acorda na hora quando o sinal chega, em vez de esperar o
             # ciclo inteiro - o container tem prazo para encerrar no restart.

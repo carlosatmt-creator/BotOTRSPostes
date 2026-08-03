@@ -157,13 +157,23 @@ AG_REVISAO = "revisao"          # venceu depois da obra: não executa sozinho
 AG_STATUS_ABERTOS = (AG_PENDENTE, AG_REVISAO, AG_EXECUTANDO)
 
 # Colunas acrescentadas DEPOIS da criação original da tabela, no mesmo esquema
-# usado por `_COLUNAS_STATUS` em `chamados`. Está vazio porque `agendamentos`
-# nasceu completa na v1.18.0 — mas o mecanismo existe: para acrescentar coluna,
-# declare aqui e pronto.
-#
-# Sem isto, um banco já existente (como o de produção) manteria o schema antigo
-# em silêncio e o app quebraria no primeiro INSERT com a coluna nova.
-_COLUNAS_AGENDAMENTOS = {}
+# usado por `_COLUNAS_STATUS` em `chamados`. Sem isto, um banco já existente
+# (como o de produção) manteria o schema antigo em silêncio e o app quebraria
+# no primeiro INSERT com a coluna nova.
+_COLUNAS_AGENDAMENTOS = {
+    # Última mensagem do robô, para uma tela acompanhar os 2-4 min de execução
+    # sem manter conexão aberta. É sobrescrita a cada passo, não acumulada:
+    # quem quer o histórico completo tem o arquivo de log.
+    "progresso": "TEXT",
+    "progresso_em": "TEXT",     # quando a última mensagem chegou
+    "iniciado_em": "TEXT",      # quando a execução de fato começou
+    # "agendado" (criado para uma data) x "imediato" (entrou na fila agora).
+    # Só muda como a interface apresenta - o executor trata os dois igual.
+    "origem": "TEXT",
+}
+
+AG_ORIGEM_AGENDADO = "agendado"
+AG_ORIGEM_IMEDIATO = "imediato"
 
 def _conexao_agendamentos():
     conn = sqlite3.connect(HISTORICO_DB_PATH)
@@ -236,7 +246,10 @@ def listar_agendamentos(somente_abertos=False):
         if somente_abertos:
             marcadores = ",".join("?" * len(AG_STATUS_ABERTOS))
             sql += f" WHERE status IN ({marcadores})"
-        sql += " ORDER BY executar_em ASC"
+        # `id` como segundo critério: itens enfileirados no mesmo segundo têm
+        # `executar_em` idêntico, e sem desempate a ordem da fila variaria
+        # entre consultas — a tela mostraria a fila embaralhando sozinha.
+        sql += " ORDER BY executar_em ASC, id ASC"
         cur = conn.execute(sql, AG_STATUS_ABERTOS if somente_abertos else ())
         return [dict(r) for r in cur.fetchall()]
 
@@ -331,6 +344,63 @@ def agendamentos_a_executar(agora=None):
         (revisar if (limite and agora > limite) else executar).append(ag)
     return executar, revisar
 
+def enfileirar_execucao(dados, arquivos=None, enviar_whats=False, data_obra=None):
+    """Põe uma execução na fila para rodar assim que possível.
+
+    Não existe fila separada: é um agendamento com `executar_em` = agora. Quem
+    consome continua sendo o executor — um robô por vez, serializado pela
+    reivindicação atômica e pela trava de automação. Reaproveitar o mecanismo
+    que já existe (e já tem teste contra chamado duplicado) é mais seguro do
+    que inventar uma segunda fila com as mesmas armadilhas.
+    """
+    ag_id = criar_agendamento(agora_br(), dados, arquivos or [], enviar_whats,
+                              data_obra or dados.get("data"))
+    with _conexao_agendamentos() as conn:
+        conn.execute("UPDATE agendamentos SET origem = ? WHERE id = ?",
+                     (AG_ORIGEM_IMEDIATO, ag_id))
+    return ag_id
+
+def posicao_na_fila(ag_id):
+    """Quantos ainda serão executados antes deste. 0 = é o próximo (ou já saiu).
+
+    Conta só o que está pendente e já venceu — agendamento para semana que vem
+    não está "na frente" de ninguém. Quem está `executando` conta como 1.
+    """
+    agora = _iso_br(agora_br())
+    with _conexao_agendamentos() as conn:
+        alvo = conn.execute("SELECT executar_em, status FROM agendamentos WHERE id = ?",
+                            (ag_id,)).fetchone()
+        if not alvo or alvo[1] != AG_PENDENTE:
+            return 0
+        # Desempate pelo `id` quando o `executar_em` empata: vários pedidos no
+        # mesmo segundo recebem carimbo idêntico (o ISO tem precisão de
+        # segundos), e sem isso três itens na fila reportariam posição 0 cada.
+        # O id é a ordem de inserção — critério estável e já disponível.
+        (adiante,) = conn.execute(
+            "SELECT count(*) FROM agendamentos WHERE"
+            " (status = ? AND executar_em <= ?"
+            "  AND (executar_em < ? OR (executar_em = ? AND id < ?)))"
+            " OR status = ?",
+            (AG_PENDENTE, agora, alvo[0], alvo[0], ag_id, AG_EXECUTANDO),
+        ).fetchone()
+    return adiante
+
+def registrar_progresso(ag_id, mensagem):
+    """Guarda a última mensagem do robô, para uma tela acompanhar a execução.
+
+    Sobrescreve em vez de acumular: a tela quer saber onde está agora, e o
+    histórico completo já existe no arquivo de log. Nunca levanta exceção —
+    falhar ao gravar progresso não pode derrubar uma execução em andamento.
+    """
+    try:
+        with _conexao_agendamentos() as conn:
+            conn.execute(
+                "UPDATE agendamentos SET progresso = ?, progresso_em = ? WHERE id = ?",
+                (str(mensagem)[:500], _iso_br(agora_br()), ag_id),
+            )
+    except Exception:
+        logger.debug(f"não consegui gravar progresso do agendamento #{ag_id}", exc_info=True)
+
 def reivindicar_agendamento(ag_id):
     """Marca como 'executando' e devolve True só para quem conseguiu primeiro.
 
@@ -344,8 +414,9 @@ def reivindicar_agendamento(ag_id):
     """
     with _conexao_agendamentos() as conn:
         cur = conn.execute(
-            "UPDATE agendamentos SET status = ? WHERE id = ? AND status IN (?, ?)",
-            (AG_EXECUTANDO, ag_id, AG_PENDENTE, AG_REVISAO),
+            "UPDATE agendamentos SET status = ?, iniciado_em = ?, progresso = NULL"
+            " WHERE id = ? AND status IN (?, ?)",
+            (AG_EXECUTANDO, _iso_br(agora_br()), ag_id, AG_PENDENTE, AG_REVISAO),
         )
         return cur.rowcount > 0
 

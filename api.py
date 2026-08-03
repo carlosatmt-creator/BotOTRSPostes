@@ -23,11 +23,13 @@ from typing import Optional
 from fastapi import Depends, FastAPI, HTTPException, Header, status
 from pydantic import BaseModel, Field
 
-from core import (CIDADES_POR_EMPRESA, FUSO_BRASIL, agora_br,
-                  cancelar_agendamento, configurar_logging, criar_agendamento,
+from core import (AG_EXECUTANDO, AG_PENDENTE, CIDADES_POR_EMPRESA,
+                  FUSO_BRASIL, agora_br, cancelar_agendamento,
+                  configurar_logging, criar_agendamento, enfileirar_execucao,
                   extrair_primeiro_horario, listar_agendamentos,
                   listar_chamados_historico, obter_agendamento,
-                  obter_regiao_cidade, sugerir_agendamento, validar_dados)
+                  obter_regiao_cidade, posicao_na_fila, sugerir_agendamento,
+                  validar_dados)
 
 configurar_logging(console=True)   # para `docker logs otrs_api` ser útil
 logger = logging.getLogger(__name__)
@@ -35,8 +37,20 @@ logger = logging.getLogger(__name__)
 app = FastAPI(
     title="BotOTRSPostes",
     description="Abertura e agendamento de chamados de troca de postes no OTRS.",
-    version="1.20.0",
+    version="1.21.0",
 )
+
+# Um front em React roda em outra origem (porta ou domínio diferentes), e sem
+# CORS o navegador bloqueia as chamadas antes mesmo de sair. As origens vêm do
+# .env, separadas por vírgula — nada de "*", que anularia a proteção.
+_origens = [o.strip() for o in (os.getenv("OTRS_API_CORS_ORIGINS") or "").split(",") if o.strip()]
+if _origens:
+    from fastapi.middleware.cors import CORSMiddleware
+    app.add_middleware(
+        CORSMiddleware, allow_origins=_origens, allow_credentials=True,
+        allow_methods=["*"], allow_headers=["*"],
+    )
+    logger.info(f"CORS liberado para: {_origens}")
 
 
 # ---------------------------------------------------------------- segurança
@@ -221,3 +235,122 @@ def cancelar(ag_id: int):
         )
     logger.info(f"[api] agendamento #{ag_id} cancelado")
     return {"id": ag_id, "status": "cancelado"}
+
+
+# ---------------------------------------------------------------- execuções
+# A fila NÃO é uma estrutura nova: é a própria tabela de agendamentos, com
+# `executar_em` = agora. Quem consome continua sendo o executor — um robô por
+# vez, serializado pela reivindicação atômica e pela trava de automação. Foi
+# desenhado assim de propósito: inventar uma segunda fila significaria repetir
+# (e provavelmente errar) a proteção contra chamado duplicado que já existe e
+# já tem teste com duas threads disputando o mesmo registro.
+#
+# O contrato para um front é o clássico de trabalho demorado:
+#   POST /execucoes      -> devolve id e posição na fila
+#   GET  /execucoes/{id} -> devolve status e progresso, para pesquisar em laço
+class NovaExecucao(BaseModel):
+    """Mesmos campos de um agendamento, sem `executar_em`: é para agora."""
+    empresa: str = Field(examples=["OnNet"])
+    cidade: str = Field(examples=["Patos de Minas"])
+    data_obra: date = Field(description="Data da troca de postes")
+    assunto: str = Field(min_length=5, max_length=200)
+    localizacao: str = Field(min_length=1)
+    horario: str = ""
+    qtd_postes: str = "Não informada"
+    texto: str = ""
+    enviar_whatsapp: bool = False
+
+
+class EstadoExecucao(BaseModel):
+    id: int
+    status: str = Field(description="pendente | executando | executado | erro | cancelado")
+    terminou: bool = Field(description="True quando não há mais o que esperar")
+    posicao_na_fila: int = Field(description="Quantos rodam antes deste. 0 = é o próximo")
+    progresso: Optional[str] = Field(default=None, description="Última mensagem do robô")
+    progresso_em: Optional[datetime] = None
+    iniciado_em: Optional[datetime] = None
+    chamado_pai: Optional[str] = None
+    chamado_filho: Optional[str] = None
+    erro: Optional[str] = None
+
+
+_STATUS_FINAIS = {"executado", "erro", "cancelado"}
+
+
+def _estado(ag: dict) -> EstadoExecucao:
+    def _dt(valor):
+        try:
+            return datetime.fromisoformat(valor) if valor else None
+        except (ValueError, TypeError):
+            return None
+
+    return EstadoExecucao(
+        id=ag["id"],
+        status=ag["status"],
+        terminou=ag["status"] in _STATUS_FINAIS,
+        posicao_na_fila=posicao_na_fila(ag["id"]),
+        progresso=ag.get("progresso"),
+        progresso_em=_dt(ag.get("progresso_em")),
+        iniciado_em=_dt(ag.get("iniciado_em")),
+        chamado_pai=ag.get("chamado_pai"),
+        chamado_filho=ag.get("chamado_filho"),
+        erro=ag.get("ultimo_erro"),
+    )
+
+
+@app.post("/execucoes", response_model=EstadoExecucao,
+          status_code=status.HTTP_202_ACCEPTED, tags=["execuções"],
+          dependencies=[Depends(exigir_permissao_de_escrita)])
+def iniciar_execucao(nova: NovaExecucao):
+    """Enfileira a criação de um chamado e devolve o id para acompanhar.
+
+    **202, não 201**: o chamado ainda não existe. A resposta diz que o pedido
+    foi aceito e entrou na fila — o robô leva 2-4 minutos e não caberia numa
+    requisição HTTP. Acompanhe por `GET /execucoes/{id}`.
+    """
+    regiao = obter_regiao_cidade(nova.empresa, nova.cidade)
+    dados = {
+        "empresa": nova.empresa, "cidade": nova.cidade, "regiao": regiao,
+        "data": nova.data_obra.strftime("%d/%m/%Y"), "assunto": nova.assunto,
+        "localizacao": nova.localizacao, "horario": nova.horario,
+        "qtd_postes": nova.qtd_postes, "texto": nova.texto,
+    }
+    erros = validar_dados(dados)
+    if erros:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "; ".join(erros))
+
+    ag_id = enfileirar_execucao(dados, enviar_whats=nova.enviar_whatsapp)
+    estado = _estado(obter_agendamento(ag_id))
+    logger.info(f"[api] execução #{ag_id} enfileirada ({nova.cidade}) "
+                f"| posição na fila: {estado.posicao_na_fila}")
+    return estado
+
+
+@app.get("/execucoes/{ag_id}", response_model=EstadoExecucao, tags=["execuções"])
+def estado_da_execucao(ag_id: int):
+    """Estado atual, para o front pesquisar em laço enquanto `terminou` for falso."""
+    ag = obter_agendamento(ag_id)
+    if not ag:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Execução {ag_id} não existe.")
+    return _estado(ag)
+
+
+@app.get("/execucoes", response_model=list[EstadoExecucao], tags=["execuções"])
+def fila():
+    """A fila: o que está rodando agora e o que já venceu, na ordem de execução.
+
+    Agendamento marcado para o futuro não aparece — ele não está esperando vez,
+    está esperando a data. Para vê-los, use `GET /agendamentos`.
+    """
+    agora = agora_br()
+    na_fila = []
+    for ag in listar_agendamentos(somente_abertos=True):
+        if ag["status"] == AG_EXECUTANDO:
+            na_fila.append(ag)
+        elif ag["status"] == AG_PENDENTE:
+            try:
+                if datetime.fromisoformat(ag["executar_em"]) <= agora:
+                    na_fila.append(ag)
+            except (ValueError, TypeError):
+                continue
+    return [_estado(a) for a in na_fila]

@@ -5,6 +5,28 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.21.0] — 2026-08-03 — fila de execução na API
+
+### Adicionado
+- **`POST /execucoes`** — enfileira a criação de um chamado e devolve o id, respondendo **202 Accepted** (não 201: o chamado ainda não existe, o pedido só entrou na fila).
+- **`GET /execucoes/{id}`** — estado para o front pesquisar em laço: `status`, `terminou`, `posicao_na_fila`, `progresso` (última mensagem do robô), `iniciado_em`, e os números do chamado quando pronto.
+- **`GET /execucoes`** — a fila: o que está rodando e o que já venceu, na ordem de execução. Agendamento marcado para o futuro **não** aparece — ele espera data, não vez.
+- **CORS configurável** por `OTRS_API_CORS_ORIGINS` (lista separada por vírgula). Sem isso o navegador bloqueia um front em React antes mesmo da chamada sair. Nunca `*`.
+- Colunas `progresso`, `progresso_em`, `iniciado_em` e `origem` em `agendamentos` — criadas pelo mecanismo de migração da v1.20.3, que assim teve seu primeiro uso real.
+
+### Alterado
+- O executor **encadeia execuções quando há fila**, em vez de dormir o ciclo inteiro entre uma e outra. Três pedidos enfileirados saem em sequência, não com um intervalo de espera entre cada.
+- `EXECUTOR_INTERVALO_S` passou a ser configurável (`OTRS_EXECUTOR_INTERVALO_S`, padrão 15s). Para agendamento em D-1 a latência é irrelevante; para alguém esperando na tela, 60s é uma eternidade.
+
+### Corrigido
+- `posicao_na_fila()` e a listagem desempatam pelo `id`. Vários pedidos no mesmo segundo recebem `executar_em` idêntico (o ISO tem precisão de segundos) — sem desempate, três itens na fila reportavam posição 0 cada e a ordem variava entre consultas. Encontrado por teste, não em produção.
+
+### Notas técnicas
+- **Não foi criada fila nova.** Uma execução imediata é um agendamento com `executar_em = agora`; quem consome continua sendo o executor, um robô por vez, serializado pela reivindicação atômica e pela trava de automação. Inventar uma segunda fila significaria repetir — e provavelmente errar — a proteção contra chamado duplicado que já existe e já tem teste com duas threads disputando o mesmo registro.
+- **A requisição HTTP continua sem acionar o robô**, e há teste que falha se alguém fizer isso. É o que impede a rota de bloquear por 2-4 minutos.
+- Verificado de ponta a ponta com o executor real consumindo três pedidos: as janelas de execução foram `0.00→0.61s`, `0.62→1.23s`, `1.24→1.85s` — **sem sobreposição**, que é o requisito de uma janela por vez.
+- 97 testes (eram 88).
+
 ## [1.20.3] — 2026-08-03
 
 ### Corrigido

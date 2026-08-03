@@ -180,6 +180,16 @@
 - [ ] Revisar o React se aparecer: mais operadores simultâneos **com** fila de execução, ou uso em campo pelo celular
 - [ ] Alternativa incremental ao React: uma página pequena consumindo a API (ex.: agendar a partir do e-mail da CEMIG), sem substituir a interface
 
+### Fila de execução na API (v1.21.0)
+- [x] `POST /execucoes` (202 + id), `GET /execucoes/{id}` (status/progresso), `GET /execucoes` (fila)
+- [x] Progresso do robô gravado no banco durante a execução
+- [x] Executor encadeia execuções quando há fila
+- [x] CORS configurável, pré-requisito para um front em outra origem
+- [x] Desempate por `id` na fila (pedidos no mesmo segundo empatavam)
+- [x] Provado de ponta a ponta: 3 pedidos, zero sobreposição de janelas
+- [ ] Upload de anexos pela API — hoje só o Streamlit envia arquivo
+- [ ] Autenticação de usuário para um front (o token atual é de máquina, não de pessoa)
+
 ## 🔜 Backlog
 
 

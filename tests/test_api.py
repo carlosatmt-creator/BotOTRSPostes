@@ -162,3 +162,107 @@ def test_sem_token_configurado_a_escrita_fica_desligada(core, corpo_valido, monk
     r = c.post("/agendamentos", json=corpo_valido)
     assert r.status_code == 503
     assert "OTRS_API_TOKEN" in r.json()["detail"]
+
+
+# ---------------------------------------------------------------- execuções (fila)
+@pytest.fixture
+def corpo_execucao(corpo_valido):
+    """Mesmo corpo do agendamento, sem `executar_em`: é para agora."""
+    return {k: v for k, v in corpo_valido.items() if k != "executar_em"}
+
+
+def test_iniciar_execucao_devolve_202_e_id(cliente, corpo_execucao, core):
+    """202, não 201: o chamado ainda não existe, só entrou na fila."""
+    r = cliente.post("/execucoes", json=corpo_execucao)
+    assert r.status_code == 202, r.text
+
+    corpo = r.json()
+    assert corpo["status"] == core.AG_PENDENTE
+    assert corpo["terminou"] is False
+    assert corpo["posicao_na_fila"] == 0, "sem ninguém antes, é o próximo"
+    assert corpo["chamado_pai"] is None
+
+
+def test_a_rota_de_execucao_nao_roda_o_robo_na_requisicao(cliente, corpo_execucao, robo):
+    """O ponto central do desenho: quem roda o robô é o executor, não o HTTP.
+
+    Se alguém fizer a rota chamar o robô direto, a requisição passaria a
+    bloquear por 2-4 minutos — e este teste falha.
+    """
+    cliente.post("/execucoes", json=corpo_execucao)
+    assert robo.chamadas == [], "a requisição não pode acionar o robô"
+
+
+def test_fila_ordena_e_conta_quem_esta_na_frente(cliente, corpo_execucao):
+    """O requisito: uma janela por vez, os demais esperam a vez."""
+    ids = [cliente.post("/execucoes", json=corpo_execucao).json()["id"] for _ in range(3)]
+
+    posicoes = [cliente.get(f"/execucoes/{i}").json()["posicao_na_fila"] for i in ids]
+    assert posicoes == [0, 1, 2], "cada um espera os que entraram antes"
+
+    fila = cliente.get("/execucoes").json()
+    assert [e["id"] for e in fila] == ids, "a fila sai na ordem de entrada"
+
+
+def test_execucao_em_andamento_ocupa_a_vez(cliente, corpo_execucao, core):
+    """Enquanto um roda, quem chega depois conta ele como estando à frente."""
+    primeiro = cliente.post("/execucoes", json=corpo_execucao).json()["id"]
+    segundo = cliente.post("/execucoes", json=corpo_execucao).json()["id"]
+
+    core.reivindicar_agendamento(primeiro)          # simula o executor pegando
+
+    estado = cliente.get(f"/execucoes/{primeiro}").json()
+    assert estado["status"] == core.AG_EXECUTANDO
+    assert estado["terminou"] is False
+    assert estado["iniciado_em"], "reivindicar tem que marcar quando começou"
+
+    assert cliente.get(f"/execucoes/{segundo}").json()["posicao_na_fila"] == 1
+
+
+def test_progresso_do_robo_fica_visivel_para_quem_acompanha(cliente, corpo_execucao, core):
+    """É o que permite uma tela mostrar o andamento sem ler o arquivo de log."""
+    ag_id = cliente.post("/execucoes", json=corpo_execucao).json()["id"]
+    core.reivindicar_agendamento(ag_id)
+    core.registrar_progresso(ag_id, "🔐 Login efetuado com sucesso!")
+
+    estado = cliente.get(f"/execucoes/{ag_id}").json()
+    assert estado["progresso"] == "🔐 Login efetuado com sucesso!"
+    assert estado["progresso_em"], "a marca de tempo diz se travou"
+
+
+def test_terminou_vira_true_no_fim(cliente, corpo_execucao, core):
+    """O front pesquisa em laço até `terminou`; sem isso, laço infinito."""
+    ag_id = cliente.post("/execucoes", json=corpo_execucao).json()["id"]
+    assert cliente.get(f"/execucoes/{ag_id}").json()["terminou"] is False
+
+    core.reivindicar_agendamento(ag_id)
+    core._finalizar_agendamento(ag_id, core.AG_EXECUTADO, "2026080100123", "2026080100124")
+
+    final = cliente.get(f"/execucoes/{ag_id}").json()
+    assert final["terminou"] is True
+    assert final["chamado_pai"] == "2026080100123"
+    assert final["posicao_na_fila"] == 0
+
+
+def test_agendamento_futuro_nao_entra_na_fila(cliente, corpo_valido, corpo_execucao, core):
+    """Quem espera DATA não está esperando VEZ — são coisas diferentes."""
+    cliente.post("/agendamentos", json=corpo_valido)      # para daqui a 5 dias
+    imediato = cliente.post("/execucoes", json=corpo_execucao).json()["id"]
+
+    fila = cliente.get("/execucoes").json()
+    assert [e["id"] for e in fila] == [imediato]
+    assert len(cliente.get("/agendamentos").json()) == 2, "os dois aparecem em /agendamentos"
+
+
+def test_execucao_exige_token(core, corpo_valido, monkeypatch):
+    monkeypatch.setenv("OTRS_API_TOKEN", "segredo")
+    import api
+    c = fastapi_testclient.TestClient(api.app)
+    corpo = {k: v for k, v in corpo_valido.items() if k != "executar_em"}
+
+    assert c.post("/execucoes", json=corpo).status_code == 401
+    assert c.get("/execucoes").status_code == 200, "ler a fila é livre"
+
+
+def test_execucao_inexistente_da_404(cliente):
+    assert cliente.get("/execucoes/9999").status_code == 404
