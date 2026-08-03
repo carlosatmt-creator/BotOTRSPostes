@@ -171,6 +171,12 @@
 - [x] Testes que falham se a migração for removida
 - [x] Alembic avaliado e descartado (recria tabela no SQLite; traz SQLAlchemy junto)
 
+### Decisões de arquitetura avaliadas e recusadas
+- [x] **Alembic** — recria tabela no SQLite (proibido aqui) e traz SQLAlchemy junto
+- [x] **PostgreSQL** — 32 KB de dados, 0 conflitos de lock; custo alto, ganho nenhum hoje
+- [x] **`journal_mode=WAL`** — quebraria o backup por `cp`, para resolver problema que não ocorre
+- [ ] Revisar as três se aparecer: múltiplas instâncias, banco remoto, ou `database is locked` nos logs
+
 ## 🔜 Backlog
 
 
