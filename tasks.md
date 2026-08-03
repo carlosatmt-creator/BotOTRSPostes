@@ -175,7 +175,10 @@
 - [x] **Alembic** — recria tabela no SQLite (proibido aqui) e traz SQLAlchemy junto
 - [x] **PostgreSQL** — 32 KB de dados, 0 conflitos de lock; custo alto, ganho nenhum hoje
 - [x] **`journal_mode=WAL`** — quebraria o backup por `cp`, para resolver problema que não ocorre
-- [ ] Revisar as três se aparecer: múltiplas instâncias, banco remoto, ou `database is locked` nos logs
+- [x] **React substituindo o Streamlit** — exigiria antes construir execução assíncrona na API (o robô leva 2-4 min e não cabe em requisição HTTP), e não resolveria o gargalo real, que é um Chrome por vez
+- [ ] Revisar as três primeiras se aparecer: múltiplas instâncias, banco remoto, ou `database is locked` nos logs
+- [ ] Revisar o React se aparecer: mais operadores simultâneos **com** fila de execução, ou uso em campo pelo celular
+- [ ] Alternativa incremental ao React: uma página pequena consumindo a API (ex.: agendar a partir do e-mail da CEMIG), sem substituir a interface
 
 ## 🔜 Backlog
 
