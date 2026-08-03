@@ -19,12 +19,12 @@ jobs:
   testes:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # 3.11 de propósito: é a versão que roda em produção (container
       # cimg/python:3.11-browsers). Testar aqui no que o servidor usa vale
       # mais do que cobrir versões que ninguém executa.
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
           cache: pip
