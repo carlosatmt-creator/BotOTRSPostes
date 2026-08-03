@@ -33,10 +33,15 @@ def montar_mensagem_whatsapp(dados, chamado_filho, url_chamado, agora=None):
         f"{saudacao_por_horario(agora)}!\n"
         f"Foi criado o chamado \"{dados['assunto']}\" com número \"{chamado_filho or '?'}\"\n"
         f"\n"
-        f"Data: {agora.strftime('%d/%m/%Y')}\n"
-        # Horário do CHAMADO (digitado no formulário), não o horário de envio -
-        # o campo aceita texto livre (ex. "7:00 as 16:00", "manhã"), diferente
-        # do horário em que a mensagem de WhatsApp é efetivamente disparada.
+        # Data e horário são os do CHAMADO, não os do envio. A data usava
+        # `agora` e mostrava o dia em que a mensagem saiu: um chamado aberto em
+        # 03/08 para obra em 04/08 avisava "Data: 03/08" logo abaixo de um
+        # assunto dizendo 04/08 - duas datas diferentes para a mesma obra.
+        # Vale sempre que a criação não é no mesmo dia da obra, o que passou a
+        # ser a regra com o agendamento em D-1.
+        f"Data: {dados['data']}\n"
+        # O horário aceita texto livre (ex. "7:00 as 16:00", "manhã"), então vai
+        # literal, sem interpretação.
         f"Horario: {dados['horario']}\n"
         f"Cidade: {dados['cidade']}\n"
         f"Regional: {dados['regiao']}\n"

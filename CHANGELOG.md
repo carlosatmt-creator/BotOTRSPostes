@@ -5,6 +5,16 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.20.1] — 2026-08-03
+
+### Corrigido
+- **A mensagem de WhatsApp mostrava a data do envio, não a da obra.** Um chamado aberto em 03/08 para obra em 04/08 avisava `Data: 03/08/2026` logo abaixo de um assunto dizendo `Troca de postes 04/08/2026` — duas datas diferentes para a mesma obra, e o supervisor recebia a errada.
+- A linha usava `agora.strftime(...)` em vez de `dados['data']`. O bug existia desde a v1.6.0, mas só aparece quando o chamado **não** é criado no mesmo dia da obra — que passou a ser a regra com o agendamento em D-1. O caso reportado foi criado manualmente, então não dependia de agendamento.
+- Curiosidade que ajudou a achar: o comentário logo abaixo já explicava que o *Horário* é o do chamado e não o do envio. A Data é que estava fora dessa regra.
+
+### Notas técnicas
+- 85 testes (eram 81). O novo `tests/test_whatsapp.py` fixa que **data e horário vêm do chamado** e que a **saudação** é a única coisa que depende de quando a mensagem sai — a distinção que o bug apagava.
+
 ## [1.20.0] — 2026-08-02 — executor como processo próprio e API HTTP
 
 ### Adicionado
