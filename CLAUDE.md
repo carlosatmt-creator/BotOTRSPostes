@@ -47,6 +47,7 @@ Dados de apoio:
 - `cidades.json` — mapa `empresa → { cidade → regional }`. Desde a v1.12.0 dá para editar pela aba **Configurações → Cidades**; a gravação é atômica e faz backup em `.bak`, porque um JSON inválido aqui derruba o app inteiro (`st.stop()` na carga).
 - `logs/historico.db` — SQLite com os chamados abertos (data, assunto, chamado pai/filho e o status de cada um). Fica em `logs/` de propósito, pois essa pasta é volume persistente no Docker. O schema evolui por `ALTER TABLE` condicional em `_conexao_historico()` — para acrescentar coluna, basta declará-la em `_COLUNAS_STATUS`; nunca recrie a tabela, há dados de produção nela.
 - `logs/historico.db` guarda **também** a tabela `agendamentos` (chamados marcados para criar depois), aberta por `_conexao_agendamentos()`. São helpers separados de propósito: as tabelas são independentes e não vale mexer numa função que já roda com dados reais.
+- **Migração de schema**: para acrescentar coluna, declare em `_COLUNAS_STATUS` (chamados) ou `_COLUNAS_AGENDAMENTOS` (agendamentos) — `_garantir_colunas()` faz o `ALTER TABLE ADD COLUMN` condicional a cada conexão. Nada de Alembic: ele traz o SQLAlchemy junto e, no SQLite, contorna os limites do `ALTER` **recriando a tabela**, que é justamente o proibido aqui. O mecanismo só sabe ACRESCENTAR — renomear/remover/mudar tipo é operação manual, com backup do `.db` antes.
 - `agendamentos_anexos/` — anexos dos agendamentos. Fica **fora** de `temp_uploads/` porque aquele é varrido a cada 24h.
 
 ## Como rodar / testar

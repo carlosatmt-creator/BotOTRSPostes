@@ -165,6 +165,12 @@
 - [x] f-strings sem placeholder corrigidos no `app.py`
 - [ ] Verificação pré-deploy: hoje o CI avisa, mas nada impede subir com teste vermelho
 
+### Migração de schema (v1.20.3)
+- [x] `_garantir_colunas()` unificado para as duas tabelas
+- [x] `agendamentos` ganhou o mecanismo que só `chamados` tinha
+- [x] Testes que falham se a migração for removida
+- [x] Alembic avaliado e descartado (recria tabela no SQLite; traz SQLAlchemy junto)
+
 ## 🔜 Backlog
 
 

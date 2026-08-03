@@ -26,6 +26,25 @@ _COLUNAS_STATUS = {
     "status_verificado_em": "TEXT",
 }
 
+def _garantir_colunas(conn, tabela, colunas):
+    """Acrescenta as colunas que faltam, em bancos criados por versões antigas.
+
+    É toda a "migração" que este projeto precisa: um `ALTER TABLE ADD COLUMN`
+    condicional, barato e idempotente, rodado a cada abertura de conexão. Não
+    usamos Alembic de propósito — ele traz o SQLAlchemy junto e, no SQLite,
+    resolve as limitações do ALTER **recriando a tabela**, que é exatamente o
+    que não se pode fazer aqui: há dados de produção nela.
+
+    Só sabe ACRESCENTAR coluna. Renomear, remover ou mudar tipo exigiria
+    recriar a tabela — se um dia for inevitável, faça backup do .db antes e
+    trate como operação manual, não como algo que roda sozinho no arranque.
+    """
+    existentes = {linha[1] for linha in conn.execute(f"PRAGMA table_info({tabela})")}
+    for coluna, tipo in colunas.items():
+        if coluna not in existentes:
+            conn.execute(f"ALTER TABLE {tabela} ADD COLUMN {coluna} {tipo}")
+            logger.info(f"Migração: coluna '{coluna}' acrescentada em '{tabela}'.")
+
 def _conexao_historico():
     conn = sqlite3.connect(HISTORICO_DB_PATH)
     conn.execute("""
@@ -37,10 +56,7 @@ def _conexao_historico():
             chamado_filho TEXT
         )
     """)
-    existentes = {linha[1] for linha in conn.execute("PRAGMA table_info(chamados)")}
-    for coluna, tipo in _COLUNAS_STATUS.items():
-        if coluna not in existentes:
-            conn.execute(f"ALTER TABLE chamados ADD COLUMN {coluna} {tipo}")
+    _garantir_colunas(conn, "chamados", _COLUNAS_STATUS)
     return conn
 
 def classificar_estado_otrs(texto_estado):
@@ -140,6 +156,15 @@ AG_CANCELADO = "cancelado"
 AG_REVISAO = "revisao"          # venceu depois da obra: não executa sozinho
 AG_STATUS_ABERTOS = (AG_PENDENTE, AG_REVISAO, AG_EXECUTANDO)
 
+# Colunas acrescentadas DEPOIS da criação original da tabela, no mesmo esquema
+# usado por `_COLUNAS_STATUS` em `chamados`. Está vazio porque `agendamentos`
+# nasceu completa na v1.18.0 — mas o mecanismo existe: para acrescentar coluna,
+# declare aqui e pronto.
+#
+# Sem isto, um banco já existente (como o de produção) manteria o schema antigo
+# em silêncio e o app quebraria no primeiro INSERT com a coluna nova.
+_COLUNAS_AGENDAMENTOS = {}
+
 def _conexao_agendamentos():
     conn = sqlite3.connect(HISTORICO_DB_PATH)
     conn.execute("""
@@ -159,6 +184,7 @@ def _conexao_agendamentos():
             chamado_filho TEXT
         )
     """)
+    _garantir_colunas(conn, "agendamentos", _COLUNAS_AGENDAMENTOS)
     return conn
 
 def _iso_br(dt):

@@ -180,3 +180,69 @@ def test_banco_antigo_ganha_a_tabela_sem_perder_dados(core, banco_mod, tmp_path,
     assert "agendamentos" in tabelas
     assert conferencia.execute("SELECT count(*) FROM chamados").fetchone()[0] == 2
     conferencia.close()
+
+
+# --------------------------------------------------------------------------
+# Mecanismo de migração
+# --------------------------------------------------------------------------
+def test_coluna_nova_em_agendamentos_aparece_em_banco_existente(core, banco_mod, tmp_path, monkeypatch):
+    """A lacuna que este mecanismo fecha.
+
+    `agendamentos` só tinha `CREATE TABLE IF NOT EXISTS`: um banco já criado
+    (como o de produção) manteria o schema antigo em silêncio e o app quebraria
+    no primeiro INSERT com a coluna nova. Agora basta declarar em
+    `_COLUNAS_AGENDAMENTOS`, como já era em `chamados`.
+    """
+    banco = tmp_path / "existente.db"
+    monkeypatch.setattr(banco_mod, "HISTORICO_DB_PATH", str(banco))
+
+    core.listar_agendamentos()                      # cria com o schema atual
+    with banco_mod._conexao_agendamentos() as conn:
+        conn.execute("INSERT INTO agendamentos (criado_em, executar_em, status,"
+                     " dados_json) VALUES ('x', 'y', 'pendente', '{}')")
+
+    monkeypatch.setitem(banco_mod._COLUNAS_AGENDAMENTOS, "prioridade", "TEXT")
+    core.listar_agendamentos()                      # é aqui que a migração roda
+
+    with banco_mod._conexao_agendamentos() as conn:
+        colunas = {l[1] for l in conn.execute("PRAGMA table_info(agendamentos)")}
+        assert "prioridade" in colunas, "a coluna declarada não foi criada"
+        assert conn.execute("SELECT count(*) FROM agendamentos").fetchone()[0] == 1, \
+            "o registro que já existia não pode se perder na migração"
+
+
+def test_migracao_e_idempotente(core, banco_mod, tmp_path, monkeypatch):
+    """Roda a cada abertura de conexão, então repetir não pode dar erro.
+
+    Um segundo `ADD COLUMN` da mesma coluna faria o SQLite estourar.
+    """
+    banco = tmp_path / "repetido.db"
+    monkeypatch.setattr(banco_mod, "HISTORICO_DB_PATH", str(banco))
+    monkeypatch.setitem(banco_mod._COLUNAS_AGENDAMENTOS, "prioridade", "TEXT")
+
+    for _ in range(5):
+        core.listar_agendamentos()
+        core.listar_chamados_historico()
+
+    with banco_mod._conexao_agendamentos() as conn:
+        colunas = [l[1] for l in conn.execute("PRAGMA table_info(agendamentos)")]
+        assert colunas.count("prioridade") == 1, "a coluna foi criada mais de uma vez"
+
+
+def test_garantir_colunas_nao_mexe_no_que_ja_existe(core, banco_mod, tmp_path, monkeypatch):
+    """Só ACRESCENTA. Nunca recria a tabela — há dados de produção nela."""
+    import sqlite3
+
+    banco = tmp_path / "dados.db"
+    conn = sqlite3.connect(banco)
+    conn.execute("CREATE TABLE alvo (id INTEGER PRIMARY KEY, nome TEXT)")
+    conn.execute("INSERT INTO alvo (nome) VALUES ('registro real')")
+    conn.commit()
+
+    banco_mod._garantir_colunas(conn, "alvo", {"nome": "TEXT", "extra": "TEXT"})
+    conn.commit()
+
+    colunas = [l[1] for l in conn.execute("PRAGMA table_info(alvo)")]
+    assert colunas == ["id", "nome", "extra"], "coluna existente não pode ser recriada"
+    assert conn.execute("SELECT nome FROM alvo").fetchone()[0] == "registro real"
+    conn.close()

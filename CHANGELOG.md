@@ -5,6 +5,16 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.20.3] — 2026-08-03
+
+### Corrigido
+- **A tabela `agendamentos` não tinha mecanismo de migração.** Só existia `CREATE TABLE IF NOT EXISTS`: acrescentar uma coluna faria um banco já existente (como o de produção) manter o schema antigo **em silêncio**, e o app quebraria no primeiro `INSERT`. A tabela `chamados` já tinha isso desde a v1.5.0 — a assimetria passou despercebida quando `agendamentos` nasceu na v1.18.0.
+- `_garantir_colunas(conn, tabela, colunas)` unifica o mecanismo para as duas tabelas. Para acrescentar coluna agora basta declará-la em `_COLUNAS_STATUS` ou `_COLUNAS_AGENDAMENTOS`.
+
+### Notas técnicas
+- **Alembic foi avaliado e descartado**, por três motivos concretos: (1) é ferramenta do SQLAlchemy e o traria junto, num projeto que usa `sqlite3` puro e reinstala as dependências a cada restart do container; (2) no SQLite ele contorna os limites do `ALTER TABLE` **recriando a tabela** — exatamente o que este projeto proíbe, porque há dados de produção nela; (3) exigiria `stamp` no banco existente e transformaria a migração em passo obrigatório de deploy, hoje automática na primeira conexão. Com 2 tabelas, 1 banco, 1 ambiente e 2 mudanças de schema em toda a vida do projeto, o custo não se paga. Passaria a valer com PostgreSQL, SQLAlchemy como ORM, ou migrações com backfill.
+- 88 testes (eram 85). Os três novos foram verificados **removendo a chamada de migração** e confirmando que falham — não passam por acidente.
+
 ## [1.20.2] — 2026-08-03
 
 ### Adicionado
