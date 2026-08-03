@@ -1,0 +1,46 @@
+# Roda a suíte e a análise estática a cada push.
+#
+# Não é um portão de deploy: a subida para produção é manual (cópia de arquivo
+# + restart do container), então o resultado daqui AVISA, não impede. O valor é
+# ser um seguro contra esquecimento — o de qualquer pessoa que mexa no repo.
+#
+# O pyflakes está aqui por mérito próprio: durante a extração do core/ ele pegou
+# três bugs que os testes não pegariam (BASE_DIR apontando para core/, imports
+# faltando em robo.py e um nome indefinido num caminho atrás da senha do painel).
+name: Testes
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 3.11 de propósito: é a versão que roda em produção (container
+      # cimg/python:3.11-browsers). Testar aqui no que o servidor usa vale
+      # mais do que cobrir versões que ninguém executa.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Instalar dependências
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      # Roda antes dos testes: nome indefinido quebra em execução, não na
+      # coleta do pytest, então é o tipo de erro que passa despercebido.
+      - name: Análise estática (pyflakes)
+        run: python -m pyflakes app.py api.py executor_main.py core/*.py tests/*.py
+
+      - name: Suíte de testes
+        run: python -m pytest -q

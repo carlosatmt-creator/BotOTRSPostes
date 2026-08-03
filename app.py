@@ -96,7 +96,7 @@ if st.session_state.get("_ultimo_sucesso_msg"):
     st.toast(st.session_state.pop("_ultimo_sucesso_msg"), icon="🎉")
 
 st.title("🔧 SOLICITAÇÃO DE POSTES")
-st.caption("Automação OTRS — Postes v1.20.1")
+st.caption("Automação OTRS — Postes v1.20.2")
 
 # Rede de segurança para anexos de agendamentos encerrados cuja limpeza falhou.
 # Não pode entrar no bloco de inicialização lá do topo (o `if not
@@ -314,7 +314,7 @@ with tab_solicitacao:
         erros_validacao = validar_dados(dados_input)
         lock_obtido, dono_atual, sucesso = False, None, False
         if erros_validacao:
-            st.error(f"Por favor, corrija os erros de validação antes de prosseguir:\n\n" + "\n".join([f"- {e}" for e in erros_validacao]))
+            st.error("Por favor, corrija os erros de validação antes de prosseguir:\n\n" + "\n".join([f"- {e}" for e in erros_validacao]))
         elif agendar:
             if not agendamento_valido:
                 st.error("⛔ Corrija a data/hora do agendamento antes de continuar.")
@@ -343,7 +343,7 @@ with tab_solicitacao:
                 pass
             sucesso = False
             st.warning(
-                f"⏳ **Já existe uma automação em andamento**"
+                "⏳ **Já existe uma automação em andamento**"
                 + (f" (iniciada às {desde})" if desde else "")
                 + ".\n\nEspere ela terminar antes de iniciar outra — o robô abre um navegador "
                   "por execução e duas ao mesmo tempo atrapalham uma à outra."

@@ -5,6 +5,19 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.20.2] — 2026-08-03
+
+### Adicionado
+- **Integração contínua** (`.github/workflows/testes.yml`): a cada push na `main`, o GitHub Actions instala as dependências, roda o `pyflakes` e a suíte de testes. Usa **Python 3.11**, a mesma versão do container de produção — testar no que o servidor executa vale mais que cobrir versões que ninguém roda.
+- O `pyflakes` está no CI por mérito próprio: durante a extração do `core/` ele pegou três bugs que os testes não pegariam, incluindo um nome indefinido num caminho atrás da senha do painel, que não dá para exercitar clicando.
+
+### Corrigido
+- `core/__init__.py` declara **`__all__`** (89 nomes, gerado dos próprios imports). Sem isso o `pyflakes` acusava "imported but unused" em cada reexportação e reprovava o CI de cara — e o `# noqa: F401` que estava lá **não resolve**, porque o pyflakes não interpreta essa marcação. O `__all__` é a forma correta de declarar reexportação intencional.
+- Dois f-strings sem placeholder no `app.py` (o prefixo `f` não fazia nada).
+
+### Notas técnicas
+- **O CI avisa, não impede.** O deploy continua manual (cópia de arquivo + restart do container), então um resultado vermelho não bloqueia a subida — e se o push for seguido de deploy imediato, o aviso chega depois. O valor é ser seguro contra esquecimento, não portão. Fechar essa lacuna exigiria verificação no próprio processo de deploy, que ficou no backlog.
+
 ## [1.20.1] — 2026-08-03
 
 ### Corrigido

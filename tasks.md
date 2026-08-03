@@ -159,6 +159,12 @@
 - [ ] Front em React consumindo a API (decisão separada)
 - [ ] Criar agendamento a partir do e-mail da CEMIG via API, sem digitação
 
+### Integração contínua (v1.20.2)
+- [x] GitHub Actions rodando pytest + pyflakes a cada push
+- [x] `__all__` no `core/__init__.py` (pyflakes não interpreta `# noqa`)
+- [x] f-strings sem placeholder corrigidos no `app.py`
+- [ ] Verificação pré-deploy: hoje o CI avisa, mas nada impede subir com teste vermelho
+
 ## 🔜 Backlog
 
 
@@ -175,7 +181,6 @@
 - [ ] Alinhar/remover o `Dockerfile` legado (drift porta 4000×4500, imagem slim×cimg)
 - [ ] Deploy por chave SSH em vez de senha
 - [ ] Centralizar seletores CSS e contagens de setas (`num_setas`, regionais)
-- [ ] Testes automatizados de `validar_dados()` e da camada de histórico
 - [ ] Retenção/limpeza automática do histórico (a de `temp_uploads` saiu na v1.8.0)
 - [ ] Healthcheck do container + alerta de disco cheio
 - [ ] Paginação/filtro/busca na aba Histórico

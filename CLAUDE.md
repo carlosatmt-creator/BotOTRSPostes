@@ -60,7 +60,11 @@ python -m pytest               # suíte de testes (pip install -r requirements-d
 
 Para verificação de UI use o preview do Streamlit e cheque o campo pelo `aria-label`.
 
-Antes de mexer na estrutura, rode `python -m pyflakes app.py core/*.py`: ele acha nome indefinido em **qualquer** caminho do arquivo, inclusive dentro do bloco protegido por senha, que não dá para exercitar clicando.
+Antes de mexer na estrutura, rode `python -m pyflakes app.py api.py executor_main.py core/*.py tests/*.py`: ele acha nome indefinido em **qualquer** caminho do arquivo, inclusive dentro do bloco protegido por senha, que não dá para exercitar clicando. Os mesmos dois comandos rodam no GitHub Actions a cada push (`.github/workflows/testes.yml`).
+
+O CI **avisa, não impede**: o deploy é manual (cópia de arquivo + restart), então um resultado vermelho não bloqueia a subida. Serve como seguro contra esquecimento.
+
+O `pyflakes` sai com código 1 em **qualquer** aviso e **não interpreta `# noqa`** — por isso o `core/__init__.py` declara `__all__` em vez de marcar as reexportações com noqa.
 
 ## Convenções importantes (aprendidas na prática)
 

@@ -11,8 +11,6 @@ o `app.py` (Streamlit), amanhã um executor em processo próprio ou uma API HTTP
 O `import` abaixo é a API pública. `app.py` importa daqui, então acrescentar algo
 ao núcleo exige apenas expor o nome nesta lista.
 """
-# Reexportação intencional: os nomes existem para quem importa `core`, então
-# "imported but unused" aqui é esperado (daí o noqa no fim do bloco).
 from core.arquivos import (EXTENSOES_IMAGEM, TEMP_UPLOADS_DIR, eh_imagem,
                            limpar_uploads_antigos)
 from core.banco import (AG_CANCELADO, AG_ERRO, AG_EXECUTADO, AG_EXECUTANDO,
@@ -59,4 +57,46 @@ from core.seguranca import (AUTOMACAO_LOCK_FILE, LOCKOUT_DURACAO_MINUTOS,
                             senha_painel_confere, verificar_hash_senha)
 from core.validacao import validar_dados
 from core.whatsapp import (EvolutionWhatsApp, montar_mensagem_whatsapp,
-                           notificar_supervisor_whatsapp, saudacao_por_horario)  # noqa: F401
+                           notificar_supervisor_whatsapp, saudacao_por_horario)
+
+# Reexportação intencional: estes nomes existem para quem faz `from core import X`.
+# Declarar em `__all__` é o que diz isso ao analisador estático — sem ele o
+# pyflakes acusa "imported but unused" em cada linha e reprova o CI. Um `# noqa`
+# não resolveria: o pyflakes não interpreta essa marcação.
+__all__ = [
+    "AGENDAMENTOS_ANEXOS_DIR", "AG_CANCELADO", "AG_ERRO", "AG_EXECUTADO",
+    "AG_EXECUTANDO", "AG_PENDENTE", "AG_REVISAO", "AG_STATUS_ABERTOS",
+    "AUTOMACAO_LOCK_FILE", "BASE_DIR", "CHANGELOG_PATH", "CIDADES_JSON_PATH",
+    "CIDADES_POR_EMPRESA", "CLIENTE_ESPERADO", "CidadesIndisponiveis",
+    "ConfigManager", "EXECUTOR_INTERVALO_S", "EXECUTOR_NOME_THREAD",
+    "EXTENSOES_IMAGEM", "EvolutionWhatsApp", "FILA_POR_EMPRESA",
+    "FILA_ROT_POR_REGIONAL", "FUSO_BRASIL", "HISTORICO_DB_PATH",
+    "HORARIO_AGENDAMENTO_PADRAO", "ItemNaoEncontrado",
+    "LOCKOUT_DURACAO_MINUTOS", "LOCKOUT_MAX_TENTATIVAS", "LOG_DIR",
+    "NOTIFICACOES_JSON_PATH", "OTRSRobot", "SERVICO_FILHO",
+    "SERVICO_PAI_POR_EMPRESA", "SLA_CHAMADO", "TEMP_UPLOADS_DIR",
+    "TIPO_CHAMADO", "_finalizar_agendamento", "_painel_esta_bloqueado",
+    "_registrar_tentativa_falha_painel", "_remover_anexos_agendamento",
+    "_resetar_lockout_painel", "adquirir_lock_automacao",
+    "agendamentos_a_executar", "agora_br", "atualizar_datahora_agendamento",
+    "atualizar_status_no_historico", "cancelar_agendamento",
+    "carregar_changelog", "carregar_cidades_por_empresa",
+    "carregar_notificacoes", "classificar_estado_otrs", "configurar_logging",
+    "criar_agendamento", "descrever_distancia_da_obra",
+    "destravar_execucoes_interrompidas", "devolver_agendamento_para_pendente",
+    "eh_imagem", "escolher_artigo_para_dividir", "executar_agendamento",
+    "extrair_primeiro_horario", "gerar_hash_senha",
+    "iniciar_executor_agendamentos", "liberar_lock_automacao",
+    "limpar_anexos_agendamentos_orfaos", "limpar_logs_antigos",
+    "limpar_uploads_antigos", "listar_agendamentos",
+    "listar_chamados_historico", "marcar_para_revisao",
+    "montar_mensagem_whatsapp", "normalizar_numero_whatsapp",
+    "notificar_supervisor_whatsapp", "numeros_para_verificar",
+    "obter_agendamento", "obter_caminho_chromedriver",
+    "obter_cidades_empresa", "obter_regiao_cidade",
+    "painel_usa_senha_em_texto_puro", "reivindicar_agendamento",
+    "resolver_destinos_whatsapp", "rodar_executor",
+    "salvar_chamado_historico", "salvar_cidades_por_empresa",
+    "salvar_notificacoes", "saudacao_por_horario", "senha_painel_confere",
+    "sugerir_agendamento", "validar_dados", "verificar_hash_senha",
+]
