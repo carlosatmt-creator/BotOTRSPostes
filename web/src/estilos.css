@@ -118,3 +118,11 @@ td.numero { font-variant-numeric: tabular-nums; }
 .selo.fechado { color: var(--texto-fraco); }
 
 .vazio { color: var(--texto-fraco); font-size: .9rem; text-align: center; padding: 1.5rem 0; }
+
+/* Radios lado a lado, como o `horizontal=True` do Streamlit. */
+.opcoes { display: flex; gap: 1.2rem; flex-wrap: wrap; }
+
+/* O resumo do agendamento: informativo, distinto do alerta amarelo. */
+.aviso.azul {
+  background: rgba(56,139,253,.12); border: 1px solid #388bfd; color: #79c0ff;
+}

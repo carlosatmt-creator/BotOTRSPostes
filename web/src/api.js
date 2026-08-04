@@ -9,6 +9,11 @@
 //     um com o devtools aberto.
 const BASE = '/api'
 
+// Mesmo valor de `HORARIO_AGENDAMENTO_PADRAO` no núcleo. Fica aqui porque é o
+// que a tela MOSTRA quando não dá para ler nada do texto livre; quem decide de
+// fato é a API, que aplica o mesmo padrão ao criar sem `executar_em`.
+export const HORARIO_PADRAO = '07:00'
+
 async function pedir(rota, opcoes = {}) {
   const resp = await fetch(`${BASE}${rota}`, opcoes)
   if (!resp.ok) {

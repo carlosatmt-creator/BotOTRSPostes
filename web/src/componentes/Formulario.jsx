@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../api.js'
 import PainelExecucao from './PainelExecucao.jsx'
+import Agendamento from './Agendamento.jsx'
 
 const hoje = () => new Date().toISOString().slice(0, 10)
 const paraBR = (iso) => iso.split('-').reverse().join('/')
@@ -14,13 +15,15 @@ export default function Formulario({ aoMudarAgendamentos }) {
   const [horarioLido, definirHorarioLido] = useState(null)
   const [qtdNaoInformada, definirQtdNaoInformada] = useState(false)
   const [qtdPostes, definirQtdPostes] = useState('1')
+  const [origem, definirOrigem] = useState('whatsapp')
   const [assunto, definirAssunto] = useState('')
   const [assuntoTocado, definirAssuntoTocado] = useState(false)
   const [localizacao, definirLocalizacao] = useState('')
   const [texto, definirTexto] = useState('')
   const [enviarWhats, definirEnviarWhats] = useState(false)
   const [agendar, definirAgendar] = useState(false)
-  const [executarEm, definirExecutarEm] = useState('')
+  const [dataAg, definirDataAg] = useState('')
+  const [horaAg, definirHoraAg] = useState('')
   const [arquivos, definirArquivos] = useState([])
   const [enviandoAnexo, definirEnviandoAnexo] = useState(false)
   const [erros, definirErros] = useState([])
@@ -45,10 +48,13 @@ export default function Formulario({ aoMudarAgendamentos }) {
   // O assunto tem um padrão, mas para de ser sugerido assim que o operador
   // digita o dele — sobrescrever o que a pessoa escreveu é pior que não ajudar.
   useEffect(() => {
-    if (!assuntoTocado && cidade) {
-      definirAssunto(`Troca de postes ${paraBR(dataObra)} - ${cidade}`)
-    }
-  }, [cidade, dataObra, assuntoTocado])
+    if (assuntoTocado) return
+    // Vindo de e-mail o assunto nasce vazio de propósito: o operador cola o
+    // assunto do próprio e-mail, que é o que a equipe reconhece.
+    definirAssunto(origem === 'whatsapp' && cidade
+      ? `Troca de postes ${paraBR(dataObra)} - ${cidade}`
+      : '')
+  }, [cidade, dataObra, origem, assuntoTocado])
 
   // O horário é texto livre ("7 as 16h", "manhã"). Mostrar o que a API
   // entendeu evita a surpresa de agendar para uma hora que não era a esperada.
@@ -83,7 +89,8 @@ export default function Formulario({ aoMudarAgendamentos }) {
   function limpar() {
     definirCidade(''); definirHorario(''); definirAssunto(''); definirAssuntoTocado(false)
     definirLocalizacao(''); definirTexto(''); definirArquivos([]); definirEnviarWhats(false)
-    definirQtdPostes('1'); definirQtdNaoInformada(false); definirExecutarEm('')
+    definirQtdPostes('1'); definirQtdNaoInformada(false)
+    definirOrigem('whatsapp'); definirDataAg(''); definirHoraAg('')
   }
 
   async function enviar() {
@@ -91,7 +98,9 @@ export default function Formulario({ aoMudarAgendamentos }) {
     if (!cidade) problemas.push('Escolha a cidade.')
     if (assunto.trim().length < 5) problemas.push('O assunto precisa de pelo menos 5 caracteres.')
     if (!localizacao.trim()) problemas.push('Localização é obrigatória.')
-    if (agendar && !executarEm) problemas.push('Escolha quando o chamado deve ser criado.')
+    if (agendar && (!dataAg || !horaAg)) problemas.push('Escolha a data e a hora do agendamento.')
+    if (agendar && dataAg && horaAg && new Date(`${dataAg}T${horaAg}`) <= new Date())
+      problemas.push('O agendamento está no passado. Escolha data e hora futuras.')
     if (problemas.length) { definirErros(problemas); definirSucesso(null); return }
 
     definirErros([]); definirSalvando(true)
@@ -104,7 +113,9 @@ export default function Formulario({ aoMudarAgendamentos }) {
     }
     try {
       if (agendar) {
-        const criado = await api.criarAgendamento({ ...dados, executar_em: new Date(executarEm).toISOString() })
+        const criado = await api.criarAgendamento({
+          ...dados, executar_em: new Date(`${dataAg}T${horaAg}`).toISOString(),
+        })
         definirSucesso(`Agendamento #${criado.id} salvo para ${new Date(criado.executar_em).toLocaleString('pt-BR')}.`)
         aoMudarAgendamentos?.()
       } else {
@@ -186,19 +197,39 @@ export default function Formulario({ aoMudarAgendamentos }) {
 
       <div className="cartao">
         <h2>📱 Detalhes do chamado</h2>
+        {/* A origem decide só o assunto padrão: vindo do grupo de WhatsApp o
+            texto é sempre o mesmo, então vale sugerir; vindo de e-mail o
+            operador cola o assunto do próprio e-mail. */}
         <div className="campo">
-          <label htmlFor="assunto">Assunto</label>
+          <label>Origem da Solicitação:</label>
+          <div className="opcoes">
+            <label className="checkbox">
+              <input type="radio" name="origem" checked={origem === 'whatsapp'}
+                     onChange={() => definirOrigem('whatsapp')} />
+              💬 Grupo WhatsApp
+            </label>
+            <label className="checkbox">
+              <input type="radio" name="origem" checked={origem === 'email'}
+                     onChange={() => definirOrigem('email')} />
+              📧 E-mail
+            </label>
+          </div>
+        </div>
+
+        <div className="campo">
+          <label htmlFor="assunto">Assunto do Ticket:</label>
           <input id="assunto" value={assunto}
                  onChange={(e) => { definirAssunto(e.target.value); definirAssuntoTocado(true) }} />
         </div>
         <div className="campo">
-          <label htmlFor="local">Link ou geolocalização</label>
-          <input id="local" value={localizacao} placeholder="https://maps.google.com/?q=…"
-                 onChange={(e) => definirLocalizacao(e.target.value)} />
+          <label htmlFor="texto">Detalhes adicionais da solicitação:</label>
+          <textarea id="texto" value={texto} placeholder="Digite aqui os detalhes adicionais..."
+                    onChange={(e) => definirTexto(e.target.value)} />
         </div>
         <div className="campo">
-          <label htmlFor="texto">Detalhes adicionais</label>
-          <textarea id="texto" value={texto} onChange={(e) => definirTexto(e.target.value)} />
+          <label htmlFor="local">Link ou Geolocalização:</label>
+          <input id="local" value={localizacao} placeholder="https://maps.google.com/?q=…"
+                 onChange={(e) => definirLocalizacao(e.target.value)} />
         </div>
 
         <div className="campo">
@@ -229,21 +260,13 @@ export default function Formulario({ aoMudarAgendamentos }) {
           Avisar o supervisor por WhatsApp
         </label>
 
-        <div className="campo">
-          <label>Quando criar o chamado</label>
-          <label className="checkbox">
-            <input type="radio" checked={!agendar} onChange={() => definirAgendar(false)} />
-            Criar agora (entra na fila)
-          </label>
-          <label className="checkbox" style={{ marginTop: '.3rem' }}>
-            <input type="radio" checked={agendar} onChange={() => definirAgendar(true)} />
-            Agendar
-          </label>
-          {agendar && (
-            <input type="datetime-local" style={{ marginTop: '.5rem' }} value={executarEm}
-                   onChange={(e) => definirExecutarEm(e.target.value)} />
-          )}
-        </div>
+        <Agendamento
+          agendar={agendar} definirAgendar={definirAgendar}
+          dataObra={dataObra} horarioTexto={horario}
+          horarioLido={horarioLido?.horario_lido || null}
+          dataAg={dataAg} definirDataAg={definirDataAg}
+          horaAg={horaAg} definirHoraAg={definirHoraAg}
+        />
 
         <button className="primario" onClick={enviar} disabled={salvando || enviandoAnexo}>
           {salvando ? 'Enviando…' : agendar ? '🗓️ Agendar chamado' : '▶ Colocar na fila'}
