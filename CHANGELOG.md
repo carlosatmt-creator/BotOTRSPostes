@@ -5,6 +5,27 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.23.0] — 2026-08-03 — a tela usa a fila
+
+### Alterado
+- **"Iniciar Automação" agora ENFILEIRA em vez de rodar na sessão.** O robô passa a ser sempre executado pelo executor, nunca dentro do processo que desenha a tela. A fila existia desde a v1.21.0, mas só a API a usava — o operador não via benefício nenhum dela.
+  - O segundo operador recebia **"já existe uma automação em andamento"** e tinha que tentar de novo, na mão, sem saber quando. Agora recebe **"você é o 2º da fila"** e o pedido dele executa sozinho quando chegar a vez.
+  - A tela deixou de ficar presa por 2-4 minutos. Dá para **fechar o navegador** que o chamado é criado do mesmo jeito — antes, fechar a aba no meio matava a execução.
+- **"Criar agora" (aba Agendados) também só enfileira.** Antes ele rodava o robô na sessão e disputava a trava com o executor; agora `antecipar_agendamento()` apenas puxa a hora marcada para agora, e quem executa continua sendo o executor.
+
+### Adicionado
+- **Painel de acompanhamento** no Formulário, que se atualiza sozinho a cada 2s (`st.fragment`): posição na fila, a mensagem atual do robô durante a execução, e no fim os números do chamado pai e do filho. Para de consultar o banco quando termina.
+- Aviso de **executor parado**: passando 90s na frente da fila sem começar, a tela diz que o container `otrs_executor` pode estar fora e deixa claro que o pedido não se perde.
+- **`POST /agendamentos/{id}/executar`** — o "criar agora" pela API, que faltava. Responde 409 se a execução já estiver em andamento.
+- `antecipar_agendamento()` no núcleo, usado pelos dois.
+
+### Notas técnicas
+- `antecipar_agendamento()` só alcança `AG_STATUS_EDITAVEIS`. Rebaixar para `pendente` algo que já está `executando` faria o executor reivindicar de novo e **abrir um segundo chamado igual** — a mesma razão que impede cancelar e remarcar em voo (v1.21.1).
+- O painel usa `st.rerun(scope="app")`: dentro de um fragmento o `st.rerun()` padrão recarrega só o fragmento, e ele voltaria a se desenhar mesmo depois do "Fechar".
+- A limpeza dos arquivos temporários saiu da tela: quem cria o agendamento **move** os anexos para `agendamentos_anexos/`, então apagar ali destruiria o anexo do próprio pedido.
+- O `app.py` não adquire mais a trava de automação — quem serializa os robôs é o executor, que já fazia isso.
+- 130 testes (eram 123). Verificado na tela: fila com posição, execução em andamento com progresso, sucesso com os números, aviso de executor parado e o "criar agora" da aba Agendados.
+
 ## [1.22.0] — 2026-08-03 — upload de anexo pela API
 
 ### Adicionado

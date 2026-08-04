@@ -26,7 +26,8 @@ from pydantic import BaseModel, Field
 from core import (AG_EXECUTANDO, AG_PENDENTE, AnexoInvalido,
                   CIDADES_POR_EMPRESA, caminho_de_upload, gravar_upload,
                   TAMANHO_MAXIMO_ANEXO_BYTES,
-                  FUSO_BRASIL, agora_br, cancelar_agendamento,
+                  FUSO_BRASIL, agora_br, antecipar_agendamento,
+                  cancelar_agendamento,
                   configurar_logging, criar_agendamento, enfileirar_execucao,
                   atualizar_datahora_agendamento, extrair_primeiro_horario,
                   listar_agendamentos,
@@ -40,7 +41,7 @@ logger = logging.getLogger(__name__)
 app = FastAPI(
     title="BotOTRSPostes",
     description="Abertura e agendamento de chamados de troca de postes no OTRS.",
-    version="1.22.0",
+    version="1.23.0",
 )
 
 # Um front em React roda em outra origem (porta ou domínio diferentes), e sem
@@ -477,3 +478,30 @@ def fila():
             except (ValueError, TypeError):
                 continue
     return [_estado(a) for a in na_fila]
+
+
+@app.post("/agendamentos/{ag_id}/executar", response_model=EstadoExecucao,
+          tags=["agendamentos"], summary='"Criar agora": joga um agendamento na fila',
+          dependencies=[Depends(exigir_permissao_de_escrita)])
+def executar_agora(ag_id: int):
+    """Antecipa um agendamento para a fila de agora, sem esperar a hora marcada.
+
+    Não executa nada aqui — só muda a hora. Quem executa continua sendo o
+    executor, um robô por vez. Acompanhe por `GET /execucoes/{ag_id}`.
+    """
+    ag = obter_agendamento(ag_id)
+    if not ag:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Agendamento {ag_id} não existe.")
+    if not antecipar_agendamento(ag_id):
+        if ag["status"] == AG_EXECUTANDO:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"Agendamento {ag_id} já está sendo executado agora. "
+                f"Acompanhe por GET /execucoes/{ag_id}.",
+            )
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Agendamento {ag_id} já está encerrado (status '{ag['status']}').",
+        )
+    logger.info(f"[api] agendamento #{ag_id} antecipado para a fila")
+    return _estado(obter_agendamento(ag_id))

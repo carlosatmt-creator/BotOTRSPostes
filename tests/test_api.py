@@ -317,3 +317,30 @@ def test_remarcar_o_que_esta_executando_da_conflito(cliente, corpo_execucao, cor
 def test_remarcar_inexistente_da_404(cliente, core):
     futuro = (core.agora_br() + timedelta(days=2)).isoformat()
     assert cliente.put("/agendamentos/9999", json={"executar_em": futuro}).status_code == 404
+
+
+def test_criar_agora_joga_o_agendamento_na_fila(cliente, corpo_valido, core):
+    """POST /agendamentos/{id}/executar antecipa — não executa na requisição."""
+    ag_id = cliente.post("/agendamentos", json=corpo_valido).json()["id"]
+
+    r = cliente.post(f"/agendamentos/{ag_id}/executar")
+    assert r.status_code == 200
+    assert r.json()["status"] == core.AG_PENDENTE, "continua pendente; quem executa é o executor"
+
+    executar, _ = core.agendamentos_a_executar()
+    assert ag_id in [a["id"] for a in executar], "o executor tem que pegar no próximo ciclo"
+
+
+def test_criar_agora_recusa_execucao_em_andamento(cliente, corpo_valido, core):
+    """Rebaixar para 'pendente' o que já está no robô abriria um chamado duplicado."""
+    ag_id = cliente.post("/agendamentos", json=corpo_valido).json()["id"]
+    core.reivindicar_agendamento(ag_id)
+
+    assert cliente.post(f"/agendamentos/{ag_id}/executar").status_code == 409
+    assert core.obter_agendamento(ag_id)["status"] == core.AG_EXECUTANDO
+
+
+def test_criar_agora_exige_token(cliente, corpo_valido):
+    ag_id = cliente.post("/agendamentos", json=corpo_valido).json()["id"]
+    sem_token = cliente.post(f"/agendamentos/{ag_id}/executar", headers={"X-API-Key": "errado"})
+    assert sem_token.status_code == 401

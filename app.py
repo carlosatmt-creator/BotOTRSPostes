@@ -36,15 +36,14 @@ try:
         sugerir_agendamento,
         # persistência
         AG_EXECUTADO, AG_EXECUTANDO, AG_PENDENTE, AG_REVISAO, AG_CANCELADO,
-        AG_ERRO, AG_STATUS_ABERTOS, atualizar_datahora_agendamento,
-        atualizar_status_no_historico, cancelar_agendamento, criar_agendamento,
+        AG_ERRO, AG_STATUS_ABERTOS, antecipar_agendamento,
+        atualizar_datahora_agendamento, atualizar_status_no_historico,
+        cancelar_agendamento, criar_agendamento, enfileirar_execucao,
         limpar_anexos_agendamentos_orfaos, listar_agendamentos,
-        listar_chamados_historico, numeros_para_verificar,
-        salvar_chamado_historico,
+        listar_chamados_historico, numeros_para_verificar, obter_agendamento,
+        posicao_na_fila,
         # execução
-        OTRSRobot, adquirir_lock_automacao, executar_agendamento,
-        iniciar_executor_agendamentos, liberar_lock_automacao,
-        notificar_supervisor_whatsapp, validar_dados,
+        OTRSRobot, iniciar_executor_agendamentos, validar_dados,
         # segurança do painel
         _painel_esta_bloqueado, _registrar_tentativa_falha_painel,
         _resetar_lockout_painel, gerar_hash_senha,
@@ -96,7 +95,7 @@ if st.session_state.get("_ultimo_sucesso_msg"):
     st.toast(st.session_state.pop("_ultimo_sucesso_msg"), icon="🎉")
 
 st.title("🔧 SOLICITAÇÃO DE POSTES")
-st.caption("Automação OTRS — Postes v1.22.0")
+st.caption("Automação OTRS — Postes v1.23.0")
 
 # Rede de segurança para anexos de agendamentos encerrados cuja limpeza falhou.
 # Não pode entrar no bloco de inicialização lá do topo (o `if not
@@ -298,10 +297,7 @@ with tab_solicitacao:
     st.caption("⚠️ OBS: Somente funcionando em testes na OnNet")
 
     st.markdown("<br/>", unsafe_allow_html=True)
-    
-    # Caixa dinâmica de log em tempo real
-    status_container = st.empty()
-    
+
     if st.button("🗓️ AGENDAR CHAMADO" if agendar else "▶ INICIAR AUTOMAÇÃO",
                  type="primary", width="stretch"):
         dados_input = {
@@ -312,93 +308,116 @@ with tab_solicitacao:
         }
 
         erros_validacao = validar_dados(dados_input)
-        lock_obtido, dono_atual, sucesso = False, None, False
         if erros_validacao:
-            st.error("Por favor, corrija os erros de validação antes de prosseguir:\n\n" + "\n".join([f"- {e}" for e in erros_validacao]))
+            st.error("Por favor, corrija os erros de validação antes de prosseguir:\n\n"
+                     + "\n".join([f"- {e}" for e in erros_validacao]))
+        elif agendar and not agendamento_valido:
+            st.error("⛔ Corrija a data/hora do agendamento antes de continuar.")
         elif agendar:
-            if not agendamento_valido:
-                st.error("⛔ Corrija a data/hora do agendamento antes de continuar.")
-            else:
-                novo_id = criar_agendamento(
-                    agendamento_dt, dados_input, caminhos_temporarios,
-                    enviar_whats, dados_input["data"],
-                )
-                st.session_state["_resetar_formulario"] = True
-                st.session_state["_ultimo_sucesso_msg"] = (
-                    f"Agendamento #{novo_id} salvo para "
-                    f"{agendamento_dt.strftime('%d/%m/%Y às %H:%M')}"
-                )
-                st.rerun()
-        else:
-            # Só uma automação por vez: cada execução sobe um Chrome inteiro e
-            # usa a mesma sessão do OTRS. Dois operadores clicando junto
-            # derrubariam o servidor ou embaralhariam os chamados.
-            lock_obtido, dono_atual = adquirir_lock_automacao()
-
-        if not erros_validacao and not agendar and not lock_obtido:
-            desde = ""
-            try:
-                desde = datetime.fromisoformat(dono_atual["inicio"]).strftime("%H:%M:%S")
-            except Exception:
-                pass
-            sucesso = False
-            st.warning(
-                "⏳ **Já existe uma automação em andamento**"
-                + (f" (iniciada às {desde})" if desde else "")
-                + ".\n\nEspere ela terminar antes de iniciar outra — o robô abre um navegador "
-                  "por execução e duas ao mesmo tempo atrapalham uma à outra."
+            novo_id = criar_agendamento(
+                agendamento_dt, dados_input, caminhos_temporarios,
+                enviar_whats, dados_input["data"],
             )
-        elif not erros_validacao and not agendar:
-            try:
-                with st.spinner("Executando robô OTRS... Acompanhe o log abaixo:"):
-                    # Passa a caixinha de log diretamente como callback
-                    def render_status(mensagem):
-                        status_container.code(f"🤖 [STATUS BOT]: {mensagem}")
+            st.session_state["_resetar_formulario"] = True
+            st.session_state["_ultimo_sucesso_msg"] = (
+                f"Agendamento #{novo_id} salvo para "
+                f"{agendamento_dt.strftime('%d/%m/%Y às %H:%M')}"
+            )
+            st.rerun()
+        else:
+            # ENFILEIRA em vez de rodar aqui. Antes o robô rodava dentro da
+            # sessão do Streamlit, o que segurava a tela por 2-4 minutos e
+            # dava "já existe uma automação em andamento" para o segundo
+            # operador. Agora quem executa é sempre o executor - um robô por
+            # vez -, e quem chega depois entra na fila em vez de ser recusado.
+            #
+            # Efeito colateral bem-vindo: dá para fechar o navegador que o
+            # chamado é criado do mesmo jeito.
+            ag_id = enfileirar_execucao(
+                dados_input, arquivos=caminhos_temporarios,
+                enviar_whats=enviar_whats, data_obra=dados_input["data"],
+            )
+            st.session_state["_execucao_acompanhada"] = ag_id
+            st.session_state["_resetar_formulario"] = True
+            st.rerun()
 
-                    robot = OTRSRobot(config_mgr, status_callback=render_status)
-                    sucesso, chamado_pai, chamado_filho = robot.executar(dados_input)
+    # --- ACOMPANHAMENTO DA EXECUÇÃO ENFILEIRADA ---
+    # O executor roda em OUTRO processo e grava o progresso no banco; aqui só
+    # lemos. O fragmento se reexecuta sozinho a cada 2s, atualizando esta parte
+    # da tela sem recarregar o formulário inteiro.
+    _acompanhado = st.session_state.get("_execucao_acompanhada")
+    if _acompanhado:
+        st.markdown("---")
+        # Terminou? Então o fragmento não precisa mais consultar o banco de 2 em
+        # 2s — o resultado fica na tela até o operador fechar.
+        _ag_inicial = obter_agendamento(_acompanhado)
+        _em_curso = bool(_ag_inicial) and _ag_inicial["status"] in (AG_PENDENTE, AG_EXECUTANDO)
 
-                    if sucesso:
-                        salvar_chamado_historico(dados_input["assunto"], chamado_pai, chamado_filho)
-                        if enviar_whats:
-                            # Precisa rodar ANTES da limpeza dos temporários (abaixo) -
-                            # é a única janela em que os arquivos anexados ainda existem
-                            # em disco. Best-effort: falha aqui não muda o "sucesso".
-                            notificar_supervisor_whatsapp(
-                                config_mgr, dados_input, chamado_filho, caminhos_temporarios,
-                                status_cb=render_status,
-                            )
-                        st.success("🎉 Processo concluído com êxito! Os chamados foram abertos e divididos corretamentes no OTRS.")
-                    elif chamado_pai:
-                        # Falhou DEPOIS de criar o pai. O chamado existe no OTRS, então
-                        # registramos assim mesmo (sem filho) - senão vira um chamado
-                        # órfão, aberto de verdade e invisível para o histórico.
-                        salvar_chamado_historico(dados_input["assunto"], chamado_pai, None)
-                        st.error(
-                            f"❌ A automação falhou **depois** de criar o chamado pai.\n\n"
-                            f"⚠️ O chamado **{chamado_pai}** JÁ EXISTE no OTRS e ficou **sem o chamado filho** — "
-                            f"registrei no Histórico para não se perder. Conclua ou cancele ele manualmente."
-                        )
-                    else:
-                        st.error("❌ A automação falhou. Verifique os logs gerados na tela para identificar o ponto crítico.")
+        @st.fragment(run_every=2 if _em_curso else None)
+        def _painel_execucao():
+            ag = obter_agendamento(_acompanhado)
+            if not ag:
+                st.session_state.pop("_execucao_acompanhada", None)
+                return
 
-                # Limpa arquivos temporários após o processamento
-                for cp in caminhos_temporarios:
-                    if os.path.exists(cp):
-                        os.remove(cp)
-            finally:
-                # `finally` para a trava sair mesmo se algo estourar aqui - senão
-                # o app ficaria bloqueado até o timeout de 15 min.
-                liberar_lock_automacao()
+            cabecalho, botao = st.columns([5, 1])
+            # scope="app": dentro de um fragmento o `st.rerun()` padrão recarrega
+            # só o fragmento, e ele voltaria a se desenhar mesmo depois do
+            # "Fechar". Quem precisa recarregar aqui é a página.
+            if botao.button("Fechar", key=f"fechar_acomp_{_acompanhado}"):
+                st.session_state.pop("_execucao_acompanhada", None)
+                st.rerun(scope="app")
 
-            if sucesso:
-                # Prepara o reset do formulário para a próxima solicitação e
-                # reexecuta o script - o toast com o resumo aparece após o rerun.
-                st.session_state["_resetar_formulario"] = True
-                st.session_state["_ultimo_sucesso_msg"] = (
-                    f"Chamados criados! Pai: {chamado_pai or '?'} / Filho: {chamado_filho or '?'}"
+            # Acabou de sair de "em andamento": um rerun de página troca o
+            # fragmento pela versão que não consulta mais nada.
+            if _em_curso and ag["status"] not in (AG_PENDENTE, AG_EXECUTANDO):
+                st.rerun(scope="app")
+
+            if ag["status"] == AG_PENDENTE:
+                adiante = posicao_na_fila(_acompanhado)
+                if adiante:
+                    cabecalho.info(
+                        f"⏳ **Execução #{_acompanhado} na fila** — {adiante} "
+                        f"{'execução' if adiante == 1 else 'execuções'} na frente. "
+                        f"O robô abre um navegador por vez; a sua começa assim que chegar a vez."
+                    )
+                else:
+                    cabecalho.info(f"⏳ **Execução #{_acompanhado} é a próxima** — começando em instantes.")
+
+                # O executor varre a cada poucos segundos. Passando muito disso
+                # sem sair de "pendente", provavelmente ele não está de pé.
+                try:
+                    parado_ha = (agora_br() - datetime.fromisoformat(ag["executar_em"])).total_seconds()
+                except (ValueError, TypeError):
+                    parado_ha = 0
+                if parado_ha > 90 and not adiante:
+                    st.warning(
+                        f"⚠️ Na fila há {int(parado_ha)}s sem começar. O executor pode estar parado — "
+                        f"confira o container `otrs_executor`. O pedido não se perde: assim que ele "
+                        f"voltar, esta execução é retomada."
+                    )
+
+            elif ag["status"] == AG_EXECUTANDO:
+                cabecalho.info(f"🤖 **Execução #{_acompanhado} em andamento**")
+                st.code(f"🤖 [STATUS BOT]: {ag.get('progresso') or 'iniciando...'}")
+
+            elif ag["status"] == AG_EXECUTADO:
+                cabecalho.success(
+                    f"🎉 **Chamados criados!** Pai: {ag.get('chamado_pai') or '?'} / "
+                    f"Filho: {ag.get('chamado_filho') or '?'}"
                 )
-                st.rerun()
+            elif ag["status"] == AG_ERRO:
+                cabecalho.error(
+                    f"❌ **A execução #{_acompanhado} falhou.**\n\n"
+                    f"{ag.get('ultimo_erro') or 'ver log'}"
+                    + (f"\n\n⚠️ O chamado **{ag['chamado_pai']}** JÁ EXISTE no OTRS e ficou sem o "
+                       f"filho — está no Histórico para não se perder."
+                       if ag.get("chamado_pai") else "")
+                )
+            else:
+                cabecalho.warning(f"Execução #{_acompanhado}: {ag['status']}")
+
+        _painel_execucao()
 
 with tab_agendados:
     st.markdown("### 🗓️ Chamados Agendados")
@@ -499,22 +518,18 @@ with tab_agendados:
                     else:
                         st.error("Não foi possível cancelar (o agendamento já foi encerrado).")
                 if b3.button("▶ Criar agora", key=f"ag_agora_{ag['id']}", type="primary", width="stretch"):
-                    caixa = st.empty()
-                    with st.spinner(f"Executando o agendamento #{ag['id']}..."):
-                        ok, pai, filho = executar_agendamento(
-                            config_mgr, ag,
-                            status_cb=lambda m: caixa.code(f"🤖 [STATUS BOT]: {m}"),
-                        )
-                    if ok:
+                    # Antecipa a hora marcada em vez de executar aqui. Antes este
+                    # botão segurava a sessão por 2-4 min e concorria com o
+                    # executor pela trava; agora só empurra o agendamento para a
+                    # frente da fila e quem executa continua sendo o executor.
+                    if antecipar_agendamento(ag["id"]):
+                        st.session_state["_execucao_acompanhada"] = ag["id"]
                         st.session_state["_ultimo_sucesso_msg"] = (
-                            f"Agendamento #{ag['id']} executado! Pai: {pai or '?'} / Filho: {filho or '?'}"
+                            f"Agendamento #{ag['id']} colocado na fila — acompanhe na aba Formulário"
                         )
                         st.rerun()
                     else:
-                        st.error(
-                            "❌ Não foi criado. Veja o log acima — se outra automação estava "
-                            "em andamento, o agendamento continua pendente e pode ser tentado de novo."
-                        )
+                        st.error("Não foi possível antecipar (o agendamento já está em execução ou encerrado).")
 
     # --- encerrados ---
     encerrados = [a for a in listar_agendamentos() if a["status"] not in AG_STATUS_ABERTOS]

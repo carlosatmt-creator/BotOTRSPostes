@@ -280,3 +280,50 @@ def test_cancela_normalmente_o_que_ainda_nao_comecou(core, dados_validos):
     em_revisao, _ = _cria(core, dados_validos)
     core.marcar_para_revisao(em_revisao, "obra já passou")
     assert core.cancelar_agendamento(em_revisao) is True
+
+
+# --------------------------------------------------------------------------
+# "Criar agora": antecipar em vez de executar na sessão
+# --------------------------------------------------------------------------
+def test_antecipar_traz_para_a_frente_da_fila(core, dados_validos):
+    """O botão 'Criar agora' só adianta a hora — quem executa é o executor."""
+    ag_id, marcado_para = _cria(core, dados_validos, dias=5)
+    assert core.antecipar_agendamento(ag_id) is True
+
+    ag = core.obter_agendamento(ag_id)
+    assert ag["status"] == core.AG_PENDENTE, "continua pendente, ninguém executou aqui"
+    assert ag["executar_em"] < marcado_para.isoformat(), "a hora tem que ter recuado"
+    executar, _ = core.agendamentos_a_executar()
+    assert ag_id in [a["id"] for a in executar], \
+        "depois de antecipar, o executor tem que enxergar no próximo ciclo"
+
+
+def test_antecipar_recupera_o_que_estava_em_revisao(core, dados_validos):
+    """Em revisão é justamente onde 'criar agora' serve: o operador decidiu ir."""
+    ag_id, _ = _cria(core, dados_validos)
+    core.marcar_para_revisao(ag_id, "obra já passou")
+
+    assert core.antecipar_agendamento(ag_id) is True
+    assert core.obter_agendamento(ag_id)["status"] == core.AG_PENDENTE
+
+
+def test_nao_antecipa_execucao_em_andamento(core, dados_validos):
+    """Devolver para 'pendente' o que o robô já pegou abriria um chamado duplicado.
+
+    O executor reivindica tudo que está pendente e vencido. Se 'criar agora'
+    rebaixasse um `executando` para `pendente`, o mesmo agendamento seria
+    reivindicado de novo enquanto o primeiro robô ainda estivesse no OTRS — e
+    nasceriam dois chamados iguais. É a mesma razão que impede cancelar e
+    remarcar em voo (ver `AG_STATUS_EDITAVEIS`).
+    """
+    ag_id, _ = _cria(core, dados_validos)
+    core.reivindicar_agendamento(ag_id)
+
+    assert core.antecipar_agendamento(ag_id) is False
+    assert core.obter_agendamento(ag_id)["status"] == core.AG_EXECUTANDO
+
+
+def test_nao_antecipa_o_que_ja_terminou(core, dados_validos):
+    ag_id, _ = _cria(core, dados_validos)
+    core.cancelar_agendamento(ag_id)
+    assert core.antecipar_agendamento(ag_id) is False

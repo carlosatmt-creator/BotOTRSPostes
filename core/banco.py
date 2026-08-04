@@ -377,6 +377,28 @@ def enfileirar_execucao(dados, arquivos=None, enviar_whats=False, data_obra=None
                      (AG_ORIGEM_IMEDIATO, ag_id))
     return ag_id
 
+def antecipar_agendamento(ag_id):
+    """Traz um agendamento para a fila agora ("criar agora"). True se conseguiu.
+
+    Só alcança `AG_STATUS_EDITAVEIS`: antecipar o que já está `executando` não
+    faz sentido (o robô está nele) e devolver o status para `pendente` faria o
+    executor reivindicar de novo, abrindo um segundo chamado igual.
+
+    Note que isto NÃO executa nada — só muda a hora marcada. Quem executa é
+    sempre o executor, um robô por vez.
+    """
+    marcadores = ",".join("?" * len(AG_STATUS_EDITAVEIS))
+    with _conexao_agendamentos() as conn:
+        cur = conn.execute(
+            f"UPDATE agendamentos SET executar_em = ?, status = ? WHERE id = ?"
+            f" AND status IN ({marcadores})",
+            (_iso_br(agora_br()), AG_PENDENTE, ag_id, *AG_STATUS_EDITAVEIS),
+        )
+        antecipou = cur.rowcount > 0
+    if antecipou:
+        logger.info(f"Agendamento #{ag_id} antecipado para execução imediata.")
+    return antecipou
+
 def posicao_na_fila(ag_id):
     """Quantos ainda serão executados antes deste. 0 = é o próximo (ou já saiu).
 
