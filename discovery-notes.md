@@ -6,9 +6,9 @@ Notas de investigação e descobertas feitas durante a evolução do projeto. Re
 
 Apesar do nome "OTRS", **não há código Perl/backend do OTRS/Znuny aqui**. É um script Python (Streamlit + Selenium) que automatiza a **interface web** do OTRS. Consequência: a robustez depende inteiramente de seletores CSS e da ordem de itens em dropdowns (contagens de setas). Mudanças na UI do OTRS podem quebrar o robô — não há API estável por trás.
 
-## 2. Drift de infraestrutura (Portainer/CasaOS × Dockerfile)
+## 2. Drift de infraestrutura (Portainer/CasaOS × Dockerfile) — RESOLVIDO na v1.26.0
 
-O container que roda em produção **não corresponde ao `Dockerfile` do projeto**:
+O container que rodava em produção **não correspondia ao `Dockerfile` do projeto**:
 
 | | Dockerfile (repo) | Container real (produção) |
 |---|---|---|
@@ -16,7 +16,21 @@ O container que roda em produção **não corresponde ao `Dockerfile` do projeto
 | Porta | 4000 | **4500** |
 | Origem | build do Dockerfile | `docker-compose.yml` gerado pelo CasaOS/Portainer |
 
-O container real usa `network_mode: host`, monta `/DATA/AppData/otrs-bot:/app` e roda `pip install -r requirements.txt && streamlit run ... --server.port=4500` no `command`. **Um `docker compose build` produziria uma imagem diferente da que funciona.** Por isso todos os deploys foram feitos por `docker cp` + `docker restart`, sem rebuild.
+O container real usa `network_mode: host`, monta `/DATA/AppData/otrs-bot:/app` e roda `pip install -r requirements.txt && streamlit run ... --server.port=4500` no `command`. **Um `docker compose build` produziria uma imagem diferente da que funciona.** Por isso todos os deploys sempre foram cópia de arquivo + `docker restart`, sem rebuild.
+
+**Correção (v1.26.0)**: o `Dockerfile` foi removido — descrevia um build que ninguém usava, e o compose nem tem `build:` (usa `image:` com `pull_policy: never`). O `docker-compose.yml` do repo passou a declarar os **três** serviços.
+
+### O que a inspeção revelou de mais grave que o Dockerfile
+
+Só `otrs_streamlit_app` é gerenciado por compose (projeto `otrsbot`, serviço `main_app`). **`otrs_executor` e `otrs_api` foram criados com `docker run` e não têm rótulo de compose nenhum** — `docker compose ps` lista um container só. Ou seja: os dois containers que abrem os chamados e servem a API não existiam em arquivo nenhum; se sumissem, o comando exato para recriá-los só existia dentro do próprio container em execução.
+
+Agora estão declarados. Para adotá-los de fato (o arquivo sozinho não muda o que roda), pare e remova só os dois — todo o estado vive no bind mount, então nada se perde — e suba de novo:
+
+```bash
+docker stop otrs_executor otrs_api && docker rm otrs_executor otrs_api && docker compose up -d
+```
+
+Enquanto isso não for feito, `docker compose up -d` falha com *"container name already in use"* nos dois.
 
 ## 3. Incidente: disco do servidor 100% cheio
 

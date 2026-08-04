@@ -116,7 +116,9 @@ Servidor **ZimaOS** (CasaOS) em `10.10.10.10`, pasta `/DATA/AppData/otrs-bot/`. 
 
 Os três leem o mesmo `logs/historico.db`. Não há risco de chamado duplicado porque toda execução passa por `reivindicar_agendamento()` — mas **`OTRS_BOT_SEM_EXECUTOR=1` precisa estar no `.env`**, senão o Streamlit sobe um segundo executor e os dois disputam à toa.
 
-> ⚠️ **Drift de infra**: o `Dockerfile` do repo (`python:3.11-slim`, porta 4000) **não** é o que roda em produção — o container real foi criado pelo Portainer/CasaOS via `docker-compose.yml` (porta 4500, imagem `cimg`). Um `docker compose build` produziria uma imagem diferente da que está no ar.
+**Não existe build.** O `Dockerfile` foi removido na v1.26.0: descrevia uma imagem (`python:3.11-slim`, porta 4000) que ninguém usava, e o compose nem tem `build:` — usa `image:` com `pull_policy: never`. O código vem do bind mount, e é por isso que deploy é cópia de arquivo + restart.
+
+> ⚠️ **`otrs_executor` e `otrs_api` não são gerenciados por compose.** Foram criados com `docker run` e não têm rótulo de compose; `docker compose ps` mostra só o `main_app`. O `docker-compose.yml` os declara desde a v1.26.0 para existir um registro de como recriá-los, mas rodar `docker compose up -d` hoje falha com *"container name already in use"*. Para adotá-los: `docker stop otrs_executor otrs_api && docker rm otrs_executor otrs_api && docker compose up -d` — o estado todo vive no bind mount, então nada se perde.
 
 O diretório `/DATA/AppData/otrs-bot` é **bind mount** de `/app` no container (confirmado nos dois sentidos): copiar para o host já basta, o `docker cp` é redundante.
 

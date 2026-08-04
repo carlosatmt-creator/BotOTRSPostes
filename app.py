@@ -40,10 +40,11 @@ try:
         atualizar_datahora_agendamento,
         cancelar_agendamento, criar_agendamento, enfileirar_execucao,
         limpar_anexos_agendamentos_orfaos, listar_agendamentos,
-        listar_chamados_historico, numeros_para_verificar, obter_agendamento,
-        posicao_na_fila,
+        listar_chamados_historico, listar_notificacoes,
+        numeros_para_verificar, obter_agendamento,
+        posicao_na_fila, resumo_de_notificacoes,
         # execução — a interface NÃO instancia o robô em lugar nenhum desde a
-        # v1.25.1: enfileira, antecipa ou pede, e quem abre o navegador é
+        # v1.25.0: enfileira, antecipa ou pede, e quem abre o navegador é
         # sempre o executor. Ver a convenção correspondente no CLAUDE.md.
         STATUS_INTERVALO_H, iniciar_executor_agendamentos,
         pedido_de_status_pendente, pedir_atualizacao_de_status, validar_dados,
@@ -98,7 +99,7 @@ if st.session_state.get("_ultimo_sucesso_msg"):
     st.toast(st.session_state.pop("_ultimo_sucesso_msg"), icon="🎉")
 
 st.title("🔧 SOLICITAÇÃO DE POSTES")
-st.caption("Automação OTRS — Postes v1.25.0")
+st.caption("Automação OTRS — Postes v1.26.0")
 
 # Rede de segurança para anexos de agendamentos encerrados cuja limpeza falhou.
 # Não pode entrar no bloco de inicialização lá do topo (o `if not
@@ -636,6 +637,24 @@ with tab_historico:
                 return None
             return _url_template.format(numero=numero) if _tem_link else numero
 
+        # Resumo das notificações num só SELECT: uma consulta por linha exibida
+        # seria N consultas para uma coluna informativa.
+        _notif = resumo_de_notificacoes(
+            [(r.get("chamado_filho") or "").strip() for r in registros_filtrados
+             if (r.get("chamado_filho") or "").strip()]
+        )
+
+        def _selo_whats(numero):
+            """Coluna 'Avisado?': célula vazia significa que não foi pedido aviso."""
+            r = _notif.get((numero or "").strip())
+            if not r:
+                return "—"
+            if r["falhas"] and not r["ok"]:
+                return f"❌ falhou ({r['falhas']})"
+            if r["falhas"]:
+                return f"⚠️ {r['ok']} ok, {r['falhas']} falhou"
+            return f"✅ {r['ok']}"
+
         linhas = []
         for reg in registros_filtrados:
             linha = {
@@ -645,6 +664,7 @@ with tab_historico:
                 "Status Pai": _selo(reg.get("status_pai")),
                 "Chamado Filho": _celula_chamado(reg.get("chamado_filho")),
                 "Status Filho": _selo(reg.get("status_filho")),
+                "Avisado?": _selo_whats(reg.get("chamado_filho")),
             }
             if mostrar_estado_detalhado:
                 linha["Estado Pai (OTRS)"] = reg.get("estado_pai") or "—"
@@ -738,6 +758,29 @@ with tab_historico:
                 hide_index=True,
                 width="stretch",
             )
+
+        # Detalhe das notificações: quem recebeu, quando, e o erro quando falhou.
+        # Antes isso existia só no arquivo de log, que rotaciona — não dava para
+        # responder "o supervisor foi avisado do chamado X?" depois de alguns dias.
+        _envios = listar_notificacoes(limite=200)
+        if _envios:
+            falhas = sum(1 for e in _envios if not e["sucesso"])
+            rotulo = f"📲 Notificações de WhatsApp ({len(_envios)}"
+            rotulo += f", {falhas} com falha)" if falhas else ")"
+            with st.expander(rotulo):
+                st.dataframe(
+                    [{
+                        "Enviado em": e["enviado_em"],
+                        "Chamado": e["chamado"] or "—",
+                        "Cidade": e["cidade"] or "—",
+                        "Destinatário": e["destinatario"] or "—",
+                        "Número": e["numero"] or "—",
+                        "Anexo": "sim" if e["com_anexo"] else "não",
+                        "Resultado": "✅ enviado" if e["sucesso"] else f"❌ {e['erro'] or 'falhou'}",
+                    } for e in _envios],
+                    hide_index=True,
+                    width="stretch",
+                )
 
 with tab_config:
     st.markdown("### 🔒 Acesso Restrito")

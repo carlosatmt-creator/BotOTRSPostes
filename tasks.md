@@ -176,8 +176,12 @@
 - [x] **PostgreSQL** — 32 KB de dados, 0 conflitos de lock; custo alto, ganho nenhum hoje
 - [x] **`journal_mode=WAL`** — quebraria o backup por `cp`, para resolver problema que não ocorre
 - [x] **React substituindo o Streamlit** — exigiria antes construir execução assíncrona na API (o robô leva 2-4 min e não cabe em requisição HTTP), e não resolveria o gargalo real, que é um Chrome por vez
+- [x] **SSE/WebSockets para o progresso** — a fila já entrega o estado por polling barato; conexão persistente cobraria complexidade por latência que ninguém sente numa execução de 2-4 min
+- [x] **Consulta de status como tipo de trabalho na fila** (v1.25.0) — `agendamentos_a_executar()` decide entre executar e revisar comparando a `data_obra`, que uma consulta não tem; dar um `tipo` ao registro obrigaria a blindar justamente o caminho que abre chamado, para ganhar uma leitura informativa. Resolvido com um ciclo periódico no executor.
+- [x] **Rota de API para atualizar o status** (v1.25.0) — deixou de fazer sentido: com a atualização automática, `GET /historico` já devolve o status fresco e um front só precisa exibir
 - [ ] Revisar as três primeiras se aparecer: múltiplas instâncias, banco remoto, ou `database is locked` nos logs
 - [ ] Revisar o React se aparecer: mais operadores simultâneos **com** fila de execução, ou uso em campo pelo celular
+- [ ] Revisar o SSE se aparecer: front em campo com conexão ruim, ou execuções muito mais longas
 - [ ] Alternativa incremental ao React: uma página pequena consumindo a API (ex.: agendar a partir do e-mail da CEMIG), sem substituir a interface
 
 ### Fila de execução na API (v1.21.0)
@@ -187,8 +191,37 @@
 - [x] CORS configurável, pré-requisito para um front em outra origem
 - [x] Desempate por `id` na fila (pedidos no mesmo segundo empatavam)
 - [x] Provado de ponta a ponta: 3 pedidos, zero sobreposição de janelas
-- [x] Upload de anexos pela API (`POST /anexos` + campo `anexos`)
 - [ ] Autenticação de usuário para um front (o token atual é de máquina, não de pessoa)
+
+### Upload de anexos pela API (v1.22.0)
+- [x] `POST /anexos` devolve um id; os modelos de criação ganharam o campo `anexos`
+- [x] Nada que o cliente manda vira caminho: grava como `<uuid>.<ext>`, extensão de lista fechada
+- [x] `caminho_de_upload()` resolve com `realpath` e confirma que está dentro de `temp_uploads/`
+- [x] Teto de 15 MB por arquivo; anexo informado mas inexistente faz a criação falhar com 422
+
+### A tela usa a fila (v1.23.0)
+- [x] "Iniciar Automação" enfileira (`enfileirar_execucao`) em vez de rodar o robô na sessão
+- [x] "Criar agora" da aba Agendados vira `antecipar_agendamento()`
+- [x] Painel de acompanhamento com posição na fila, progresso do robô e os números no fim
+- [x] Aviso de executor parado (90s na frente da fila sem começar)
+- [x] `POST /agendamentos/{id}/executar` — o "criar agora" pela API
+- [x] Validado em produção: clique às 09:02:41, executor pegou 9s depois, terminou em 70s
+
+### Configurações pela API (v1.24.0)
+- [x] 8 rotas espelhando a aba: acesso, `.env` (ler/gravar), hash da senha, cidades, notificações, simulador
+- [x] Segundo nível de segredo (`X-Painel-Senha` além do `X-API-Key`), com o mesmo lockout da aba
+- [x] Lista fechada de chaves graváveis + `extra="forbid"`; a senha do OTRS nunca sai na leitura
+- [x] Validações movidas para o núcleo, valendo para os dois pontos de entrada
+- [x] Corrigido: cidade cadastrada não aparecia até reiniciar o processo (mapa em memória)
+- [x] A suíte passou a isolar `.env`, `cidades.json`, `notificacoes.json` e o lockout
+
+### Status do OTRS se atualiza sozinho (v1.25.0 / v1.25.1)
+- [x] Executor consulta o status a cada `OTRS_STATUS_INTERVALO_H` horas (padrão 6)
+- [x] Cede lugar para a criação de chamado: só roda com a fila vazia e desiste se a trava estiver ocupada
+- [x] Teto por rodada, falha só no log, pedido apagado antes de rodar
+- [x] O `app.py` não instancia mais o `OTRSRobot` em lugar nenhum (teste garante)
+- [x] v1.25.1: a tela mostra a hora real, o botão desabilita enquanto há pedido, e o pedido é idempotente
+- [x] Validado em produção: 19/19 chamados em 81s, trava liberada, logout explícito
 
 ## 🔜 Backlog
 
@@ -202,9 +235,7 @@
 - [ ] Enviar mais de 1 imagem, se fizer sentido no fluxo
 - [ ] Checar `GET /instance/status` antes de enviar, para avisar se a instância `Bot_Whats` está desconectada
 - [ ] Se houver acesso admin ao OTRS: criar web service GenericInterface (`TicketGet`) e trocar a raspagem de tela por chamada de API na consulta de status
-- [ ] Atualização de status automática/agendada (hoje é sob demanda, por botão)
-- [ ] Alinhar/remover o `Dockerfile` legado (drift porta 4000×4500, imagem slim×cimg)
-- [ ] Deploy por chave SSH em vez de senha
+- [ ] Deploy sem senha também no `sudo` (o SSH já usa chave; o `sudo` ainda recebe a senha por stdin)
 - [ ] Centralizar seletores CSS e contagens de setas (`num_setas`, regionais)
 - [ ] Retenção/limpeza automática do histórico (a de `temp_uploads` saiu na v1.8.0)
 - [ ] Healthcheck do container + alerta de disco cheio

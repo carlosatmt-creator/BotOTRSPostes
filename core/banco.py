@@ -111,6 +111,83 @@ def numeros_para_verificar(somente_pendentes=True):
             numeros.add(num)
     return sorted(numeros)
 
+# --- REGISTRO DAS NOTIFICAÇÕES DE WHATSAPP ---
+# Até a v1.26.0 o resultado do envio existia só no arquivo de log, que
+# rotaciona: não havia como responder "o supervisor de Patos foi avisado do
+# chamado X?" sem caçar em log — e depois de 20 MB de rotação, nem isso.
+# É a última coisa que acontece no fluxo e era a única sem rastro no banco.
+#
+# Tabela separada de propósito: são N destinatários por chamado, então não cabe
+# como coluna em `chamados`.
+def _conexao_notificacoes():
+    conn = sqlite3.connect(HISTORICO_DB_PATH)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS notificacoes_enviadas (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            enviado_em TEXT NOT NULL,
+            chamado TEXT,
+            cidade TEXT,
+            regiao TEXT,
+            destinatario TEXT,
+            numero TEXT,
+            com_anexo INTEGER DEFAULT 0,
+            sucesso INTEGER DEFAULT 0,
+            erro TEXT
+        )
+    """)
+    return conn
+
+def registrar_notificacao(chamado, cidade, regiao, destinatario, numero,
+                          sucesso, com_anexo=False, erro=None):
+    """Grava o resultado de UMA tentativa de notificação. Nunca levanta exceção.
+
+    O WhatsApp é best-effort de ponta a ponta, e isso vale para o registro
+    também: o chamado já foi criado com sucesso antes desta chamada, e uma
+    falha ao gravar a auditoria não pode reverter esse resultado.
+    """
+    try:
+        with _conexao_notificacoes() as conn:
+            conn.execute(
+                "INSERT INTO notificacoes_enviadas (enviado_em, chamado, cidade, regiao,"
+                " destinatario, numero, com_anexo, sucesso, erro)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (agora_br().strftime("%d/%m/%Y %H:%M:%S"), chamado, cidade, regiao,
+                 destinatario, numero, int(bool(com_anexo)), int(bool(sucesso)),
+                 (erro or None)),
+            )
+    except Exception:
+        logger.exception("Falha ao registrar a notificação (envio não foi afetado)")
+
+def listar_notificacoes(chamado=None, limite=200):
+    """Notificações enviadas, da mais recente para a mais antiga."""
+    with _conexao_notificacoes() as conn:
+        conn.row_factory = sqlite3.Row
+        if chamado:
+            cursor = conn.execute(
+                "SELECT * FROM notificacoes_enviadas WHERE chamado = ?"
+                " ORDER BY id DESC LIMIT ?", (chamado, limite))
+        else:
+            cursor = conn.execute(
+                "SELECT * FROM notificacoes_enviadas ORDER BY id DESC LIMIT ?", (limite,))
+        return [dict(linha) for linha in cursor.fetchall()]
+
+def resumo_de_notificacoes(numeros):
+    """Mapa {chamado: {"ok": n, "falhas": n}} para os chamados informados.
+
+    Serve a tela do Histórico, que precisa disso para uma coluna — sem o mapa,
+    seria uma consulta por linha exibida.
+    """
+    if not numeros:
+        return {}
+    marcadores = ",".join("?" * len(numeros))
+    with _conexao_notificacoes() as conn:
+        cursor = conn.execute(
+            f"SELECT chamado, SUM(sucesso) AS ok, COUNT(*) - SUM(sucesso) AS falhas"
+            f" FROM notificacoes_enviadas WHERE chamado IN ({marcadores})"
+            f" GROUP BY chamado", tuple(numeros))
+        return {linha[0]: {"ok": linha[1] or 0, "falhas": linha[2] or 0}
+                for linha in cursor.fetchall()}
+
 def verificacao_mais_recente():
     """Quando o status foi consultado no OTRS pela última vez (ou None).
 

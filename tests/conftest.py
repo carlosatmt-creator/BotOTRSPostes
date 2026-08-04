@@ -25,6 +25,7 @@ from core import cidades as _cidades  # noqa: E402
 from core import config as _config  # noqa: E402
 from core import executor as _executor  # noqa: E402
 from core import notificacoes as _notificacoes  # noqa: E402
+from core import saude as _saude  # noqa: E402
 from core import seguranca as _seguranca  # noqa: E402
 
 # Os caminhos são redirecionados no módulo que os DEFINE, não no pacote `core`:
@@ -42,6 +43,8 @@ _CAMINHOS = [
     (_seguranca, "AUTOMACAO_LOCK_FILE", ".automacao.json"),
     (_seguranca, "LOCKOUT_FILE", ".painel_lockout.json"),
     (_executor, "PEDIDO_STATUS_FILE", ".pedido_status.json"),
+    (_saude, "HEARTBEAT_FILE", ".executor_heartbeat.json"),
+    (_saude, "ALERTA_DISCO_FILE", ".alerta_disco.json"),
     (_config, "BASE_DIR", "."),                      # onde o ConfigManager acha o .env
     (_cidades, "CIDADES_JSON_PATH", "cidades.json"),
     (_notificacoes, "NOTIFICACOES_JSON_PATH", "notificacoes.json"),

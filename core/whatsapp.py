@@ -6,6 +6,7 @@ import os
 import requests
 
 from core.arquivos import eh_imagem
+from core.banco import registrar_notificacao
 from core.config import agora_br
 from core.notificacoes import resolver_destinos_whatsapp
 
@@ -136,9 +137,21 @@ def notificar_supervisor_whatsapp(config, dados, chamado_filho, caminhos_imagens
                     logger.info(f"Anexo enviado a {rotulo} como {tipo}: {os.path.basename(anexo)}")
                 enviados += 1
                 avisar(f"✅ WhatsApp enviado para {rotulo}.")
+                # Registra por DESTINATÁRIO, não por chamado: quando um número
+                # falha e os outros recebem, o resultado agregado esconderia
+                # justamente quem ficou sem o aviso.
+                registrar_notificacao(
+                    chamado_filho, dados.get("cidade"), dados.get("regiao"),
+                    rotulo, numero, sucesso=True, com_anexo=bool(anexo),
+                )
             except Exception as e:
                 logger.warning(f"⚠️ Falha ao enviar WhatsApp para {rotulo}: {e}", exc_info=True)
                 avisar(f"⚠️ Falha ao enviar para {rotulo}: {e}")
+                registrar_notificacao(
+                    chamado_filho, dados.get("cidade"), dados.get("regiao"),
+                    rotulo, numero, sucesso=False, com_anexo=bool(anexo),
+                    erro=f"{type(e).__name__}: {e}",
+                )
 
         avisar(f"📲 WhatsApp: {enviados} de {len(destinos)} destinatário(s) notificado(s).")
         return enviados > 0

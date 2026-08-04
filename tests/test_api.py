@@ -38,7 +38,15 @@ def corpo_valido(core):
 
 
 # ---------------------------------------------------------------- leitura
-def test_saude_responde(cliente):
+def test_saude_responde(cliente, core):
+    """Desde a v1.26.0 o codigo HTTP e o alarme: 503 quando ha problema.
+
+    Sem sinal de vida do executor o sistema esta doente de verdade - nenhum
+    agendamento dispararia -, entao 200 ali seria mentira. Ver test_saude.py.
+    """
+    assert cliente.get("/saude").status_code == 503
+
+    core.registrar_heartbeat()
     r = cliente.get("/saude")
     assert r.status_code == 200
     assert r.json()["ok"] is True
@@ -139,7 +147,7 @@ def test_escrita_exige_o_token_certo(core, corpo_valido, monkeypatch):
     import api
     c = fastapi_testclient.TestClient(api.app)
 
-    assert c.get("/saude").status_code == 200, "leitura continua livre"
+    assert c.get("/cidades").status_code == 200, "leitura continua livre"
     assert c.post("/agendamentos", json=corpo_valido).status_code == 401
     assert c.post("/agendamentos", json=corpo_valido,
                   headers={"X-API-Key": "errado"}).status_code == 401
@@ -158,7 +166,7 @@ def test_sem_token_configurado_a_escrita_fica_desligada(core, corpo_valido, monk
     import api
     c = fastapi_testclient.TestClient(api.app)
 
-    assert c.get("/saude").status_code == 200
+    assert c.get("/cidades").status_code == 200, "leitura continua livre"
     r = c.post("/agendamentos", json=corpo_valido)
     assert r.status_code == 503
     assert "OTRS_API_TOKEN" in r.json()["detail"]

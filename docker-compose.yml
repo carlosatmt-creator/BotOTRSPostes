@@ -1,5 +1,34 @@
+# Descrição fiel do que roda em produção (ZimaOS/CasaOS, 10.10.10.10).
+#
+# Não há build: a imagem `cimg/python:3.11-browsers` já vem com Chrome e
+# chromedriver casados, e cada container instala as dependências no arranque.
+# O código NÃO é copiado para dentro da imagem — vem do bind mount, que é o que
+# permite o deploy ser cópia de arquivo + restart, sem rebuild.
+#
+# ⚠️ ESTADO ATUAL DO SERVIDOR (04/08/2026), leia antes de rodar `compose up`:
+#
+#   - `otrs_streamlit_app` É gerenciado por compose (projeto `otrsbot`,
+#     serviço `main_app`), a partir de /DATA/AppData/otrs-bot/docker-compose.yml.
+#   - `otrs_executor` e `otrs_api` foram criados com `docker run` e **não têm
+#     rótulo de compose nenhum** — `docker compose ps` não os enxerga.
+#
+#   Consequência prática: rodar `docker compose up -d` com este arquivo tenta
+#   CRIAR os dois e falha com "container name already in use". Para adotá-los,
+#   pare e remova só os dois (o estado todo vive no bind mount, então não se
+#   perde nada) e suba de novo:
+#
+#       docker stop otrs_executor otrs_api
+#       docker rm   otrs_executor otrs_api
+#       docker compose up -d
+#
+# Por que declarar mesmo assim: até a v1.26.0 esses dois containers não
+# existiam em arquivo nenhum. Se sumissem, o comando exato para recriá-los só
+# existia dentro do próprio container em execução.
 name: otrsbot
+
 services:
+    # A interface. `network_mode: host` publica a 4500 direto no host — é por
+    # isso que não há `ports:` aqui.
     main_app:
         image: cimg/python:3.11-browsers
         pull_policy: never
@@ -19,9 +48,51 @@ services:
             icon: "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQl5f1iUPB-sW1AtIuFF_1auQXErXKYEVaL4m_n0UnflA&s=10"
             name: "OTRS-Troca-Postes"
         restart: unless-stopped
+
+    # Quem realmente abre o navegador e cria os chamados. Roda em processo
+    # próprio para subir junto com o container, sem depender de alguém abrir a
+    # página (ver convenção 16 no CLAUDE.md). Exige `OTRS_BOT_SEM_EXECUTOR=1`
+    # no .env, senão o Streamlit sobe um segundo executor à toa.
+    executor:
+        image: cimg/python:3.11-browsers
+        pull_policy: never
+        container_name: otrs_executor
+        user: root
+        network_mode: host
+        working_dir: /app
+        volumes:
+            - /DATA/AppData/otrs-bot:/app
+        entrypoint:
+            - /docker-entrypoint.sh
+        command:
+            - sh
+            - -c
+            - "pip install --no-cache-dir -r requirements.txt && python executor_main.py"
+        restart: unless-stopped
+
+    # API HTTP. Escuta só em 127.0.0.1 de propósito: a escrita exige token, mas
+    # não há motivo para expor enquanto não houver um front em outra máquina.
+    api:
+        image: cimg/python:3.11-browsers
+        pull_policy: never
+        container_name: otrs_api
+        user: root
+        network_mode: host
+        working_dir: /app
+        volumes:
+            - /DATA/AppData/otrs-bot:/app
+        entrypoint:
+            - /docker-entrypoint.sh
+        command:
+            - sh
+            - -c
+            - "pip install --no-cache-dir -r requirements-api.txt && uvicorn api:app --host 127.0.0.1 --port 4600"
+        restart: unless-stopped
+
 networks:
     default:
         name: otrsbot_default
+
 x-casaos:
     author: self
     category: self

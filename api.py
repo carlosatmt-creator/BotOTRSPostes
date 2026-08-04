@@ -20,7 +20,8 @@ import os
 from datetime import date, datetime
 from typing import Optional
 
-from fastapi import Depends, FastAPI, File, HTTPException, Header, UploadFile, status
+from fastapi import (Depends, FastAPI, File, HTTPException, Header, Response,
+                     UploadFile, status)
 from pydantic import BaseModel, ConfigDict, Field
 
 from core import (AG_EXECUTANDO, AG_PENDENTE, AnexoInvalido,
@@ -29,10 +30,12 @@ from core import (AG_EXECUTANDO, AG_PENDENTE, AnexoInvalido,
                   TAMANHO_MAXIMO_ANEXO_BYTES,
                   FUSO_BRASIL, agora_br, antecipar_agendamento,
                   cancelar_agendamento, carregar_notificacoes,
-                  configurar_logging, criar_agendamento, enfileirar_execucao,
+                  configurar_logging, criar_agendamento, diagnostico,
+                  enfileirar_execucao,
                   atualizar_datahora_agendamento, extrair_primeiro_horario,
                   gerar_hash_senha, listar_agendamentos,
-                  listar_chamados_historico, obter_agendamento,
+                  listar_chamados_historico, listar_notificacoes,
+                  obter_agendamento,
                   obter_regiao_cidade, painel_usa_senha_em_texto_puro,
                   posicao_na_fila, resolver_destinos_whatsapp,
                   salvar_cidades_por_empresa, salvar_notificacoes,
@@ -48,7 +51,7 @@ logger = logging.getLogger(__name__)
 app = FastAPI(
     title="BotOTRSPostes",
     description="Abertura e agendamento de chamados de troca de postes no OTRS.",
-    version="1.25.1",
+    version="1.26.0",
 )
 
 # Um front em React roda em outra origem (porta ou domínio diferentes), e sem
@@ -239,14 +242,25 @@ async def enviar_anexo(arquivo: UploadFile = File(...)):
 
 # ---------------------------------------------------------------- leitura
 @app.get("/saude", tags=["infra"])
-def saude():
-    """Health check — serve para o Uptime Kuma apontar aqui."""
+def saude(resposta: Response):
+    """Health check — é aqui que o Uptime Kuma aponta.
+
+    **Responde 503 quando há problema.** É o ponto: um monitor externo alarma
+    pelo código HTTP, não lendo o corpo. Antes esta rota devolvia sempre 200,
+    o que a tornava inútil como alarme — dizia apenas que o processo da API
+    estava de pé, que é justamente o que nunca deu problema.
+
+    O que faz responder 503 está em `core/saude.py`: disco acima do limiar,
+    executor sem dar sinal, ou fila com agendamento muito atrasado.
+    """
+    diag = diagnostico()
     abertos = listar_agendamentos(somente_abertos=True)
     vencidos = [a for a in abertos
                 if datetime.fromisoformat(a["executar_em"]) < agora_br()]
+    if not diag["ok"]:
+        resposta.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     return {
-        "ok": True,
-        "agora": agora_br().isoformat(timespec="seconds"),
+        **diag,
         "agendamentos_abertos": len(abertos),
         "agendamentos_vencidos": len(vencidos),
     }
@@ -777,3 +791,14 @@ def simular_notificacao(cidade: str):
         "regional": regional,
         "destinos": [{"rotulo": r, "numero": n} for r, n in destinos],
     }
+
+
+@app.get("/notificacoes/enviadas", tags=["histórico"], dependencies=_PROTEGIDO)
+def notificacoes_enviadas(chamado: Optional[str] = None, limite: int = 200):
+    """Quem foi avisado por WhatsApp, quando, e o erro quando falhou.
+
+    Protegida como as demais rotas de notificação: a resposta traz número de
+    telefone de gente. Filtre por `chamado` para responder a pergunta que
+    motivou o registro — "o supervisor foi avisado deste chamado?".
+    """
+    return listar_notificacoes(chamado=chamado, limite=limite)

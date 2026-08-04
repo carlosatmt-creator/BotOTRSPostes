@@ -5,6 +5,27 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.26.0] — 2026-08-04 — o sistema avisa quando algo vai mal
+
+### Adicionado
+- **`core/saude.py`** e um `GET /saude` que **responde 503 quando há problema**. Antes a rota devolvia sempre 200, o que a tornava inútil como alarme: dizia apenas que o processo da API estava de pé — justamente o que nunca deu problema. O Uptime Kuma, que já está instalado neste servidor, agora tem onde apontar.
+- **Alerta de disco por WhatsApp**, com limiar de 90%, cooldown de 6h e reset quando normaliza (para a próxima subida avisar na hora, não em seis horas). O disco já encheu uma vez e derrubou **outros serviços do mesmo host**; hoje nada avisava.
+- **Sinal de vida do executor**: ele carimba a cada ciclo, e o diagnóstico reclama quando o carimbo envelhece. Era o ponto cego mais perigoso — executor morto é silencioso: a tela segue aceitando pedidos e eles simplesmente não saem.
+- Diagnóstico também pega **fila travada** (agendamento vencido há mais de 30 min), que o sinal de vida sozinho não enxerga: executor vivo mas emperrado.
+- **Registro estruturado das notificações de WhatsApp** (tabela `notificacoes_enviadas`): quem recebeu, quando, com anexo ou não, e o erro quando falhou. Uma linha por **destinatário**, não por chamado — o agregado esconderia justamente quem ficou sem o aviso. O resultado do envio existia só no arquivo de log, que rotaciona a 20 MB: não dava para responder "o supervisor foi avisado do chamado X?" alguns dias depois.
+  - Coluna **"Avisado?"** no Histórico e um painel com o detalhe de cada envio; `GET /notificacoes/enviadas` (protegida — a resposta traz telefone de gente).
+
+### Alterado
+- **`Dockerfile` removido.** Descrevia um build que ninguém usava (`python:3.11-slim`, porta 4000) enquanto produção roda `cimg/python:3.11-browsers` na 4500 — e o compose nem tem `build:`, usa `image:` com `pull_policy: never`. Um arquivo errado é pior que arquivo nenhum.
+- **`docker-compose.yml` passou a declarar os três serviços.** A inspeção revelou algo mais grave que o drift do Dockerfile: `otrs_executor` e `otrs_api` foram criados com `docker run` e **não têm rótulo de compose nenhum** — não existiam em arquivo nenhum, e o comando exato para recriá-los só existia dentro do próprio container em execução.
+
+### Notas técnicas
+- Os limites do diagnóstico são folgados de propósito (7 min sem sinal, 30 min de atraso): uma execução real segura o laço por 2-4 minutos, e alarme que grita à toa é alarme que se aprende a ignorar. Há teste para exatamente esse caso.
+- O alerta e o registro são **best-effort**, como todo o resto do WhatsApp neste projeto: falha ao gravar a auditoria não pode reverter um chamado que já foi criado, e alerta que não sai não pode derrubar o executor.
+- Três testes da API que usavam `/saude` como sonda de "leitura é livre" passaram a usar `/cidades`: a rota agora depende da saúde do sistema, e misturar as duas coisas faria o teste falhar por motivo alheio à autenticação.
+- **Corrigido de passagem**: o rodapé mostrava v1.25.0 rodando código v1.25.1. O bump trocou a primeira ocorrência da string, que era um comentário, não a legenda.
+- 212 testes (eram 183). As proteções novas conferidas por mutação.
+
 ## [1.25.1] — 2026-08-04
 
 ### Corrigido

@@ -17,6 +17,7 @@ from core.banco import (AG_ERRO, AG_EXECUTADO, _finalizar_agendamento,
                         destravar_execucoes_interrompidas)
 from core.config import LOG_DIR, agora_br
 from core.robo import OTRSRobot
+from core.saude import alertar_se_preciso, registrar_heartbeat
 from core.seguranca import adquirir_lock_automacao, liberar_lock_automacao
 from core.validacao import validar_dados
 from core.whatsapp import notificar_supervisor_whatsapp
@@ -271,6 +272,12 @@ def _loop_executor(config, parar=None):
     """Laço principal. `parar` é um Event opcional para encerrar com ordem."""
     logger.info(f"Executor de agendamentos iniciado (ciclo de {EXECUTOR_INTERVALO_S}s).")
     while not (parar and parar.is_set()):
+        # Carimba antes de qualquer trabalho: é o que permite alguém de fora
+        # (o `GET /saude`) saber que o executor está vivo. Sem isso, um
+        # executor morto é indistinguível de um executor ocioso — a tela segue
+        # aceitando pedidos e eles simplesmente não saem.
+        registrar_heartbeat()
+
         houve_trabalho = False
         try:
             executados, _ = _ciclo_executor(config)
@@ -279,6 +286,10 @@ def _loop_executor(config, parar=None):
             # Nunca deixar o laço morrer: se ele cair, os agendamentos param
             # de disparar silenciosamente, que é o pior desfecho possível.
             logger.exception("[executor] erro no ciclo; seguindo para o próximo.")
+
+        # Alerta de disco: o executor é o único processo que roda sempre, então
+        # é dele o trabalho de vigiar. Best-effort e com cooldown lá dentro.
+        alertar_se_preciso(config)
 
         # Só depois de esvaziar a fila de criação: a consulta segura a mesma
         # trava, e quem está na tela esperando um chamado não pode ficar atrás
