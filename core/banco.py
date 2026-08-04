@@ -261,23 +261,40 @@ def obter_agendamento(ag_id):
         return dict(linha) if linha else None
 
 def atualizar_datahora_agendamento(ag_id, novo_dt):
-    """Reagenda. Só mexe no que ainda está em aberto, para não 'ressuscitar'
-    um agendamento já executado ou cancelado."""
-    marcadores = ",".join("?" * len(AG_STATUS_ABERTOS))
+    """Reagenda. Só mexe no que ainda não começou — ver `AG_STATUS_EDITAVEIS`.
+
+    Nunca alcança `executando`: devolver aquele status para `pendente` faria o
+    executor reivindicar de novo e abrir um segundo chamado igual.
+    """
+    marcadores = ",".join("?" * len(AG_STATUS_EDITAVEIS))
     with _conexao_agendamentos() as conn:
         cur = conn.execute(
             f"UPDATE agendamentos SET executar_em = ?, status = ? WHERE id = ?"
             f" AND status IN ({marcadores})",
-            (_iso_br(novo_dt), AG_PENDENTE, ag_id, *AG_STATUS_ABERTOS),
+            (_iso_br(novo_dt), AG_PENDENTE, ag_id, *AG_STATUS_EDITAVEIS),
         )
         return cur.rowcount > 0
 
+# Status que o operador ainda pode ALTERAR (cancelar ou remarcar). Note que
+# `executando` NÃO está aqui, e isso é essencial:
+#
+# - cancelar em voo apagaria os anexos que a notificação de WhatsApp ainda vai
+#   usar, e o `_finalizar_agendamento` sobrescreveria o "cancelado" ao terminar;
+#   o operador acharia que cancelou enquanto um chamado nascia no OTRS.
+# - remarcar em voo é pior: devolveria o status para `pendente`, e o executor
+#   poderia reivindicar de novo e rodar um SEGUNDO robô sobre os mesmos dados —
+#   exatamente o chamado duplicado que a reivindicação atômica impede.
+#
+# Uma execução em voo não tem como ser desfeita: o chamado já está sendo criado
+# do outro lado.
+AG_STATUS_EDITAVEIS = (AG_PENDENTE, AG_REVISAO)
+
 def cancelar_agendamento(ag_id):
-    marcadores = ",".join("?" * len(AG_STATUS_ABERTOS))
+    marcadores = ",".join("?" * len(AG_STATUS_EDITAVEIS))
     with _conexao_agendamentos() as conn:
         cur = conn.execute(
             f"UPDATE agendamentos SET status = ? WHERE id = ? AND status IN ({marcadores})",
-            (AG_CANCELADO, ag_id, *AG_STATUS_ABERTOS),
+            (AG_CANCELADO, ag_id, *AG_STATUS_EDITAVEIS),
         )
         cancelou = cur.rowcount > 0
     if cancelou:

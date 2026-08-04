@@ -5,6 +5,21 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.21.1] — 2026-08-03
+
+### Corrigido
+- **Dava para cancelar e remarcar uma execução que o robô já estava rodando.** `cancelar_agendamento()` e `atualizar_datahora_agendamento()` aceitavam o status `executando`, e cada um estragava de um jeito:
+  - **cancelar em voo** apagava os anexos que a notificação de WhatsApp ainda usaria (ela roda *depois* de criar o chamado) e o `_finalizar_agendamento` sobrescrevia o "cancelado" ao terminar — o operador achava que cancelou enquanto um chamado nascia no OTRS.
+  - **remarcar em voo** era pior: devolvia o status para `pendente`, e o executor podia reivindicar de novo e rodar um **segundo robô sobre os mesmos dados** — exatamente o chamado duplicado que a reivindicação atômica existe para impedir, reintroduzido por outra porta.
+- Os dois agora usam `AG_STATUS_EDITAVEIS` (`pendente`, `revisao`), e a API responde **409 explicando** em vez de recusar mudo. Uma execução em voo não tem como ser desfeita: o chamado já está sendo criado do outro lado.
+- O bug era alcançável desde a v1.18.0 pelo botão da tela, mas a janela era pequena. Com a fila exposta na API — onde um front naturalmente ofereceria "cancelar" — passaria a ser provável.
+
+### Adicionado
+- **`PUT /agendamentos/{id}`** — remarcar pela API. Era uma das três ações da tela de agendados que só existia no Streamlit; sem ela um front não teria paridade.
+
+### Notas técnicas
+- 104 testes (eram 97). O segundo bug (remarcar) foi encontrado **pelo teste do primeiro**: ao cobrir o cancelamento, escrevi o caso equivalente para remarcar e ele falhou — mesma família, outra função.
+
 ## [1.21.0] — 2026-08-03 — fila de execução na API
 
 ### Adicionado

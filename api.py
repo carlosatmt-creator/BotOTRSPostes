@@ -26,7 +26,8 @@ from pydantic import BaseModel, Field
 from core import (AG_EXECUTANDO, AG_PENDENTE, CIDADES_POR_EMPRESA,
                   FUSO_BRASIL, agora_br, cancelar_agendamento,
                   configurar_logging, criar_agendamento, enfileirar_execucao,
-                  extrair_primeiro_horario, listar_agendamentos,
+                  atualizar_datahora_agendamento, extrair_primeiro_horario,
+                  listar_agendamentos,
                   listar_chamados_historico, obter_agendamento,
                   obter_regiao_cidade, posicao_na_fila, sugerir_agendamento,
                   validar_dados)
@@ -37,7 +38,7 @@ logger = logging.getLogger(__name__)
 app = FastAPI(
     title="BotOTRSPostes",
     description="Abertura e agendamento de chamados de troca de postes no OTRS.",
-    version="1.21.0",
+    version="1.21.1",
 )
 
 # Um front em React roda em outra origem (porta ou domínio diferentes), e sem
@@ -222,6 +223,45 @@ def agendar(novo: NovoAgendamento):
     return _para_resposta(obter_agendamento(ag_id))
 
 
+class RemarcarAgendamento(BaseModel):
+    executar_em: datetime = Field(description="Nova data/hora, precisa ser futura")
+
+
+@app.put("/agendamentos/{ag_id}", response_model=RespostaAgendamento,
+         tags=["agendamentos"], dependencies=[Depends(exigir_permissao_de_escrita)])
+def remarcar(ag_id: int, novo: RemarcarAgendamento):
+    """Muda a data/hora de um agendamento que ainda não começou.
+
+    Existia só na interface Streamlit; sem isto um front não teria como
+    remarcar, que é uma das três ações da tela de agendados.
+    """
+    ag = obter_agendamento(ag_id)
+    if not ag:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Agendamento {ag_id} não existe.")
+
+    quando = novo.executar_em
+    if quando.tzinfo is None:
+        quando = quando.replace(tzinfo=FUSO_BRASIL)
+    if quando <= agora_br():
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            f"executar_em precisa ser no futuro (recebido {quando.isoformat()}).",
+        )
+
+    if not atualizar_datahora_agendamento(ag_id, quando):
+        if ag["status"] == AG_EXECUTANDO:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"Agendamento {ag_id} está sendo executado agora e não pode ser remarcado.",
+            )
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Agendamento {ag_id} já está encerrado (status '{ag['status']}').",
+        )
+    logger.info(f"[api] agendamento #{ag_id} remarcado para {quando.isoformat(timespec='minutes')}")
+    return _para_resposta(obter_agendamento(ag_id))
+
+
 @app.delete("/agendamentos/{ag_id}", tags=["agendamentos"],
             dependencies=[Depends(exigir_permissao_de_escrita)])
 def cancelar(ag_id: int):
@@ -229,6 +269,13 @@ def cancelar(ag_id: int):
     if not ag:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Agendamento {ag_id} não existe.")
     if not cancelar_agendamento(ag_id):
+        if ag["status"] == AG_EXECUTANDO:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"Agendamento {ag_id} está sendo executado agora e não pode ser "
+                f"cancelado — o chamado já está sendo criado no OTRS. "
+                f"Acompanhe por GET /execucoes/{ag_id}.",
+            )
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             f"Agendamento {ag_id} já está encerrado (status '{ag['status']}').",

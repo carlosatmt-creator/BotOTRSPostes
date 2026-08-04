@@ -246,3 +246,37 @@ def test_garantir_colunas_nao_mexe_no_que_ja_existe(core, banco_mod, tmp_path, m
     assert colunas == ["id", "nome", "extra"], "coluna existente não pode ser recriada"
     assert conn.execute("SELECT nome FROM alvo").fetchone()[0] == "registro real"
     conn.close()
+
+
+# --------------------------------------------------------------------------
+# Cancelamento durante a execução
+# --------------------------------------------------------------------------
+def test_nao_cancela_execucao_em_andamento(core, dados_validos, anexo, anexos_dir):
+    """Cancelar o que o robô já está rodando corrompe o resultado.
+
+    Três estragos de uma vez: os anexos seriam apagados enquanto o robô ainda
+    precisa deles (a notificação de WhatsApp usa o arquivo DEPOIS de criar o
+    chamado); o `_finalizar_agendamento` sobrescreveria o "cancelado" ao
+    terminar; e o operador acharia que cancelou enquanto um chamado nascia no
+    OTRS. Uma execução em voo não tem como ser desfeita — o chamado já está
+    sendo criado do outro lado.
+    """
+    ag_id, _ = _cria(core, dados_validos, anexos=[anexo])
+    guardado = os.path.join(anexos_dir, "foto_local.png")
+    core.reivindicar_agendamento(ag_id)          # o robô pegou; está executando
+
+    assert core.cancelar_agendamento(ag_id) is False, \
+        "não pode cancelar o que já está em execução"
+    assert core.obter_agendamento(ag_id)["status"] == core.AG_EXECUTANDO
+    assert os.path.isfile(guardado), \
+        "o anexo não pode sumir no meio da execução — o WhatsApp ainda usa"
+
+
+def test_cancela_normalmente_o_que_ainda_nao_comecou(core, dados_validos):
+    """Pendente e em revisão continuam canceláveis, como sempre foram."""
+    pendente, _ = _cria(core, dados_validos)
+    assert core.cancelar_agendamento(pendente) is True
+
+    em_revisao, _ = _cria(core, dados_validos)
+    core.marcar_para_revisao(em_revisao, "obra já passou")
+    assert core.cancelar_agendamento(em_revisao) is True

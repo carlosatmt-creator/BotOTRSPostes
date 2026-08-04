@@ -266,3 +266,54 @@ def test_execucao_exige_token(core, corpo_valido, monkeypatch):
 
 def test_execucao_inexistente_da_404(cliente):
     assert cliente.get("/execucoes/9999").status_code == 404
+
+
+def test_nao_cancela_pela_api_o_que_esta_executando(cliente, corpo_execucao, core):
+    """409 com explicação, não recusa muda.
+
+    Cancelar em voo apagaria os anexos que o WhatsApp ainda vai usar, e o
+    `_finalizar_agendamento` sobrescreveria o cancelamento ao terminar — o
+    operador acharia que cancelou enquanto um chamado nascia no OTRS.
+    """
+    ag_id = cliente.post("/execucoes", json=corpo_execucao).json()["id"]
+    core.reivindicar_agendamento(ag_id)
+
+    r = cliente.delete(f"/agendamentos/{ag_id}")
+    assert r.status_code == 409
+    assert "executado agora" in r.json()["detail"]
+    assert core.obter_agendamento(ag_id)["status"] == core.AG_EXECUTANDO
+
+
+# ---------------------------------------------------------------- remarcar
+def test_remarcar_muda_a_data(cliente, corpo_valido, core):
+    """Paridade com a tela: remarcar era uma das três ações só do Streamlit."""
+    ag_id = cliente.post("/agendamentos", json=corpo_valido).json()["id"]
+    novo = (core.agora_br() + timedelta(days=9)).replace(microsecond=0)
+
+    r = cliente.put(f"/agendamentos/{ag_id}", json={"executar_em": novo.isoformat()})
+    assert r.status_code == 200, r.text
+    assert r.json()["executar_em"].startswith(novo.strftime("%Y-%m-%dT%H:%M"))
+
+
+def test_remarcar_recusa_data_passada(cliente, corpo_valido, core):
+    ag_id = cliente.post("/agendamentos", json=corpo_valido).json()["id"]
+    passado = (core.agora_br() - timedelta(hours=2)).isoformat()
+
+    r = cliente.put(f"/agendamentos/{ag_id}", json={"executar_em": passado})
+    assert r.status_code == 422
+    assert "futuro" in r.json()["detail"]
+
+
+def test_remarcar_o_que_esta_executando_da_conflito(cliente, corpo_execucao, core):
+    ag_id = cliente.post("/execucoes", json=corpo_execucao).json()["id"]
+    core.reivindicar_agendamento(ag_id)
+    futuro = (core.agora_br() + timedelta(days=2)).isoformat()
+
+    r = cliente.put(f"/agendamentos/{ag_id}", json={"executar_em": futuro})
+    assert r.status_code == 409
+    assert "executado agora" in r.json()["detail"]
+
+
+def test_remarcar_inexistente_da_404(cliente, core):
+    futuro = (core.agora_br() + timedelta(days=2)).isoformat()
+    assert cliente.put("/agendamentos/9999", json={"executar_em": futuro}).status_code == 404
