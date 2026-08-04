@@ -177,6 +177,48 @@ def test_pedido_e_consumido_uma_vez_so(core, executor_mod):
     assert executor_mod._consumir_pedido_de_status() is False
 
 
+def test_clicar_de_novo_nao_empilha_pedido(core, executor_mod):
+    """Aconteceu em produção: quatro consultas do mesmo dado em doze minutos.
+
+    A tela não dava retorno depois do clique, o operador clicou de novo, e cada
+    clique virou uma sessão inteira do OTRS. O pedido é idempotente enquanto
+    está pendente — dois cliques não consultam duas vezes, consultam a mesma
+    coisa duas vezes.
+    """
+    assert core.pedir_atualizacao_de_status(quem="1º clique") is True
+    primeiro = core.pedido_de_status_pendente()
+
+    for _ in range(3):
+        assert core.pedir_atualizacao_de_status(quem="clique repetido") is True
+    assert core.pedido_de_status_pendente() == primeiro, "o pedido original tinha que ser mantido"
+
+    assert executor_mod._consumir_pedido_de_status() is True
+    assert executor_mod._consumir_pedido_de_status() is False, \
+        "quatro cliques não podem virar quatro consultas"
+
+
+def test_pendente_informa_a_tela(core, executor_mod):
+    """É o que a tela usa para mostrar o estado e desabilitar o botão."""
+    assert core.pedido_de_status_pendente() is None
+
+    core.pedir_atualizacao_de_status(quem="teste")
+    pendente = core.pedido_de_status_pendente()
+    assert pendente is not None
+    assert abs((core.agora_br() - pendente).total_seconds()) < 5
+
+    executor_mod._consumir_pedido_de_status()
+    assert core.pedido_de_status_pendente() is None
+
+
+def test_pedido_corrompido_nao_quebra_a_tela(core, executor_mod):
+    """Arquivo ilegível vira "sem pedido", não exceção na aba Histórico."""
+    with open(executor_mod.PEDIDO_STATUS_FILE, "w", encoding="utf-8") as f:
+        f.write("{isto não é json")
+    assert core.pedido_de_status_pendente() is None
+    # E o executor ainda consegue limpá-lo, para não ficar preso para sempre.
+    assert executor_mod._consumir_pedido_de_status() is True
+
+
 def test_pedido_some_mesmo_se_a_consulta_falhar(core, com_chamados, robo_consulta,
                                                 executor_mod):
     """Apagar antes de rodar evita o pedido ressuscitar a cada ciclo.

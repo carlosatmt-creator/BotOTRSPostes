@@ -173,6 +173,19 @@ STATUS_MAX_POR_RODADA = int(os.getenv("OTRS_STATUS_MAX_POR_RODADA", "30"))
 
 PEDIDO_STATUS_FILE = os.path.join(LOG_DIR, ".pedido_status.json")
 
+def pedido_de_status_pendente():
+    """Momento do pedido ainda não atendido, ou None se não há nenhum.
+
+    A tela precisa disto para mostrar que o pedido está em pé e desabilitar o
+    botão. Sem esse retorno, quem clica não vê nada acontecer — e clica de
+    novo, e cada clique custa uma sessão inteira do OTRS.
+    """
+    try:
+        with open(PEDIDO_STATUS_FILE, encoding="utf-8") as f:
+            return datetime.fromisoformat(json.load(f)["pedido_em"])
+    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+        return None
+
 def pedir_atualizacao_de_status(quem="operador"):
     """Registra um pedido de "atualizar agora" para o executor atender.
 
@@ -181,10 +194,18 @@ def pedir_atualizacao_de_status(quem="operador"):
     em LOG_DIR pelo mesmo motivo da trava de automação — precisa ser visto por
     processos diferentes (interface, executor e API são containers distintos
     compartilhando esse diretório).
+
+    Idempotente: havendo pedido pendente, mantém o original em vez de gravar
+    outro. Dois pedidos não fazem o executor consultar duas vezes — fazem ele
+    consultar a mesma coisa duas vezes, gastando duas sessões do OTRS.
     """
+    if pedido_de_status_pendente():
+        logger.info("Pedido de atualização de status já estava pendente; mantido.")
+        return True
     try:
         with open(PEDIDO_STATUS_FILE, "w", encoding="utf-8") as f:
             json.dump({"pedido_em": agora_br().isoformat(), "quem": quem}, f)
+        logger.info(f"Pedido de atualização de status registrado por {quem}.")
         return True
     except OSError as e:
         logger.warning(f"⚠️ Não foi possível registrar o pedido de atualização: {e}")
@@ -202,6 +223,7 @@ def _consumir_pedido_de_status():
         os.remove(PEDIDO_STATUS_FILE)
     except OSError:
         return False
+    logger.info("[status] atendendo pedido manual de atualização.")
     return True
 
 def _ciclo_status(config, forcado=False):

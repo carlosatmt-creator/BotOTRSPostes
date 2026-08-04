@@ -43,10 +43,10 @@ try:
         listar_chamados_historico, numeros_para_verificar, obter_agendamento,
         posicao_na_fila,
         # execução — a interface NÃO instancia o robô em lugar nenhum desde a
-        # v1.25.0: enfileira, antecipa ou pede, e quem abre o navegador é
+        # v1.25.1: enfileira, antecipa ou pede, e quem abre o navegador é
         # sempre o executor. Ver a convenção correspondente no CLAUDE.md.
         STATUS_INTERVALO_H, iniciar_executor_agendamentos,
-        pedir_atualizacao_de_status, validar_dados,
+        pedido_de_status_pendente, pedir_atualizacao_de_status, validar_dados,
         # segurança do painel
         _painel_esta_bloqueado, _registrar_tentativa_falha_painel,
         _resetar_lockout_painel, gerar_hash_senha,
@@ -674,38 +674,58 @@ with tab_historico:
         # aqui só registra um pedido: quem abre o navegador continua sendo o
         # executor, um robô por vez. Antes ele rodava o Selenium DENTRO da
         # sessão — a tela ficava presa e a consulta morria se a aba fechasse.
-        col_b1, col_b2 = st.columns([3, 2])
-        with col_b1:
-            if ultima_verificacao:
-                horas = (agora_br().replace(tzinfo=None) - ultima_verificacao).total_seconds() / 3600
-                quando = ("agora há pouco" if horas < 1 else
-                          f"há {int(horas)}h" if horas < 48 else
-                          f"em {ultima_verificacao.strftime('%d/%m/%Y %H:%M')}")
-                st.caption(
-                    f"Status verificado no OTRS {quando}. "
-                    f"A atualização é automática a cada {STATUS_INTERVALO_H}h."
-                )
-            else:
-                st.caption(
-                    f"Status ainda não verificado no OTRS. A atualização é automática "
-                    f"a cada {STATUS_INTERVALO_H}h."
-                )
-        with col_b2:
-            if st.button("🔄 Atualizar agora", width="stretch"):
-                pendentes = len(numeros_para_verificar(somente_pendentes=True))
-                if not pendentes:
-                    st.info("Nada a verificar: todos os chamados já constam como fechados.")
-                elif pedir_atualizacao_de_status(quem="botão do Histórico"):
-                    st.session_state["_msg_status_hist"] = (
-                        f"Pedido registrado — o executor vai consultar {pendentes} chamado(s) "
-                        f"no próximo ciclo. Recarregue a página em um minuto."
-                    )
-                    st.rerun()
-                else:
-                    st.error("Não foi possível registrar o pedido; veja o log.")
+        #
+        # O bloco inteiro é um fragmento que se reexecuta enquanto há pedido em
+        # pé. Sem isso a tela não muda depois do clique, e quem clicou clica de
+        # novo — cada clique custa uma sessão inteira do OTRS (aconteceu: quatro
+        # consultas seguidas do mesmo dado em doze minutos).
+        _pedido_em = pedido_de_status_pendente()
 
-        if st.session_state.get("_msg_status_hist"):
-            st.success(st.session_state.pop("_msg_status_hist"))
+        @st.fragment(run_every=3 if _pedido_em else None)
+        def _painel_status_otrs():
+            pendente = pedido_de_status_pendente()
+            if _pedido_em and not pendente:
+                # O executor acabou de atender: recarrega a página para os
+                # status novos aparecerem na tabela abaixo, não só aqui.
+                st.rerun(scope="app")
+
+            col_b1, col_b2 = st.columns([3, 2])
+            with col_b1:
+                if ultima_verificacao:
+                    minutos = (agora_br().replace(tzinfo=None) - ultima_verificacao).total_seconds() / 60
+                    ha = (f"há {int(minutos)} min" if minutos < 90 else
+                          f"há {int(minutos / 60)}h" if minutos < 2880 else
+                          f"há {int(minutos / 1440)} dias")
+                    st.caption(
+                        f"Status verificado no OTRS em "
+                        f"**{ultima_verificacao.strftime('%d/%m/%Y às %H:%M')}** ({ha}). "
+                        f"A atualização é automática a cada {STATUS_INTERVALO_H}h."
+                    )
+                else:
+                    st.caption(
+                        f"Status ainda não verificado no OTRS. A atualização é automática "
+                        f"a cada {STATUS_INTERVALO_H}h."
+                    )
+            with col_b2:
+                # Desabilitado enquanto o pedido está em pé: é o que impede o
+                # clique repetido de virar consulta repetida.
+                if st.button("🔄 Atualizar agora", width="stretch",
+                             disabled=bool(pendente), key="btn_status_agora"):
+                    if not numeros_para_verificar(somente_pendentes=True):
+                        st.info("Nada a verificar: todos os chamados já constam como fechados.")
+                    elif pedir_atualizacao_de_status(quem="botão do Histórico"):
+                        st.rerun(scope="app")
+                    else:
+                        st.error("Não foi possível registrar o pedido; veja o log.")
+
+            if pendente:
+                st.info(
+                    f"⏳ **Atualização pedida às {pendente.strftime('%H:%M:%S')}** — "
+                    f"o executor vai consultar {len(numeros_para_verificar())} chamado(s). "
+                    f"Leva cerca de um minuto e esta tela se atualiza sozinha."
+                )
+
+        _painel_status_otrs()
 
         if not linhas:
             st.info("Nenhuma solicitação corresponde ao filtro/busca atual.")

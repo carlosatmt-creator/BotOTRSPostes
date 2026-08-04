@@ -5,6 +5,21 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.25.1] — 2026-08-04
+
+### Corrigido
+- **O Histórico não mostrava a hora da última verificação.** Dizia "agora há pouco" ou "há 6h"; agora mostra `04/08/2026 às 10:24 (há 12 min)`.
+- **Clicar em "Atualizar agora" não dava retorno nenhum, e o clique repetido virava consulta repetida.** Aconteceu em produção logo depois do deploy da v1.25.0: como a tela não mudava depois do clique (o botão só registra um pedido, e os status realmente não tinham mudado), o operador clicou de novo — e o executor rodou **quatro consultas do mesmo dado em doze minutos**, quatro sessões do OTRS à toa. Três coisas mudaram:
+  - O bloco virou um `st.fragment` que se atualiza a cada 3s **enquanto há pedido em pé**, mostrando "Atualização pedida às HH:MM — leva cerca de um minuto". Quando o executor atende, a página recarrega sozinha e a hora nova aparece.
+  - O botão fica **desabilitado** enquanto o pedido está pendente.
+  - `pedir_atualizacao_de_status()` ficou **idempotente**: havendo pedido pendente, mantém o original em vez de gravar outro. Dois pedidos não fazem o executor consultar duas coisas — fazem consultar a mesma coisa duas vezes.
+- `pedido_de_status_pendente()` trata arquivo corrompido como "sem pedido", em vez de derrubar a aba, e o executor ainda consegue limpá-lo para não ficar preso.
+- O registro e o atendimento do pedido agora vão para o log — sem isso, não havia como investigar essa sequência de consultas repetidas depois do fato.
+
+### Notas técnicas
+- A checagem de intervalo estava correta o tempo todo (medida no container: `bloqueia? True`); quem passou por cima foi o `forcado=True` de cada pedido. O bug era de interface, não do periódico.
+- 183 testes (eram 179). A idempotência foi conferida por mutação.
+
 ## [1.25.0] — 2026-08-04 — status do OTRS se atualiza sozinho
 
 ### Alterado
