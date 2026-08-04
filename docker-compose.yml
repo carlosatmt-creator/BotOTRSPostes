@@ -89,6 +89,28 @@ services:
             - "pip install --no-cache-dir -r requirements-api.txt && uvicorn api:app --host 127.0.0.1 --port 4600"
         restart: unless-stopped
 
+    # Front em React (experimental) na 4700. Serve o bundle já construído e faz
+    # proxy de /api para a API interna — é o que permite a API continuar
+    # escutando só em 127.0.0.1 e o token nunca ir para o navegador.
+    # Ver `web_server.py`. O `web/dist` precisa estar no bind mount: o build
+    # roda fora daqui (`npm run build` em web/) e sobe junto com o código.
+    web:
+        image: cimg/python:3.11-browsers
+        pull_policy: never
+        container_name: otrs_web
+        user: root
+        network_mode: host
+        working_dir: /app
+        volumes:
+            - /DATA/AppData/otrs-bot:/app
+        entrypoint:
+            - /docker-entrypoint.sh
+        command:
+            - sh
+            - -c
+            - "pip install --no-cache-dir -r requirements-web.txt && uvicorn web_server:app --host 0.0.0.0 --port 4700"
+        restart: unless-stopped
+
 networks:
     default:
         name: otrsbot_default

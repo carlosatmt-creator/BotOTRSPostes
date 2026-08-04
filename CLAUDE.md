@@ -31,7 +31,8 @@ Três pontos de entrada, todos sobre o mesmo núcleo:
 |---|---|
 | `streamlit run app.py` | a interface que o operador usa |
 | `python executor_main.py` | só o executor de agendamentos, sem interface — sobe com o container e não depende de alguém abrir a página |
-| `uvicorn api:app` | API HTTP (FastAPI), base para um front em React e para integrações |
+| `uvicorn api:app` | API HTTP (FastAPI), base para o front e para integrações |
+| `uvicorn web_server:app` | serve o front React (`web/dist`) e faz proxy para a API |
 
 Regras que sustentam a separação:
 
@@ -44,6 +45,8 @@ Regras que sustentam a separação:
 - **A consulta de status roda no executor, a cada `OTRS_STATUS_INTERVALO_H` horas** (`_ciclo_status`), e **só depois de a fila de criação esvaziar**. Se `adquirir_lock_automacao()` estiver ocupada, desiste e tenta na rodada seguinte — consulta atrasada não custa nada, chamado atrasado custa. Não a transforme num tipo de trabalho da fila: `agendamentos_a_executar()` decide entre executar e revisar comparando a `data_obra`, que uma consulta não tem, e dar um `tipo` ao registro obrigaria a blindar justamente o caminho que abre chamado de verdade.
 - **Anexo enviado pela API nunca vira caminho a partir do nome do cliente.** `gravar_upload()` grava como `<uuid>.<ext>` com extensão de lista fechada, e `caminho_de_upload()` resolve com `realpath` e confirma que o destino está dentro de `temp_uploads/`. Não troque isso por checagem de string.
 - **A escrita pela API HTTP exige token.** `OTRS_API_TOKEN` no `.env` + cabeçalho `X-API-Key`. Não confie em checar `request.client.host` para liberar "localhost": atrás de proxy reverso isso vale para qualquer um.
+- **O front React nunca fala direto com a API.** `web_server.py` serve o bundle e faz proxy de `/api` — por isso a API segue em `127.0.0.1` (ela tem rotas que gravam o `.env`; não é serviço para abrir na rede) e o `X-API-Key` fica no servidor. Não mova a chamada para o navegador "para simplificar": tudo que o cliente manda, o usuário lê no devtools. O proxy também **bloqueia** `/config`, `/notificacoes` e `/cidades/{empresa}` com 403 — configuração é só pelo Streamlit, que pede a senha do painel.
+- **O `dist/` do front é construído fora do servidor** (`npm run build` em `web/`) e sobe pelo bind mount, como o resto do código. Não há build no deploy, igual ao Python.
 - **Configuração pela API exige DOIS segredos.** As rotas de `/config`, `/cidades/{empresa}` e `/notificacoes` pedem `X-Painel-Senha` além do `X-API-Key`, porque alcançam o `.env` — onde mora a senha do OTRS. Nunca junte os dois níveis: o token existe para um front abrir chamado, e com segredo único esse mesmo front poderia reescrever as credenciais do robô. O que se pode gravar no `.env` é a lista fechada `CHAVES_EDITAVEIS_PAINEL`; abrir para chave livre permitiria fixar o próprio `OTRS_API_TOKEN` ou regravar `SENHA_PAINEL_ADMIN` em texto puro. Modelo de escrita usa `extra="forbid"` — o padrão do Pydantic é ignorar campo desconhecido, o que responderia 200 a um pedido descartado pela metade.
 - **A atualização de status do Histórico não tem rota, e não precisa ter**: desde a v1.25.0 o executor a faz sozinho de 6 em 6 horas, então `GET /historico` já devolve `status_pai`, `status_filho` e `status_verificado_em` atualizados — um front só precisa exibir.
 - **`core/__init__.py` é a API pública.** O `app.py` importa de lá; expor algo novo é acrescentar o nome àquela lista.

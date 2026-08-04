@@ -5,6 +5,24 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.27.0] — 2026-08-04 — front em React na porta 4700 (experimental)
+
+### Adicionado
+- **`web/`** — front em React (Vite, sem framework de UI), cobrindo o fluxo do operador: Formulário com fila, Agendados e Histórico. Roda na **4700**, ao lado do Streamlit na 4500 — as duas interfaces convivem sobre o mesmo banco e o mesmo executor.
+- **`web_server.py`** — quarto ponto de entrada: serve o bundle e faz proxy de `/api` para a API interna.
+- Serviço `web` (`otrs_web`) no `docker-compose.yml`.
+
+### Notas técnicas
+- **A API continua escutando só em `127.0.0.1`.** Quem fala com ela é o `web_server.py`, não o navegador. Foi o que decidiu o desenho: expor a API para o front alcançá-la significaria abrir na rede um serviço que tem rotas capazes de gravar o `.env`.
+- **O `X-API-Key` não vai para o navegador** — é injetado no proxy. Colocá-lo no bundle o entregaria a qualquer um com o devtools aberto; não existe "esconder" em código que roda no cliente. Verificado: o token não aparece em nenhum arquivo do `dist`.
+- **Não há CORS**, porque não há origem cruzada. O `OTRS_API_CORS_ORIGINS` continua existindo para o caso de um front em outra máquina, mas não é usado neste desenho.
+- **As rotas de configuração são bloqueadas no proxy** (403 em `/config`, `/notificacoes` e `/cidades/{empresa}`). Elas exigem a senha do painel, que este front não pede — repassá-la é decisão de desenho própria, não efeito colateral de um proxy.
+- O front **não aciona o robô**, como nenhuma interface faz desde a v1.25.0: `POST /execucoes` enfileira e o painel acompanha por polling de 2s, parando quando termina.
+- O bundle tem 210 KB (66 KB comprimido) e o build roda fora do servidor — o `dist/` sobe junto com o código, pelo bind mount.
+
+### Escopo
+Configurações (credenciais, cidades, supervisores) continuam **só no Streamlit**. É o que exige a senha do painel e o que menos se usa no dia a dia — não valia atrasar o resto por ela.
+
 ## [1.26.0] — 2026-08-04 — o sistema avisa quando algo vai mal
 
 ### Adicionado

@@ -1,0 +1,10 @@
+# Dependências do front (web_server.py): serve o React e faz proxy para a API.
+#
+# Herda o requirements-api.txt porque o proxy importa `core` para achar o
+# BASE_DIR e configurar o logging — e porque FastAPI/uvicorn são os mesmos.
+#
+# `httpx` já vem junto do fastapi[standard]/starlette em muitas versões, mas é
+# declarado aqui de propósito: este arquivo é a lista do que ESTE processo usa,
+# e depender de dependência transitiva é como um upgrade alheio quebra o build.
+-r requirements-api.txt
+httpx>=0.27,<1.0
