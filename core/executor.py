@@ -4,16 +4,18 @@ import logging
 import os
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from core.banco import (AG_ERRO, AG_EXECUTADO, _finalizar_agendamento,
                         registrar_progresso,
                         _remover_anexos_agendamento, agendamentos_a_executar,
+                        atualizar_status_no_historico,
                         devolver_agendamento_para_pendente, marcar_para_revisao,
+                        numeros_para_verificar,
                         obter_agendamento, reivindicar_agendamento,
-                        salvar_chamado_historico,
+                        salvar_chamado_historico, verificacao_mais_recente,
                         destravar_execucoes_interrompidas)
-from core.config import agora_br
+from core.config import LOG_DIR, agora_br
 from core.robo import OTRSRobot
 from core.seguranca import adquirir_lock_automacao, liberar_lock_automacao
 from core.validacao import validar_dados
@@ -153,6 +155,96 @@ def _ciclo_executor(config):
         )
     return len(executar), len(revisar)
 
+# --- ATUALIZAÇÃO PERIÓDICA DO STATUS DOS CHAMADOS ---
+# Antes isso só acontecia quando alguém clicava no botão do Histórico, o que na
+# prática significava quase nunca: em produção o último dado tinha 4 dias.
+# Rodando aqui, o histórico fica atual sozinho e um front só precisa exibir.
+#
+# NÃO virou um tipo novo de trabalho na fila de propósito. A fila guarda
+# agendamentos, e `agendamentos_a_executar()` decide entre executar e mandar
+# para revisão comparando a `data_obra` — que uma consulta de status não tem.
+# Dar um `tipo` ao registro obrigaria a blindar justamente o caminho que abre
+# chamado de verdade, para ganhar uma consulta somente leitura.
+STATUS_INTERVALO_H = int(os.getenv("OTRS_STATUS_INTERVALO_H", "6"))
+# Teto por rodada: o tempo segurando a trava precisa ser previsível mesmo se o
+# histórico crescer. O que sobrar vai na rodada seguinte — são os mais antigos
+# primeiro, porque `numeros_para_verificar()` devolve ordenado.
+STATUS_MAX_POR_RODADA = int(os.getenv("OTRS_STATUS_MAX_POR_RODADA", "30"))
+
+PEDIDO_STATUS_FILE = os.path.join(LOG_DIR, ".pedido_status.json")
+
+def pedir_atualizacao_de_status(quem="operador"):
+    """Registra um pedido de "atualizar agora" para o executor atender.
+
+    É como o botão do Histórico deixa de rodar o robô dentro da sessão: ele só
+    grava o pedido, e quem abre o navegador continua sendo o executor. Arquivo
+    em LOG_DIR pelo mesmo motivo da trava de automação — precisa ser visto por
+    processos diferentes (interface, executor e API são containers distintos
+    compartilhando esse diretório).
+    """
+    try:
+        with open(PEDIDO_STATUS_FILE, "w", encoding="utf-8") as f:
+            json.dump({"pedido_em": agora_br().isoformat(), "quem": quem}, f)
+        return True
+    except OSError as e:
+        logger.warning(f"⚠️ Não foi possível registrar o pedido de atualização: {e}")
+        return False
+
+def _consumir_pedido_de_status():
+    """Devolve True se havia pedido pendente, apagando-o.
+
+    Apaga ANTES de rodar: se a consulta falhar no meio, o pedido não fica
+    ressuscitando a cada ciclo. O periódico cobre o caso de dar errado.
+    """
+    if not os.path.exists(PEDIDO_STATUS_FILE):
+        return False
+    try:
+        os.remove(PEDIDO_STATUS_FILE)
+    except OSError:
+        return False
+    return True
+
+def _ciclo_status(config, forcado=False):
+    """Consulta o estado dos chamados abertos no OTRS. Devolve quantos leu.
+
+    Somente leitura: abre o AgentTicketZoom e lê o selo do estado. Cede lugar
+    para a criação de chamado sempre — se a trava estiver ocupada, desiste e
+    tenta na próxima. Uma consulta atrasada não custa nada; um chamado atrasado
+    custa.
+    """
+    if not forcado:
+        ultima = verificacao_mais_recente()
+        if ultima and (agora_br() - ultima) < timedelta(hours=STATUS_INTERVALO_H):
+            return 0
+
+    numeros = numeros_para_verificar(somente_pendentes=True)
+    if not numeros:
+        return 0
+    numeros = numeros[:STATUS_MAX_POR_RODADA]
+
+    lock_obtido, dono = adquirir_lock_automacao(quem="atualização de status")
+    if not lock_obtido:
+        quem_esta = (dono or {}).get("quem", "desconhecido")
+        logger.info(f"[status] trava ocupada ({quem_esta}); deixo para a próxima rodada.")
+        return 0
+
+    try:
+        robot = OTRSRobot(config)
+        estados = robot.consultar_status_chamados(numeros)
+        alterados = atualizar_status_no_historico(estados)
+        logger.info(
+            f"[status] {len(estados)}/{len(numeros)} chamado(s) consultado(s), "
+            f"{alterados} registro(s) atualizado(s)."
+        )
+        return len(estados)
+    except Exception:
+        # Consulta é informativa: falhar aqui não pode derrubar o laço nem
+        # atrapalhar a fila de criação, que é o trabalho que importa.
+        logger.exception("[status] falha ao consultar; tento de novo mais tarde.")
+        return 0
+    finally:
+        liberar_lock_automacao()
+
 def _loop_executor(config, parar=None):
     """Laço principal. `parar` é um Event opcional para encerrar com ordem."""
     logger.info(f"Executor de agendamentos iniciado (ciclo de {EXECUTOR_INTERVALO_S}s).")
@@ -165,6 +257,15 @@ def _loop_executor(config, parar=None):
             # Nunca deixar o laço morrer: se ele cair, os agendamentos param
             # de disparar silenciosamente, que é o pior desfecho possível.
             logger.exception("[executor] erro no ciclo; seguindo para o próximo.")
+
+        # Só depois de esvaziar a fila de criação: a consulta segura a mesma
+        # trava, e quem está na tela esperando um chamado não pode ficar atrás
+        # de uma leitura de status.
+        if not houve_trabalho:
+            try:
+                _ciclo_status(config, forcado=_consumir_pedido_de_status())
+            except Exception:
+                logger.exception("[status] erro no ciclo; seguindo.")
 
         if houve_trabalho:
             # Havia fila: volta já, sem dormir. Sem isto, três pedidos

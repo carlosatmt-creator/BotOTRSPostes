@@ -111,6 +111,30 @@ def numeros_para_verificar(somente_pendentes=True):
             numeros.add(num)
     return sorted(numeros)
 
+def verificacao_mais_recente():
+    """Quando o status foi consultado no OTRS pela última vez (ou None).
+
+    Derivado do próprio histórico — não há estado novo guardado em lugar
+    nenhum. O carimbo é gravado no formato de EXIBIÇÃO (`%d/%m/%Y %H:%M:%S`),
+    então comparar como texto daria errado ("31/07" > "04/08"); é preciso
+    converter linha a linha. São dezenas de registros, não milhares.
+    """
+    with _conexao_historico() as conn:
+        carimbos = [
+            linha[0] for linha in conn.execute(
+                "SELECT status_verificado_em FROM chamados WHERE status_verificado_em IS NOT NULL"
+            )
+        ]
+    momentos = []
+    for texto in carimbos:
+        try:
+            momentos.append(
+                datetime.strptime(texto, "%d/%m/%Y %H:%M:%S").replace(tzinfo=FUSO_BRASIL)
+            )
+        except (ValueError, TypeError):
+            continue   # carimbo de versão antiga ou corrompido não invalida o resto
+    return max(momentos) if momentos else None
+
 def atualizar_status_no_historico(mapa_estados):
     """Grava os estados consultados. `mapa_estados` = {numero_chamado: texto_estado}."""
     if not mapa_estados:

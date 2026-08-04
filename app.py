@@ -37,13 +37,16 @@ try:
         # persistência
         AG_EXECUTADO, AG_EXECUTANDO, AG_PENDENTE, AG_REVISAO, AG_CANCELADO,
         AG_ERRO, AG_STATUS_ABERTOS, antecipar_agendamento,
-        atualizar_datahora_agendamento, atualizar_status_no_historico,
+        atualizar_datahora_agendamento,
         cancelar_agendamento, criar_agendamento, enfileirar_execucao,
         limpar_anexos_agendamentos_orfaos, listar_agendamentos,
         listar_chamados_historico, numeros_para_verificar, obter_agendamento,
         posicao_na_fila,
-        # execução
-        OTRSRobot, iniciar_executor_agendamentos, validar_dados,
+        # execução — a interface NÃO instancia o robô em lugar nenhum desde a
+        # v1.25.0: enfileira, antecipa ou pede, e quem abre o navegador é
+        # sempre o executor. Ver a convenção correspondente no CLAUDE.md.
+        STATUS_INTERVALO_H, iniciar_executor_agendamentos,
+        pedir_atualizacao_de_status, validar_dados,
         # segurança do painel
         _painel_esta_bloqueado, _registrar_tentativa_falha_painel,
         _resetar_lockout_painel, gerar_hash_senha,
@@ -95,7 +98,7 @@ if st.session_state.get("_ultimo_sucesso_msg"):
     st.toast(st.session_state.pop("_ultimo_sucesso_msg"), icon="🎉")
 
 st.title("🔧 SOLICITAÇÃO DE POSTES")
-st.caption("Automação OTRS — Postes v1.24.0")
+st.caption("Automação OTRS — Postes v1.25.0")
 
 # Rede de segurança para anexos de agendamentos encerrados cuja limpeza falhou.
 # Não pode entrar no bloco de inicialização lá do topo (o `if not
@@ -665,43 +668,41 @@ with tab_historico:
                 return None
 
         carimbos = [c for c in (_parse_carimbo(r.get("status_verificado_em")) for r in registros) if c]
-        ultima_verificacao = max(carimbos).strftime("%d/%m/%Y %H:%M:%S") if carimbos else None
-        col_b1, col_b2 = st.columns([2, 3])
+        ultima_verificacao = max(carimbos) if carimbos else None
+
+        # O executor atualiza sozinho a cada STATUS_INTERVALO_H horas. O botão
+        # aqui só registra um pedido: quem abre o navegador continua sendo o
+        # executor, um robô por vez. Antes ele rodava o Selenium DENTRO da
+        # sessão — a tela ficava presa e a consulta morria se a aba fechasse.
+        col_b1, col_b2 = st.columns([3, 2])
         with col_b1:
-            reverificar_tudo = st.checkbox(
-                "Reverificar também os fechados",
-                value=False,
-                help="Por padrão os chamados já fechados são pulados, para a consulta ser mais rápida.",
-            )
-        with col_b2:
-            st.caption(
-                f"Última verificação: {ultima_verificacao}" if ultima_verificacao
-                else "Status ainda não verificado no OTRS — clique no botão abaixo."
-            )
-
-        status_hist_container = st.empty()
-
-        if st.button("🔄 Atualizar status no OTRS", width="stretch"):
-            numeros = numeros_para_verificar(somente_pendentes=not reverificar_tudo)
-            if not numeros:
-                st.info("Nada a verificar: todos os chamados registrados já constam como fechados.")
+            if ultima_verificacao:
+                horas = (agora_br().replace(tzinfo=None) - ultima_verificacao).total_seconds() / 3600
+                quando = ("agora há pouco" if horas < 1 else
+                          f"há {int(horas)}h" if horas < 48 else
+                          f"em {ultima_verificacao.strftime('%d/%m/%Y %H:%M')}")
+                st.caption(
+                    f"Status verificado no OTRS {quando}. "
+                    f"A atualização é automática a cada {STATUS_INTERVALO_H}h."
+                )
             else:
-                with st.spinner(f"Consultando {len(numeros)} chamado(s) no OTRS..."):
-                    def _render_status_hist(msg):
-                        status_hist_container.code(f"🤖 [STATUS BOT]: {msg}")
-
-                    robo_status = OTRSRobot(config_mgr, status_callback=_render_status_hist)
-                    estados = robo_status.consultar_status_chamados(numeros)
-
-                if estados:
-                    atualizar_status_no_historico(estados)
-                    st.session_state["_msg_status_hist"] = f"Status atualizado para {len(estados)} chamado(s)."
+                st.caption(
+                    f"Status ainda não verificado no OTRS. A atualização é automática "
+                    f"a cada {STATUS_INTERVALO_H}h."
+                )
+        with col_b2:
+            if st.button("🔄 Atualizar agora", width="stretch"):
+                pendentes = len(numeros_para_verificar(somente_pendentes=True))
+                if not pendentes:
+                    st.info("Nada a verificar: todos os chamados já constam como fechados.")
+                elif pedir_atualizacao_de_status(quem="botão do Histórico"):
+                    st.session_state["_msg_status_hist"] = (
+                        f"Pedido registrado — o executor vai consultar {pendentes} chamado(s) "
+                        f"no próximo ciclo. Recarregue a página em um minuto."
+                    )
                     st.rerun()
                 else:
-                    st.error(
-                        "Não foi possível ler o status de nenhum chamado. "
-                        "Verifique as credenciais do OTRS na aba de parâmetros e os logs."
-                    )
+                    st.error("Não foi possível registrar o pedido; veja o log.")
 
         if st.session_state.get("_msg_status_hist"):
             st.success(st.session_state.pop("_msg_status_hist"))

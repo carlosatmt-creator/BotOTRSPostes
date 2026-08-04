@@ -5,6 +5,22 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.25.0] — 2026-08-04 — status do OTRS se atualiza sozinho
+
+### Alterado
+- **O status dos chamados passou a ser consultado pelo executor, a cada 6h.** Antes só acontecia quando alguém clicava no botão do Histórico — e em produção o último dado tinha **4 dias**. O modelo que depende de lembrar de clicar não mantinha nada atualizado.
+- **O botão "Atualizar agora" não roda mais o robô na sessão**: registra um pedido que o executor atende no ciclo seguinte. Era o **último** ponto em que a interface dirigia o Selenium direto — o `app.py` não tem mais nenhuma referência ao `OTRSRobot`, e há teste que falha se voltar a ter.
+- O Histórico agora mostra *"verificado há Xh"* em vez de pedir um clique.
+
+### Notas técnicas
+- **Não virou um tipo novo de trabalho na fila, de propósito.** A fila guarda agendamentos, e `agendamentos_a_executar()` decide entre executar e mandar para revisão comparando a `data_obra` — que uma consulta de status não tem. Dar um `tipo` ao registro obrigaria a blindar justamente o caminho que abre chamado de verdade, para ganhar uma leitura informativa. O periódico entrega o mesmo resultado sem tocar nesse código.
+- **A consulta cede lugar para a criação de chamado, sempre**: roda só depois de a fila esvaziar, e se `adquirir_lock_automacao()` estiver ocupada ela desiste e tenta na rodada seguinte. Uma consulta atrasada não custa nada; um chamado atrasado custa.
+- Teto de 30 chamados por rodada (`OTRS_STATUS_MAX_POR_RODADA`), para o tempo segurando a trava ser previsível mesmo com o histórico crescendo. O resto vai na rodada seguinte, mais antigos primeiro.
+- Falha na consulta só vai para o log — nunca derruba o laço nem atrapalha a fila. O pedido é apagado **antes** de rodar, senão uma falha o faria ressuscitar a cada 15s.
+- Nenhum estado novo guardado para saber quando foi a última verificação: `verificacao_mais_recente()` deriva do `status_verificado_em` que já existe em cada linha do histórico. Como o carimbo é gravado no formato de exibição, a comparação converte linha a linha — como texto, "31/07" seria maior que "04/08".
+- Cada rodada consome uma sessão do OTRS e o Znuny limita sessões simultâneas por usuário; o logout no `finally` continua obrigatório. De 6 em 6 horas é irrelevante, mas seria problema com `OTRS_STATUS_INTERVALO_H` em minutos.
+- 179 testes (eram 164). As quatro proteções foram conferidas por mutação. Uma delas não falhava: o teste do intervalo passava porque o dublê fechava todos os chamados na primeira rodada e a segunda parava por falta de trabalho, sem exercitar o intervalo.
+
 ## [1.24.0] — 2026-08-04 — configurações pela API
 
 ### Adicionado

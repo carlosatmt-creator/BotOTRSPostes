@@ -41,6 +41,7 @@ _CAMINHOS = [
     (_arquivos, "TEMP_UPLOADS_DIR", "temp_uploads"),
     (_seguranca, "AUTOMACAO_LOCK_FILE", ".automacao.json"),
     (_seguranca, "LOCKOUT_FILE", ".painel_lockout.json"),
+    (_executor, "PEDIDO_STATUS_FILE", ".pedido_status.json"),
     (_config, "BASE_DIR", "."),                      # onde o ConfigManager acha o .env
     (_cidades, "CIDADES_JSON_PATH", "cidades.json"),
     (_notificacoes, "NOTIFICACOES_JSON_PATH", "notificacoes.json"),
