@@ -160,3 +160,9 @@ table input, table select { width: 100%; padding: .35rem .45rem; font-size: .85r
   .metrica { display: flex; justify-content: space-between; align-items: baseline; }
   .metrica strong { font-size: 1.4rem; }
 }
+
+/* Legenda da última verificação + botão, lado a lado. */
+.barra-status { display: flex; justify-content: space-between; align-items: center;
+                gap: .8rem; flex-wrap: wrap; margin-top: .3rem; }
+.barra-status .dica { margin: 0; flex: 1; min-width: 15rem; }
+table a { color: #79c0ff; }

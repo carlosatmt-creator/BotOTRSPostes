@@ -1,23 +1,64 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api.js'
+
+/** "há 12 min", "há 6h", "há 3 dias" — mesma escala da tela Streamlit. */
+function faz(iso) {
+  const minutos = (Date.now() - new Date(iso).getTime()) / 60000
+  if (minutos < 90) return `há ${Math.max(0, Math.round(minutos))} min`
+  if (minutos < 2880) return `há ${Math.round(minutos / 60)}h`
+  return `há ${Math.round(minutos / 1440)} dias`
+}
 
 export default function Historico() {
   const [registros, definirRegistros] = useState([])
+  const [status, definirStatus] = useState(null)
   const [busca, definirBusca] = useState('')
   const [filtro, definirFiltro] = useState('todos')
   const [carregando, definirCarregando] = useState(true)
   const [erro, definirErro] = useState(null)
-  const [verificadoEm, definirVerificadoEm] = useState(null)
+  const [pedindo, definirPedindo] = useState(false)
+  const tinhaPedido = useRef(false)
+
+  const carregar = useCallback(async () => {
+    const [h, s] = await Promise.all([api.historico(200), api.status()])
+    definirRegistros(h)
+    definirStatus(s)
+    return s
+  }, [])
 
   useEffect(() => {
-    Promise.all([api.historico(200), api.saude()])
-      .then(([h, s]) => {
-        definirRegistros(h)
-        definirVerificadoEm(s?.status_otrs?.verificado_em || null)
-      })
-      .catch((e) => definirErro(e.message))
-      .finally(() => definirCarregando(false))
-  }, [])
+    carregar().catch((e) => definirErro(e.message)).finally(() => definirCarregando(false))
+  }, [carregar])
+
+  // Enquanto há pedido em pé, consulta a cada 3s. Quando o executor atende,
+  // recarrega a tabela — os status na tela mudaram. É o mesmo desenho do
+  // painel do Streamlit, e pela mesma razão: sem retorno visível o operador
+  // clica de novo, e cada clique custa uma sessão inteira do OTRS.
+  useEffect(() => {
+    if (!status?.pedido_pendente_em) {
+      if (tinhaPedido.current) {
+        tinhaPedido.current = false
+        carregar().catch(() => {})
+      }
+      return
+    }
+    tinhaPedido.current = true
+    const t = setTimeout(() => { carregar().catch(() => {}) }, 3000)
+    return () => clearTimeout(t)
+  }, [status, carregar])
+
+  async function pedirAtualizacao() {
+    definirErro(null); definirPedindo(true)
+    try {
+      const r = await api.atualizarStatus()
+      if (!r.pedido) definirErro(r.mensagem)
+      await carregar()
+    } catch (e) {
+      definirErro(e.message)
+    } finally {
+      definirPedindo(false)
+    }
+  }
 
   const visiveis = useMemo(() => {
     const termo = busca.trim().toLowerCase()
@@ -45,24 +86,39 @@ export default function Historico() {
     return { abertos, fechados }
   }, [registros])
 
+  // Sem `{numero}` no template, a célula vira texto simples em vez de um link
+  // quebrado — é como o Streamlit trata a mesma situação.
+  const modelo = status?.url_chamado || ''
+  const temLink = modelo.includes('{numero}')
+
+  const Chamado = ({ numero, situacao }) => {
+    const n = (numero || '').trim()
+    if (!n) return <>—</>
+    const selo = situacao && (
+      <span className={`selo ${situacao === 'Aberto' ? 'aberto' : 'fechado'}`}>{situacao}</span>
+    )
+    if (!temLink) return <>{n} {selo}</>
+    return (
+      <>
+        <a href={modelo.replace('{numero}', encodeURIComponent(n))}
+           target="_blank" rel="noreferrer">{n}</a>{' '}{selo}
+      </>
+    )
+  }
+
   if (carregando) return <div className="vazio">Carregando…</div>
-  if (erro) return <div className="aviso erro">{erro}</div>
+  if (erro && !registros.length) return <div className="aviso erro">{erro}</div>
+
+  const pendente = status?.pedido_pendente_em
 
   return (
     <>
+      {erro && <div className="aviso erro">{erro}</div>}
+
       <div className="metricas">
-        <div className="metrica">
-          <span className="rotulo">🟢 Abertos</span>
-          <strong>{abertos}</strong>
-        </div>
-        <div className="metrica">
-          <span className="rotulo">🔴 Fechados</span>
-          <strong>{fechados}</strong>
-        </div>
-        <div className="metrica">
-          <span className="rotulo">📋 Solicitações</span>
-          <strong>{registros.length}</strong>
-        </div>
+        <div className="metrica"><span className="rotulo">🟢 Abertos</span><strong>{abertos}</strong></div>
+        <div className="metrica"><span className="rotulo">🔴 Fechados</span><strong>{fechados}</strong></div>
+        <div className="metrica"><span className="rotulo">📋 Solicitações</span><strong>{registros.length}</strong></div>
       </div>
 
       <div className="cartao">
@@ -81,12 +137,28 @@ export default function Historico() {
                    onChange={(e) => definirBusca(e.target.value)} />
           </div>
         </div>
-        {verificadoEm && (
+
+        <div className="barra-status">
           <div className="dica">
-            {/* A atualização é automática no executor: não há botão aqui de
-                propósito — nada nesta tela aciona o robô. */}
-            Status verificado no OTRS em {new Date(verificadoEm).toLocaleString('pt-BR')}.
-            A atualização é automática.
+            {status?.verificado_em
+              ? <>Status verificado no OTRS em{' '}
+                  <strong>{new Date(status.verificado_em).toLocaleString('pt-BR')}</strong>{' '}
+                  ({faz(status.verificado_em)}).</>
+              : <>Status ainda não verificado no OTRS.</>}
+            {' '}A atualização é automática a cada {status?.intervalo_horas ?? 6}h.
+          </div>
+          {/* Desabilitado enquanto o pedido está em pé: é o que impede o clique
+              repetido de virar consulta repetida. */}
+          <button className="secundario" onClick={pedirAtualizacao} disabled={pedindo || !!pendente}>
+            🔄 Atualizar agora
+          </button>
+        </div>
+
+        {pendente && (
+          <div className="aviso info" style={{ marginTop: '.7rem', marginBottom: 0 }}>
+            ⏳ <strong>Atualização pedida às {new Date(pendente).toLocaleTimeString('pt-BR')}</strong> —
+            o executor vai consultar {status.chamados_a_verificar} chamado(s). Leva cerca de um
+            minuto e esta tela se atualiza sozinha.
           </div>
         )}
       </div>
@@ -97,36 +169,24 @@ export default function Historico() {
         ) : (
           <table>
             <thead>
-              <tr>
-                <th>Criado em</th><th>Assunto</th>
-                <th>Pai</th><th>Filho</th>
-              </tr>
+              <tr><th>Criado em</th><th>Assunto</th><th>Pai</th><th>Filho</th></tr>
             </thead>
             <tbody>
               {visiveis.map((r, i) => (
                 <tr key={`${r.chamado_pai}-${i}`}>
                   <td className="numero">{r.data_criacao}</td>
                   <td>{r.assunto}</td>
-                  <td className="numero">
-                    {r.chamado_pai || '—'}{' '}
-                    {r.status_pai && (
-                      <span className={`selo ${r.status_pai === 'Aberto' ? 'aberto' : 'fechado'}`}>
-                        {r.status_pai}
-                      </span>
-                    )}
-                  </td>
-                  <td className="numero">
-                    {r.chamado_filho || '—'}{' '}
-                    {r.status_filho && (
-                      <span className={`selo ${r.status_filho === 'Aberto' ? 'aberto' : 'fechado'}`}>
-                        {r.status_filho}
-                      </span>
-                    )}
-                  </td>
+                  <td className="numero"><Chamado numero={r.chamado_pai} situacao={r.status_pai} /></td>
+                  <td className="numero"><Chamado numero={r.chamado_filho} situacao={r.status_filho} /></td>
                 </tr>
               ))}
             </tbody>
           </table>
+        )}
+        {visiveis.length !== registros.length && (
+          <div className="dica" style={{ marginTop: '.5rem' }}>
+            Exibindo {visiveis.length} de {registros.length} solicitações.
+          </div>
         )}
       </div>
     </>

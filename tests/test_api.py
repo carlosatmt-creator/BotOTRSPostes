@@ -359,3 +359,57 @@ def test_changelog_e_leitura_livre(cliente):
     r = cliente.get("/changelog")
     assert r.status_code == 200
     assert "# Changelog" in r.json()["conteudo"]
+
+
+# ---------------------------------------------------------------- status
+def test_status_reune_o_que_a_tela_precisa(cliente, core):
+    """Uma chamada só para o cabeçalho do Histórico: evita três requisições."""
+    core.salvar_chamado_historico("Troca de postes", "111", "222")
+    corpo = cliente.get("/status").json()
+
+    assert corpo["chamados_a_verificar"] == 2
+    assert corpo["intervalo_horas"] == core.STATUS_INTERVALO_H
+    assert corpo["pedido_pendente_em"] is None
+    assert corpo["verificado_em"] is None
+    assert "{numero}" in corpo["url_chamado"], "a tela precisa do modelo para montar o link"
+
+
+def test_pedir_atualizacao_nao_aciona_o_robo(cliente, core, monkeypatch):
+    """Grava um pedido; quem abre navegador continua sendo o executor."""
+    import core.robo
+
+    def explodir(*_a, **_k):
+        raise AssertionError("a rota não pode instanciar o robô")
+
+    monkeypatch.setattr(core.robo, "OTRSRobot", explodir)
+    core.salvar_chamado_historico("Troca de postes", "111", "222")
+
+    r = cliente.post("/status/atualizar")
+    assert r.status_code == 200 and r.json()["pedido"] is True
+    assert core.pedido_de_status_pendente() is not None
+    assert cliente.get("/status").json()["pedido_pendente_em"] is not None
+
+
+def test_pedir_duas_vezes_nao_empilha(cliente, core):
+    """Dois cliques não podem virar duas sessões do OTRS pela mesma informação."""
+    core.salvar_chamado_historico("Troca de postes", "111", "222")
+    cliente.post("/status/atualizar")
+    primeiro = core.pedido_de_status_pendente()
+
+    cliente.post("/status/atualizar")
+    assert core.pedido_de_status_pendente() == primeiro
+
+
+def test_sem_chamado_aberto_nao_registra_pedido(cliente, core):
+    """Abrir o navegador para não verificar nada é desperdício puro."""
+    r = cliente.post("/status/atualizar")
+    assert r.status_code == 200
+    assert r.json()["pedido"] is False
+    assert core.pedido_de_status_pendente() is None
+
+
+def test_pedir_atualizacao_exige_token(cliente, core):
+    core.salvar_chamado_historico("Troca de postes", "111", "222")
+    assert cliente.post("/status/atualizar",
+                        headers={"X-API-Key": "errado"}).status_code == 401
+    assert core.pedido_de_status_pendente() is None

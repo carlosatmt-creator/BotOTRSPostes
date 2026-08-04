@@ -91,6 +91,9 @@ export const api = {
   executarAgora: (id) => pedir(`/agendamentos/${id}/executar`, { method: 'POST' }),
 
   historico: (limite = 100) => pedir(`/historico?limite=${limite}`),
+  status: () => pedir('/status'),
+  // Não executa nada: grava um pedido que o executor atende no ciclo seguinte.
+  atualizarStatus: () => pedir('/status/atualizar', { method: 'POST' }),
 
   async enviarAnexo(arquivo) {
     const dados = new FormData()

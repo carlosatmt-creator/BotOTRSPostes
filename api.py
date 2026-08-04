@@ -37,10 +37,13 @@ from core import (AG_EXECUTANDO, AG_PENDENTE, AnexoInvalido,
                   gerar_hash_senha, listar_agendamentos,
                   listar_chamados_historico, listar_notificacoes,
                   obter_agendamento,
-                  obter_regiao_cidade, painel_usa_senha_em_texto_puro,
+                  numeros_para_verificar, obter_regiao_cidade,
+                  painel_usa_senha_em_texto_puro,
+                  pedido_de_status_pendente, pedir_atualizacao_de_status,
                   posicao_na_fila, resolver_destinos_whatsapp,
                   salvar_cidades_por_empresa, salvar_notificacoes,
                   senha_painel_confere, sugerir_agendamento,
+                  STATUS_INTERVALO_H, verificacao_mais_recente,
                   validar_config_painel, validar_dados, validar_mapa_cidades,
                   validar_notificacoes,
                   _painel_esta_bloqueado, _registrar_tentativa_falha_painel,
@@ -52,7 +55,7 @@ logger = logging.getLogger(__name__)
 app = FastAPI(
     title="BotOTRSPostes",
     description="Abertura e agendamento de chamados de troca de postes no OTRS.",
-    version="1.28.1",
+    version="1.29.0",
 )
 
 # Um front em React roda em outra origem (porta ou domínio diferentes), e sem
@@ -309,6 +312,50 @@ def obter(ag_id: int):
     if not ag:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Agendamento {ag_id} não existe.")
     return _para_resposta(ag)
+
+
+@app.get("/status", tags=["histórico"])
+def status_dos_chamados():
+    """Tudo que uma tela precisa para o cabeçalho do Histórico, numa chamada só.
+
+    Inclui o `url_chamado` porque é o mesmo assunto — o endereço para abrir o
+    chamado cujo estado estamos acompanhando — e evita uma rota separada só
+    para um template de URL. Não é segredo: quem usa o sistema já conhece o
+    endereço do OTRS.
+    """
+    pendente = pedido_de_status_pendente()
+    verificado = verificacao_mais_recente()
+    return {
+        "verificado_em": verificado.isoformat(timespec="seconds") if verificado else None,
+        "intervalo_horas": STATUS_INTERVALO_H,
+        "pedido_pendente_em": pendente.isoformat(timespec="seconds") if pendente else None,
+        "chamados_a_verificar": len(numeros_para_verificar(somente_pendentes=True)),
+        "url_chamado": ConfigManager().get("OTRS_URL_CHAMADO", "") or "",
+    }
+
+
+@app.post("/status/atualizar", tags=["histórico"],
+          dependencies=[Depends(exigir_permissao_de_escrita)])
+def atualizar_status_agora():
+    """Pede ao executor que consulte o status agora, sem esperar o ciclo.
+
+    **Não** aciona o robô aqui: grava um pedido que o executor atende no ciclo
+    seguinte. É a mesma regra de sempre — quem abre navegador é o executor, um
+    por vez. Idempotente: havendo pedido pendente, mantém o original, senão
+    dois cliques viram duas sessões do OTRS pela mesma informação.
+    """
+    a_verificar = len(numeros_para_verificar(somente_pendentes=True))
+    if not a_verificar:
+        return {"ok": True, "pedido": False,
+                "mensagem": "Nada a verificar: todos os chamados já constam como fechados."}
+    if not pedir_atualizacao_de_status(quem="API"):
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR,
+                            "Não foi possível registrar o pedido; veja o log.")
+    pendente = pedido_de_status_pendente()
+    return {
+        "ok": True, "pedido": True, "chamados_a_verificar": a_verificar,
+        "pedido_pendente_em": pendente.isoformat(timespec="seconds") if pendente else None,
+    }
 
 
 @app.get("/historico", tags=["histórico"])

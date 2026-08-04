@@ -5,6 +5,19 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.29.0] — 2026-08-04
+
+### Adicionado
+- **Histórico do front completo**: botão "Atualizar agora", hora exata da última verificação com o "há quanto tempo", o intervalo da atualização automática, e os **números dos chamados como links** que abrem direto no OTRS.
+- **`GET /status`** — reúne numa chamada só o que o cabeçalho do Histórico precisa: última verificação, intervalo, pedido pendente, quantos faltam verificar e o modelo de URL do chamado. Três requisições viraram uma.
+- **`POST /status/atualizar`** — o "atualizar agora" pela API. Não aciona o robô: grava um pedido que o executor atende no ciclo seguinte, como manda a regra desde a v1.25.0. Há teste que falha se alguém instanciar o `OTRSRobot` na rota.
+
+### Notas técnicas
+- O `url_chamado` mora em `GET /status` porque é o mesmo assunto — o endereço para abrir o chamado cujo estado se acompanha — e evita uma rota só para um template. Não é segredo: quem usa o sistema já conhece o endereço do OTRS. Sem `{numero}` no modelo, a célula vira texto simples em vez de link quebrado, igual ao Streamlit.
+- O pedido é **idempotente** e o botão fica desabilitado enquanto ele está em pé; a tela consulta a cada 3s e se recupera sozinha quando o executor atende, recarregando a tabela — os status mudaram. É o mesmo desenho (e a mesma razão) da correção v1.25.1: sem retorno visível, o operador clica de novo e cada clique custa uma sessão do OTRS.
+- Pedir atualização sem nenhum chamado aberto **não** registra pedido — abrir o navegador para não verificar nada é desperdício puro.
+- 231 testes (eram 221). A idempotência do pedido foi conferida por mutação.
+
 ## [1.28.1] — 2026-08-04
 
 ### Adicionado
