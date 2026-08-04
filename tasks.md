@@ -187,7 +187,7 @@
 - [x] CORS configurável, pré-requisito para um front em outra origem
 - [x] Desempate por `id` na fila (pedidos no mesmo segundo empatavam)
 - [x] Provado de ponta a ponta: 3 pedidos, zero sobreposição de janelas
-- [ ] Upload de anexos pela API — hoje só o Streamlit envia arquivo
+- [x] Upload de anexos pela API (`POST /anexos` + campo `anexos`)
 - [ ] Autenticação de usuário para um front (o token atual é de máquina, não de pessoa)
 
 ## 🔜 Backlog

@@ -20,10 +20,12 @@ import os
 from datetime import date, datetime
 from typing import Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Header, status
+from fastapi import Depends, FastAPI, File, HTTPException, Header, UploadFile, status
 from pydantic import BaseModel, Field
 
-from core import (AG_EXECUTANDO, AG_PENDENTE, CIDADES_POR_EMPRESA,
+from core import (AG_EXECUTANDO, AG_PENDENTE, AnexoInvalido,
+                  CIDADES_POR_EMPRESA, caminho_de_upload, gravar_upload,
+                  TAMANHO_MAXIMO_ANEXO_BYTES,
                   FUSO_BRASIL, agora_br, cancelar_agendamento,
                   configurar_logging, criar_agendamento, enfileirar_execucao,
                   atualizar_datahora_agendamento, extrair_primeiro_horario,
@@ -38,7 +40,7 @@ logger = logging.getLogger(__name__)
 app = FastAPI(
     title="BotOTRSPostes",
     description="Abertura e agendamento de chamados de troca de postes no OTRS.",
-    version="1.21.1",
+    version="1.22.0",
 )
 
 # Um front em React roda em outra origem (porta ou domínio diferentes), e sem
@@ -92,6 +94,11 @@ class NovoAgendamento(BaseModel):
         description="Quando criar o chamado. Omitido = D-1 da obra, na hora lida do horário.",
     )
     enviar_whatsapp: bool = False
+    anexos: list[str] = Field(
+        default_factory=list,
+        description="Ids devolvidos por POST /anexos. A foto da localização é o "
+                    "campo que a equipe de campo mais usa.",
+    )
 
 
 class RespostaAgendamento(BaseModel):
@@ -128,6 +135,68 @@ def _para_resposta(ag: dict) -> RespostaAgendamento:
         chamado_filho=ag.get("chamado_filho"),
         ultimo_erro=ag.get("ultimo_erro"),
     )
+
+
+def _resolver_anexos(ids):
+    """Converte ids de upload em caminhos reais, recusando o que não confere.
+
+    Recusar em vez de ignorar em silêncio: um anexo que some entre o upload e a
+    criação significa chamado nascendo sem a foto da localização — e a equipe de
+    campo depende dela. Melhor o operador saber na hora.
+    """
+    caminhos = []
+    for id_anexo in ids or []:
+        caminho = caminho_de_upload(id_anexo)
+        if not caminho:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                f"Anexo '{id_anexo}' não encontrado ou inválido. Envie por "
+                f"POST /anexos e use o id devolvido. Uploads não usados são "
+                f"descartados após 24h.",
+            )
+        caminhos.append(caminho)
+    return caminhos
+
+
+@app.post("/anexos", status_code=status.HTTP_201_CREATED, tags=["anexos"],
+          dependencies=[Depends(exigir_permissao_de_escrita)])
+async def enviar_anexo(arquivo: UploadFile = File(...)):
+    """Recebe um arquivo e devolve o `id` para usar ao criar execução/agendamento.
+
+    Envio em duas etapas de propósito: um formulário React sobe o arquivo assim
+    que o usuário escolhe, mostrando progresso, e só depois envia o resto em
+    JSON limpo. Mandar tudo junto exigiria multipart no corpo inteiro, ou base64
+    (33% a mais de tráfego e o arquivo todo em memória).
+
+    O arquivo fica em `temp_uploads/`, que já tem varredura de órfãos de 24h:
+    upload que nunca é usado se limpa sozinho. Quando é usado, a criação o MOVE
+    para `agendamentos_anexos/`, fora dessa varredura — senão um agendamento
+    para daqui a 10 dias perderia a foto.
+    """
+    async def pedacos():
+        while True:
+            pedaco = await arquivo.read(64 * 1024)
+            if not pedaco:
+                break
+            yield pedaco
+
+    # `gravar_upload` é síncrona (escreve em disco); junta os pedaços aqui.
+    lidos = []
+    async for pedaco in pedacos():
+        lidos.append(pedaco)
+        if sum(len(p) for p in lidos) > TAMANHO_MAXIMO_ANEXO_BYTES:
+            raise HTTPException(
+                status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                f"Arquivo maior que o limite de "
+                f"{TAMANHO_MAXIMO_ANEXO_BYTES // (1024 * 1024)} MB.",
+            )
+    try:
+        id_anexo, tamanho = gravar_upload(arquivo.filename, lidos)
+    except AnexoInvalido as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e))
+
+    logger.info(f"[api] anexo {id_anexo} recebido ({tamanho} bytes)")
+    return {"id": id_anexo, "nome_original": arquivo.filename, "tamanho": tamanho}
 
 
 # ---------------------------------------------------------------- leitura
@@ -218,7 +287,8 @@ def agendar(novo: NovoAgendamento):
             f"agora {agora_br().isoformat(timespec='seconds')}).",
         )
 
-    ag_id = criar_agendamento(quando, dados, [], novo.enviar_whatsapp, dados["data"])
+    ag_id = criar_agendamento(quando, dados, _resolver_anexos(novo.anexos),
+                              novo.enviar_whatsapp, dados["data"])
     logger.info(f"[api] agendamento #{ag_id} criado para {novo.cidade} ({novo.empresa})")
     return _para_resposta(obter_agendamento(ag_id))
 
@@ -306,6 +376,11 @@ class NovaExecucao(BaseModel):
     qtd_postes: str = "Não informada"
     texto: str = ""
     enviar_whatsapp: bool = False
+    anexos: list[str] = Field(
+        default_factory=list,
+        description="Ids devolvidos por POST /anexos. A foto da localização é o "
+                    "campo que a equipe de campo mais usa.",
+    )
 
 
 class EstadoExecucao(BaseModel):
@@ -366,7 +441,8 @@ def iniciar_execucao(nova: NovaExecucao):
     if erros:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "; ".join(erros))
 
-    ag_id = enfileirar_execucao(dados, enviar_whats=nova.enviar_whatsapp)
+    ag_id = enfileirar_execucao(dados, arquivos=_resolver_anexos(nova.anexos),
+                                enviar_whats=nova.enviar_whatsapp)
     estado = _estado(obter_agendamento(ag_id))
     logger.info(f"[api] execução #{ag_id} enfileirada ({nova.cidade}) "
                 f"| posição na fila: {estado.posicao_na_fila}")

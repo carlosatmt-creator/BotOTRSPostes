@@ -5,6 +5,20 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.22.0] — 2026-08-03 — upload de anexo pela API
+
+### Adicionado
+- **`POST /anexos`** — recebe um arquivo e devolve um `id`. Os modelos de criação (`POST /execucoes` e `POST /agendamentos`) ganharam o campo `anexos`, uma lista desses ids. Era a maior lacuna para um front próprio: sem isso não dava para anexar a foto da localização, que é o campo de que a equipe de campo mais depende.
+- Envio em **duas etapas** de propósito: um formulário React sobe o arquivo assim que o usuário escolhe, mostrando progresso, e depois manda o resto em JSON limpo. Multipart no corpo inteiro bagunçaria o schema, e base64 custaria 33% a mais de tráfego com o arquivo todo em memória.
+
+### Notas técnicas
+- **Nada que o cliente manda vira caminho em disco.** O nome enviado serve apenas para descobrir a extensão; o arquivo é gravado como `<uuid>.<ext>`, com extensão vinda de lista fechada (`.png`, `.jpg`, `.jpeg`, `.pdf`). Isso elimina de uma vez path traversal, colisão entre uploads e caractere estranho no sistema de arquivos.
+- `caminho_de_upload()` **não confia em inspecionar a string**: monta o caminho, resolve links com `realpath` e confirma que o resultado está mesmo dentro de `temp_uploads/`. Testado com `../../../etc/passwd.png`, `..\..\.env.png`, caminho absoluto e subpasta — todos recusados.
+- Teto de **15 MB** por arquivo, e arquivo vazio é recusado. O servidor já teve o disco lotado uma vez e derrubou os demais serviços do host; um cliente com defeito não pode repetir isso.
+- O upload fica em `temp_uploads/`, encaixando no fluxo que já existia: **não usado**, é varrido pela limpeza de 24h; **usado**, a criação o MOVE para `agendamentos_anexos/`, fora da varredura — senão um agendamento para daqui a 10 dias perderia a foto.
+- Anexo informado mas inexistente faz a criação **falhar com 422**, em vez de criar o chamado sem a foto em silêncio.
+- 123 testes (eram 104), sendo 19 só de anexo.
+
 ## [1.21.1] — 2026-08-03
 
 ### Corrigido
