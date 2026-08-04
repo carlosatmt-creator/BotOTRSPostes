@@ -352,3 +352,10 @@ def test_criar_agora_exige_token(cliente, corpo_valido):
     ag_id = cliente.post("/agendamentos", json=corpo_valido).json()["id"]
     sem_token = cliente.post(f"/agendamentos/{ag_id}/executar", headers={"X-API-Key": "errado"})
     assert sem_token.status_code == 401
+
+
+def test_changelog_e_leitura_livre(cliente):
+    """A aba Changelog do front consome esta rota; o arquivo é público no repo."""
+    r = cliente.get("/changelog")
+    assert r.status_code == 200
+    assert "# Changelog" in r.json()["conteudo"]

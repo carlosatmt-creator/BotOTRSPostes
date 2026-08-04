@@ -29,7 +29,8 @@ from core import (AG_EXECUTANDO, AG_PENDENTE, AnexoInvalido,
                   caminho_de_upload, gravar_upload,
                   TAMANHO_MAXIMO_ANEXO_BYTES,
                   FUSO_BRASIL, agora_br, antecipar_agendamento,
-                  cancelar_agendamento, carregar_notificacoes,
+                  cancelar_agendamento, carregar_changelog,
+                  carregar_notificacoes,
                   configurar_logging, criar_agendamento, diagnostico,
                   enfileirar_execucao,
                   atualizar_datahora_agendamento, extrair_primeiro_horario,
@@ -51,7 +52,7 @@ logger = logging.getLogger(__name__)
 app = FastAPI(
     title="BotOTRSPostes",
     description="Abertura e agendamento de chamados de troca de postes no OTRS.",
-    version="1.27.0",
+    version="1.28.0",
 )
 
 # Um front em React roda em outra origem (porta ou domínio diferentes), e sem
@@ -274,6 +275,19 @@ def cidades(empresa: Optional[str] = None):
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"Empresa '{empresa}' não existe.")
         return {empresa: CIDADES_POR_EMPRESA[empresa]}
     return CIDADES_POR_EMPRESA
+
+
+@app.get("/changelog", tags=["dados de apoio"])
+def changelog():
+    """Conteúdo do CHANGELOG.md, para a interface exibir sem ler disco.
+
+    Leitura livre como as demais: o arquivo é público no repositório, e um
+    front precisa dele para a aba de mesmo nome.
+    """
+    conteudo = carregar_changelog()
+    if conteudo is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "CHANGELOG.md não encontrado.")
+    return {"conteudo": conteudo}
 
 
 @app.get("/horario/leitura", tags=["dados de apoio"])

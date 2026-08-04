@@ -3,6 +3,8 @@ import { api } from './api.js'
 import Formulario from './componentes/Formulario.jsx'
 import Agendados from './componentes/Agendados.jsx'
 import Historico from './componentes/Historico.jsx'
+import Configuracoes from './componentes/Configuracoes.jsx'
+import Changelog from './componentes/Changelog.jsx'
 
 export default function App() {
   const [aba, definirAba] = useState('formulario')
@@ -47,16 +49,18 @@ export default function App() {
         </button>
         <button className={aba === 'historico' ? 'ativa' : ''}
                 onClick={() => definirAba('historico')}>📜 Histórico</button>
+        <button className={aba === 'config' ? 'ativa' : ''}
+                onClick={() => definirAba('config')}>⚙️ Configurações</button>
+        <button className={aba === 'changelog' ? 'ativa' : ''}
+                onClick={() => definirAba('changelog')}>🗒️ Changelog</button>
       </nav>
 
       {aba === 'formulario' && <Formulario aoMudarAgendamentos={atualizarCabecalho} />}
       {aba === 'agendados' && <Agendados aoMudar={atualizarCabecalho} />}
       {aba === 'historico' && <Historico />}
+      {aba === 'config' && <Configuracoes />}
+      {aba === 'changelog' && <Changelog />}
 
-      <p className="vazio" style={{ marginTop: '2rem', fontSize: '.8rem' }}>
-        As Configurações (credenciais, cidades, supervisores) continuam só na interface
-        Streamlit, na porta 4500 — elas exigem a senha do painel.
-      </p>
     </div>
   )
 }

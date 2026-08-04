@@ -1,0 +1,124 @@
+import { useEffect, useState } from 'react'
+import { api } from '../api.js'
+
+const NUMERICOS = ['TIMEOUT_PADRAO', 'TIMEOUT_LOGIN', 'TIMEOUT_NAVEGACAO',
+                   'NUMERO_TENTATIVAS', 'DELAY_ENTRE_TENTATIVAS']
+
+export default function ConfigParametros({ senhaEmTextoPuro, aoProteger }) {
+  const [config, definirConfig] = useState(null)
+  const [senhaOtrs, definirSenhaOtrs] = useState('')
+  const [erro, definirErro] = useState(null)
+  const [ok, definirOk] = useState(null)
+  const [salvando, definirSalvando] = useState(false)
+
+  useEffect(() => {
+    api.lerConfig().then(definirConfig).catch((e) => definirErro(e.message))
+  }, [])
+
+  const mudar = (chave, valor) => definirConfig((c) => ({ ...c, [chave]: valor }))
+
+  async function salvar() {
+    definirErro(null); definirOk(null); definirSalvando(true)
+    const enviar = {}
+    for (const chave of ['USUARIO', 'URL_SISTEMA', ...NUMERICOS]) {
+      if (config[chave] !== undefined && config[chave] !== null && config[chave] !== '') {
+        enviar[chave] = NUMERICOS.includes(chave) ? Number(config[chave]) : config[chave]
+      }
+    }
+    enviar.MODO_HEADLESS = !!config.MODO_HEADLESS
+    // Senha em branco significa MANTER, como no painel do Streamlit: mandar
+    // vazio apagaria a credencial e o robô ficaria sem login na próxima
+    // execução — erro que só apareceria longe daqui.
+    if (senhaOtrs.trim()) enviar.SENHA = senhaOtrs
+
+    try {
+      const r = await api.gravarConfig(enviar)
+      definirOk(`Gravado no .env: ${r.alteradas.join(', ')}. ${r.aviso}`)
+      definirSenhaOtrs('')
+    } catch (e) {
+      definirErro(e.message)
+    } finally {
+      definirSalvando(false)
+    }
+  }
+
+  async function proteger() {
+    try {
+      const r = await api.protegerSenha()
+      definirOk(r.mensagem)
+      if (r.convertida) aoProteger?.()
+    } catch (e) {
+      definirErro(e.message)
+    }
+  }
+
+  if (erro && !config) return <div className="aviso erro">{erro}</div>
+  if (!config) return <div className="vazio">Carregando…</div>
+
+  return (
+    <>
+      {erro && <div className="aviso erro">{erro}</div>}
+      {ok && <div className="aviso ok">{ok}</div>}
+
+      {senhaEmTextoPuro && (
+        <div className="aviso info">
+          🔓 <strong>A senha deste painel está guardada em texto puro no `.env`.</strong> Quem
+          tiver acesso ao servidor (ou a um backup do arquivo) consegue lê-la. Converter para
+          hash não muda a senha que você digita.
+          <div style={{ marginTop: '.6rem' }}>
+            <button className="secundario" onClick={proteger}>🔐 Proteger a senha atual com hash</button>
+          </div>
+        </div>
+      )}
+
+      <div className="cartao">
+        <h2>🔐 Credenciais do OTRS</h2>
+        <div className="campo">
+          <label htmlFor="usuario">Usuário:</label>
+          <input id="usuario" value={config.USUARIO || ''}
+                 onChange={(e) => mudar('USUARIO', e.target.value)} />
+        </div>
+        <div className="campo">
+          <label htmlFor="senha-otrs">Nova senha do OTRS:</label>
+          <input id="senha-otrs" type="password" value={senhaOtrs}
+                 onChange={(e) => definirSenhaOtrs(e.target.value)} />
+          <div className="dica">
+            Deixe em branco para manter a atual. A senha salva nunca é reexibida —
+            a API devolve apenas se existe uma configurada
+            ({config.senha_configurada ? 'sim' : 'não'}).
+          </div>
+        </div>
+        <div className="campo">
+          <label htmlFor="url">URL do OTRS:</label>
+          <input id="url" value={config.URL_SISTEMA || ''}
+                 onChange={(e) => mudar('URL_SISTEMA', e.target.value)} />
+        </div>
+      </div>
+
+      <div className="cartao">
+        <h2>⏳ Controle de fluxo e timeouts</h2>
+        <div className="linha">
+          {NUMERICOS.map((chave) => (
+            <div className="campo" key={chave}>
+              <label htmlFor={chave}>{chave.replaceAll('_', ' ').toLowerCase()}</label>
+              <input id={chave} type="number" min="1" value={config[chave] ?? ''}
+                     onChange={(e) => mudar(chave, e.target.value)} />
+            </div>
+          ))}
+        </div>
+        <label className="checkbox">
+          <input type="checkbox" checked={!!config.MODO_HEADLESS}
+                 onChange={(e) => mudar('MODO_HEADLESS', e.target.checked)} />
+          Executar o Chrome em modo headless (sem interface gráfica)
+        </label>
+        <div className="dica">
+          Mantenha LIGADO no servidor: sem isso o Chrome não abre e toda execução falha.
+        </div>
+      </div>
+
+      <button className="primario" onClick={salvar} disabled={salvando}>
+        {salvando ? 'Gravando…' : '💾 Gravar alterações no .env'}
+      </button>
+    </>
+  )
+}

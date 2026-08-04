@@ -5,6 +5,26 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.28.0] — 2026-08-04 — o front ganhou Configurações e Changelog
+
+### Adicionado
+- **Aba Configurações no front**, com as três sub-abas do Streamlit: Parâmetros do `.env` (incluindo a conversão da senha do painel para hash), Cidades e Notificações — esta última com supervisores, supervisor por regional, exceções por cidade, cópia fixa e o simulador "Quem receberia?".
+- **Aba Changelog**, com o Markdown renderizado como elementos React.
+- **`GET /changelog`** na API (leitura livre; o arquivo é público no repositório).
+
+### Segurança
+- **O proxy deixou de bloquear as rotas de configuração** e passou a repassar o `X-Painel-Senha`. Era o que faltava para a aba existir, e implica que a senha do painel agora trafega do navegador — o mesmo que já acontece no campo de senha do Streamlit, mas continua sendo motivo para não publicar estas portas fora da LAN sem TLS.
+- Note a **assimetria entre os dois segredos**, que é proposital: o `X-API-Key` é **injetado** no servidor e nunca chega ao navegador; a senha do painel é **repassada**, porque só o usuário a conhece. Guardá-la no servidor faria do front um segundo lugar de onde configurar sem saber a senha.
+- A senha fica em `sessionStorage` (some ao fechar a aba), nunca em `localStorage`. O bloqueio de cinco tentativas é do servidor e **compartilhado** com o Streamlit: errar aqui tranca lá.
+- O Changelog é renderizado **como elementos React, sem `innerHTML`** — não há caminho para injeção de marcação, e evita 40 KB de biblioteca no bundle para uma aba só.
+
+### Corrigido
+- **O front dizia "API fora do ar" quando o sistema estava doente.** `GET /saude` responde 503 de propósito, com os problemas no corpo, mas o cliente HTTP genérico tratava qualquer não-2xx como falha — então a tela escondia exatamente a informação que existe para aparecer nessa hora. Agora essa rota lê o corpo independente do status.
+
+### Notas técnicas
+- 8 testes novos para o proxy, cobrindo o contrato de cabeçalhos. Um deles não tinha dentes na primeira versão: conferia `headers["X-API-Key"]` numa caixa fixa, e como os cabeçalhos do cliente chegam em minúsculas, um filtro furado deixaria **as duas** chaves no dicionário sem o teste notar. Agora a checagem é insensível a caixa e exige valor único.
+- 221 testes (eram 212).
+
 ## [1.27.0] — 2026-08-04 — front em React na porta 4700 (experimental)
 
 ### Adicionado

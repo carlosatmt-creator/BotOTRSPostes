@@ -12,11 +12,20 @@ Por que existe, em vez de o navegador falar direto com a API:
   aberto — e não adianta "esconder": tudo que o navegador manda, o usuário vê.
 - **Não há CORS.** Página e API na mesma origem, então o assunto nem existe.
 
-O que NÃO é feito de propósito: o proxy não repassa `X-Painel-Senha`. As rotas
-de configuração continuam exclusivas do Streamlit, que pede a senha de verdade.
-Um front que quisesse configurá-las precisaria pedir a senha ao usuário e
-mandá-la a cada requisição — desenho que merece decisão própria, não um
-efeito colateral deste proxy.
+**Sobre o `X-Painel-Senha`** (desde a v1.28.0): o proxy repassa esse cabeçalho
+quando ele vem, para a aba Configurações do front funcionar. Duas coisas que
+isso implica, e que são decisão consciente:
+
+- a senha do painel passa a trafegar do navegador até aqui. É o mesmo que já
+  acontece no Streamlit, cujo campo de senha também viaja em HTTP na LAN — não
+  é exposição nova, mas continua sendo motivo para não publicar estas portas
+  fora da rede local sem TLS;
+- o bloqueio por tentativas do painel vale igual, e é **compartilhado** com o
+  Streamlit: cinco erros aqui trancam os dois. É o comportamento certo — é a
+  mesma senha, e a proteção não pode depender da porta usada.
+
+O token da API continua sendo injetado aqui e nunca chega ao navegador; os dois
+segredos têm ciclos de vida diferentes de propósito.
 """
 import logging
 import os
@@ -34,14 +43,10 @@ logger = logging.getLogger(__name__)
 API_INTERNA = os.getenv("OTRS_API_INTERNA", "http://127.0.0.1:4600")
 DIST = os.path.join(BASE_DIR, "web", "dist")
 
-# Rotas de configuração não são alcançáveis por aqui. É uma lista de PREFIXOS,
-# conferida no caminho já normalizado — não numa string vinda do cliente.
-PREFIXOS_BLOQUEADOS = ("/config", "/notificacoes", "/cidades/")
-
 app = FastAPI(
     title="BotOTRSPostes — front",
     description="Serve o React e faz proxy para a API interna.",
-    version="1.27.0",
+    version="1.28.0",
 )
 
 
@@ -54,17 +59,18 @@ def _token():
 async def proxy(caminho: str, request: Request):
     """Repassa para a API interna, injetando o token nas escritas."""
     destino = f"/{caminho}"
-    if any(destino.startswith(p) for p in PREFIXOS_BLOQUEADOS):
-        return Response(
-            content='{"detail":"Configuração só pela interface Streamlit (porta 4500)."}',
-            status_code=403, media_type="application/json",
-        )
 
     # Só o essencial é repassado: `host` quebraria o roteamento e
     # `content-length` fica errado se o corpo for reconstruído.
+    #
+    # `x-painel-senha` entra na lista porque a aba Configurações do front
+    # precisa dele. Note a assimetria com o token: aquele é INJETADO aqui e
+    # nunca sai do servidor; este é REPASSADO, porque só o usuário sabe a
+    # senha. Guardá-la aqui transformaria o front num segundo lugar de onde
+    # alguém poderia configurar sem saber a senha.
     cabecalhos = {
         k: v for k, v in request.headers.items()
-        if k.lower() in ("content-type", "accept")
+        if k.lower() in ("content-type", "accept", "x-painel-senha")
     }
     if _token():
         cabecalhos["X-API-Key"] = _token()
