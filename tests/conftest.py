@@ -21,17 +21,29 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import core as _core  # noqa: E402  (precisa vir depois do ajuste de sys.path)
 from core import arquivos as _arquivos  # noqa: E402
 from core import banco as _banco  # noqa: E402
+from core import cidades as _cidades  # noqa: E402
+from core import config as _config  # noqa: E402
 from core import executor as _executor  # noqa: E402
+from core import notificacoes as _notificacoes  # noqa: E402
 from core import seguranca as _seguranca  # noqa: E402
 
 # Os caminhos são redirecionados no módulo que os DEFINE, não no pacote `core`:
 # as funções leem o global do próprio módulo em tempo de chamada, então patchar
 # `core.HISTORICO_DB_PATH` (o reexport) não teria efeito nenhum.
+#
+# A lista cobre TUDO que o núcleo escreve, inclusive o que só as rotas de
+# configuração tocam: sem `.env`, `cidades.json` e `notificacoes.json` aqui, um
+# teste dessas rotas reescreveria os arquivos reais do projeto — com as
+# credenciais do OTRS dentro.
 _CAMINHOS = [
     (_banco, "HISTORICO_DB_PATH", "historico.db"),
     (_banco, "AGENDAMENTOS_ANEXOS_DIR", "agendamentos_anexos"),
     (_arquivos, "TEMP_UPLOADS_DIR", "temp_uploads"),
     (_seguranca, "AUTOMACAO_LOCK_FILE", ".automacao.json"),
+    (_seguranca, "LOCKOUT_FILE", ".painel_lockout.json"),
+    (_config, "BASE_DIR", "."),                      # onde o ConfigManager acha o .env
+    (_cidades, "CIDADES_JSON_PATH", "cidades.json"),
+    (_notificacoes, "NOTIFICACOES_JSON_PATH", "notificacoes.json"),
 ]
 
 
@@ -52,7 +64,14 @@ def core(tmp_path, monkeypatch):
         assert str(tmp_path) in caminho, f"{atributo} não foi isolado: {caminho}"
         assert os.path.join(raiz, "logs") not in caminho
 
-    return _core
+    # `salvar_cidades_por_empresa` atualiza o mapa em memória NO LUGAR, e o
+    # objeto é o mesmo entre testes (module-level). Sem restaurar, um teste que
+    # grava cidades deixaria os seguintes sem "Patos de Minas" e eles falhariam
+    # por um motivo que não tem nada a ver com o que testam.
+    mapa_original = {e: dict(m) for e, m in _cidades.CIDADES_POR_EMPRESA.items()}
+    yield _core
+    _cidades.CIDADES_POR_EMPRESA.clear()
+    _cidades.CIDADES_POR_EMPRESA.update(mapa_original)
 
 
 @pytest.fixture

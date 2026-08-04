@@ -65,6 +65,43 @@ def salvar_notificacoes(dados):
     os.replace(temporario, NOTIFICACOES_JSON_PATH)
     logger.info("notificacoes.json atualizado.")
 
+def validar_notificacoes(dados):
+    """Confere a configuração antes de gravar. Devolve lista de erros.
+
+    Mora aqui, e não em quem chama, porque agora são dois pontos de entrada
+    gravando o mesmo arquivo (a aba do Streamlit e a API) — e a regra que mais
+    importa não é de formulário: uma atribuição apontando para supervisor que
+    não existe mais faz a cidade deixar de notificar em silêncio.
+    """
+    erros = []
+    if not isinstance(dados, dict):
+        return ["Configuração de notificações inválida."]
+
+    supervisores = dados.get("supervisores") or {}
+    for nome, info in supervisores.items():
+        if not (nome or "").strip():
+            erros.append("Há supervisor sem nome.")
+            continue
+        num = normalizar_numero_whatsapp((info or {}).get("numero"))
+        if not num:
+            erros.append(f"Supervisor '{nome}' está sem número.")
+        elif not num.startswith("55") or not (12 <= len(num) <= 13):
+            erros.append(
+                f"Número de '{nome}' parece inválido ({num}): use 55 + DDD + número."
+            )
+
+    atribuicoes = list((dados.get("por_regional") or {}).values()) \
+        + list((dados.get("por_cidade") or {}).values())
+    orfaos = sorted({s for s in atribuicoes if s and s not in supervisores})
+    if orfaos:
+        erros.append(f"Atribuição para supervisor inexistente: {', '.join(orfaos)}.")
+
+    copia = dados.get("copia_fixa") or {}
+    if copia.get("ativo") and not normalizar_numero_whatsapp(copia.get("numero")):
+        erros.append("A cópia fixa está ligada mas sem número.")
+
+    return list(dict.fromkeys(erros))   # sem repetir a mesma queixa
+
 def resolver_destinos_whatsapp(cidade, regional, notif=None):
     """Quem recebe a notificação deste chamado.
 

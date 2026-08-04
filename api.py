@@ -21,19 +21,26 @@ from datetime import date, datetime
 from typing import Optional
 
 from fastapi import Depends, FastAPI, File, HTTPException, Header, UploadFile, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from core import (AG_EXECUTANDO, AG_PENDENTE, AnexoInvalido,
-                  CIDADES_POR_EMPRESA, caminho_de_upload, gravar_upload,
+                  CHAVES_EDITAVEIS_PAINEL, CIDADES_POR_EMPRESA, ConfigManager,
+                  caminho_de_upload, gravar_upload,
                   TAMANHO_MAXIMO_ANEXO_BYTES,
                   FUSO_BRASIL, agora_br, antecipar_agendamento,
-                  cancelar_agendamento,
+                  cancelar_agendamento, carregar_notificacoes,
                   configurar_logging, criar_agendamento, enfileirar_execucao,
                   atualizar_datahora_agendamento, extrair_primeiro_horario,
-                  listar_agendamentos,
+                  gerar_hash_senha, listar_agendamentos,
                   listar_chamados_historico, obter_agendamento,
-                  obter_regiao_cidade, posicao_na_fila, sugerir_agendamento,
-                  validar_dados)
+                  obter_regiao_cidade, painel_usa_senha_em_texto_puro,
+                  posicao_na_fila, resolver_destinos_whatsapp,
+                  salvar_cidades_por_empresa, salvar_notificacoes,
+                  senha_painel_confere, sugerir_agendamento,
+                  validar_config_painel, validar_dados, validar_mapa_cidades,
+                  validar_notificacoes,
+                  _painel_esta_bloqueado, _registrar_tentativa_falha_painel,
+                  _resetar_lockout_painel)
 
 configurar_logging(console=True)   # para `docker logs otrs_api` ser útil
 logger = logging.getLogger(__name__)
@@ -41,7 +48,7 @@ logger = logging.getLogger(__name__)
 app = FastAPI(
     title="BotOTRSPostes",
     description="Abertura e agendamento de chamados de troca de postes no OTRS.",
-    version="1.23.0",
+    version="1.24.0",
 )
 
 # Um front em React roda em outra origem (porta ou domínio diferentes), e sem
@@ -78,6 +85,36 @@ def exigir_permissao_de_escrita(x_api_key: Optional[str] = Header(default=None))
         )
     if not x_api_key or not hmac.compare_digest(x_api_key, token):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "X-API-Key ausente ou inválido.")
+
+
+def exigir_senha_do_painel(x_painel_senha: Optional[str] = Header(default=None)):
+    """Segundo nível, exigido pelas rotas de configuração ALÉM do X-API-Key.
+
+    Não são o mesmo privilégio: o token autoriza abrir chamado, enquanto estas
+    rotas alcançam o `.env`, onde mora a **senha do OTRS**. Com um segredo só,
+    qualquer front que guardasse o token para criar chamados poderia reescrever
+    as credenciais do robô.
+
+    Usa o mesmo bloqueio por tentativas da aba Configurações — é a mesma senha,
+    e a proteção não pode depender de por qual porta a pessoa entrou.
+    """
+    bloqueado, ate = _painel_esta_bloqueado()
+    if bloqueado:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            f"Muitas tentativas incorretas. Painel bloqueado até "
+            f"{ate.strftime('%d/%m/%Y %H:%M:%S')}.",
+        )
+    config = ConfigManager()
+    if not senha_painel_confere(x_painel_senha or "", config):
+        if x_painel_senha:
+            _registrar_tentativa_falha_painel()
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED,
+            "X-Painel-Senha ausente ou incorreta.",
+        )
+    _resetar_lockout_painel()
+    return config
 
 
 # ---------------------------------------------------------------- modelos
@@ -505,3 +542,238 @@ def executar_agora(ag_id: int):
         )
     logger.info(f"[api] agendamento #{ag_id} antecipado para a fila")
     return _estado(obter_agendamento(ag_id))
+
+
+# ============================================================== configurações
+# Espelham a aba "Configurações" do Streamlit. Exigem DOIS segredos: o
+# `X-API-Key` de sempre e o `X-Painel-Senha` — ver `exigir_senha_do_painel`.
+#
+# Fica de fora, de propósito, a atualização de status do Histórico: ela roda o
+# Selenium uma página por chamado e não cabe numa requisição HTTP. Para existir
+# pela API precisaria virar um tipo novo de trabalho na fila, que é desenho
+# separado — a fila de hoje só sabe criar chamado.
+_PROTEGIDO = [Depends(exigir_permissao_de_escrita), Depends(exigir_senha_do_painel)]
+
+
+class ConfigPainel(BaseModel):
+    """Só as chaves que o painel edita. O que não estiver aqui é recusado.
+
+    `extra="forbid"` não é detalhe: o padrão do Pydantic é IGNORAR campo
+    desconhecido, então `{"USUARIO": "x", "OTRS_API_TOKEN": "y"}` gravaria o
+    usuário e descartaria o token em silêncio — o `.env` ficaria a salvo, mas
+    quem chamou sairia achando que mudou algo que não mudou.
+    """
+    model_config = ConfigDict(extra="forbid")
+
+    USUARIO: Optional[str] = None
+    SENHA: Optional[str] = Field(default=None, description="Só envie para trocar; nunca é devolvido na leitura.")
+    URL_SISTEMA: Optional[str] = None
+    TIMEOUT_PADRAO: Optional[int] = None
+    TIMEOUT_LOGIN: Optional[int] = None
+    TIMEOUT_NAVEGACAO: Optional[int] = None
+    NUMERO_TENTATIVAS: Optional[int] = None
+    DELAY_ENTRE_TENTATIVAS: Optional[int] = None
+    MODO_HEADLESS: Optional[bool] = None
+
+
+class Supervisor(BaseModel):
+    numero: str = Field(examples=["5534912345678"], description="55 + DDD + número")
+    ativo: bool = True
+
+
+class CopiaFixa(BaseModel):
+    ativo: bool = False
+    nome: str = "Cópia fixa"
+    numero: str = ""
+
+
+class ConfigNotificacoes(BaseModel):
+    enviar_supervisor: bool = False
+    supervisores: dict[str, Supervisor] = Field(default_factory=dict)
+    por_regional: dict[str, str] = Field(default_factory=dict)
+    por_cidade: dict[str, str] = Field(default_factory=dict)
+    copia_fixa: CopiaFixa = Field(default_factory=CopiaFixa)
+
+
+@app.post("/config/acesso", tags=["configurações"],
+          dependencies=[Depends(exigir_permissao_de_escrita)])
+def verificar_acesso(x_painel_senha: Optional[str] = Header(default=None)):
+    """Confere a senha do painel — a tela de login de um front chama esta.
+
+    Existe separada porque as demais rotas de configuração respondem 401 sem
+    dizer nada sobre o bloqueio; aqui o front precisa saber quanto falta para
+    destravar, para não deixar a pessoa tentando às cegas.
+    """
+    bloqueado, ate = _painel_esta_bloqueado()
+    if bloqueado:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            f"Painel bloqueado até {ate.strftime('%d/%m/%Y %H:%M:%S')} "
+            f"por excesso de tentativas.",
+        )
+    config = ConfigManager()
+    if not senha_painel_confere(x_painel_senha or "", config):
+        if x_painel_senha:
+            _registrar_tentativa_falha_painel()
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Senha do painel incorreta.")
+    _resetar_lockout_painel()
+    return {
+        "ok": True,
+        # Um front deve oferecer a conversão, como a aba faz: com a senha em
+        # texto puro, quem lê o .env (ou um backup dele) entra no painel.
+        "senha_em_texto_puro": painel_usa_senha_em_texto_puro(config),
+    }
+
+
+@app.get("/config", tags=["configurações"], dependencies=_PROTEGIDO)
+def ler_config(config: ConfigManager = Depends(exigir_senha_do_painel)):
+    """Devolve as chaves editáveis. Segredo nunca sai daqui — só se está definido."""
+    saida = {}
+    for chave, tipo in CHAVES_EDITAVEIS_PAINEL.items():
+        valor = config.get(chave, "")
+        if tipo == "segredo":
+            saida[chave] = None
+            saida[f"{chave.lower()}_configurada"] = bool((valor or "").strip())
+        elif tipo == "inteiro":
+            try:
+                saida[chave] = int(str(valor))
+            except (TypeError, ValueError):
+                saida[chave] = valor
+        elif tipo == "booleano":
+            saida[chave] = str(valor).strip().lower() in ("true", "1", "yes", "sim")
+        else:
+            saida[chave] = valor
+    return saida
+
+
+@app.put("/config", tags=["configurações"], dependencies=_PROTEGIDO)
+def gravar_config(novo: ConfigPainel, config: ConfigManager = Depends(exigir_senha_do_painel)):
+    """Grava no `.env`. Só as chaves enviadas mudam; as omitidas ficam como estão.
+
+    `SENHA` em branco NÃO apaga a senha do OTRS — repete o comportamento da aba,
+    onde o campo vazio significa "manter". Apagar a credencial por omissão
+    deixaria o robô sem login na próxima execução.
+    """
+    valores = {k: v for k, v in novo.model_dump().items() if v is not None}
+    if not valores:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Nada foi enviado para gravar.")
+
+    if "SENHA" in valores and not str(valores["SENHA"]).strip():
+        valores.pop("SENHA")   # campo vazio = manter, não apagar
+
+    erros = validar_config_painel(valores)
+    if erros:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "; ".join(erros))
+
+    for chave, valor in valores.items():
+        if CHAVES_EDITAVEIS_PAINEL[chave] == "booleano":
+            valor = str(bool(valor))
+        config.set(chave, str(valor))
+    config.save()
+
+    alteradas = sorted(valores)
+    logger.info(f"[api] .env atualizado: {', '.join(alteradas)}")
+    return {
+        "ok": True,
+        "alteradas": alteradas,
+        # O robô lê a configuração ao instanciar, então a próxima execução já
+        # pega o valor novo — mas o Streamlit guarda o ConfigManager na sessão.
+        "aviso": "As execuções seguintes já usam os valores novos. A aba "
+                 "Configurações do Streamlit só reflete a mudança depois de recarregar a página.",
+    }
+
+
+@app.post("/config/senha/proteger", tags=["configurações"],
+          dependencies=[Depends(exigir_permissao_de_escrita)])
+def proteger_senha_do_painel(x_painel_senha: Optional[str] = Header(default=None)):
+    """Converte a senha do painel de texto puro para hash PBKDF2.
+
+    A senha de acesso continua a mesma; o que muda é que o `.env` deixa de
+    guardá-la legível. Usa a senha do próprio cabeçalho, que acabou de ser
+    validada — nenhuma senha nova é aceita por aqui, para esta rota não virar
+    um jeito de trocar a senha do painel sem saber a atual.
+    """
+    config = exigir_senha_do_painel(x_painel_senha)
+    if not painel_usa_senha_em_texto_puro(config):
+        return {"ok": True, "convertida": False,
+                "mensagem": "A senha do painel já está protegida com hash."}
+    config.set("SENHA_PAINEL_ADMIN_HASH", gerar_hash_senha(x_painel_senha))
+    config.set("SENHA_PAINEL_ADMIN", "")
+    config.save()
+    logger.info("[api] senha do painel convertida para hash")
+    return {"ok": True, "convertida": True,
+            "mensagem": "Senha convertida para hash e removida em texto puro do .env. "
+                        "Continue usando a mesma senha."}
+
+
+@app.put("/cidades/{empresa}", tags=["configurações"], dependencies=_PROTEGIDO)
+def gravar_cidades(empresa: str, mapa: dict[str, str]):
+    """Substitui o mapa cidade → regional de UMA empresa.
+
+    Substitui, não mescla: é como a aba funciona (a grade inteira é o estado
+    desejado), e mesclar tornaria impossível remover cidade.
+    """
+    if empresa not in CIDADES_POR_EMPRESA:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            f"Empresa '{empresa}' não existe. Conhecidas: {', '.join(sorted(CIDADES_POR_EMPRESA))}.",
+        )
+    limpo = {(c or "").strip(): (r or "").strip() for c, r in mapa.items()}
+    erros, avisos = validar_mapa_cidades(limpo)
+    if erros:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "; ".join(erros))
+
+    completo = dict(CIDADES_POR_EMPRESA)
+    completo[empresa] = limpo
+    try:
+        salvar_cidades_por_empresa(completo)
+    except (OSError, ValueError) as e:
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Não foi possível gravar: {e}")
+
+    logger.info(f"[api] cidades de '{empresa}' atualizadas ({len(limpo)} cidades)")
+    return {"ok": True, "empresa": empresa, "cidades": len(limpo), "avisos": avisos}
+
+
+@app.get("/notificacoes", tags=["configurações"], dependencies=_PROTEGIDO)
+def ler_notificacoes():
+    """Configuração de quem recebe WhatsApp. Protegida: o arquivo tem telefone de gente."""
+    return carregar_notificacoes()
+
+
+@app.put("/notificacoes", tags=["configurações"], dependencies=_PROTEGIDO)
+def gravar_notificacoes(nova: ConfigNotificacoes):
+    dados = nova.model_dump()
+    erros = validar_notificacoes(dados)
+    if erros:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "; ".join(erros))
+    try:
+        salvar_notificacoes(dados)
+    except (OSError, ValueError) as e:
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Não foi possível gravar: {e}")
+    logger.info(
+        f"[api] notificacoes.json atualizado: {len(dados['supervisores'])} supervisor(es), "
+        f"{len(dados['por_regional'])} regional(is), {len(dados['por_cidade'])} exceção(ões)"
+    )
+    return {"ok": True, "supervisores": len(dados["supervisores"]),
+            "por_regional": len(dados["por_regional"]),
+            "por_cidade": len(dados["por_cidade"])}
+
+
+@app.get("/notificacoes/simular", tags=["configurações"], dependencies=_PROTEGIDO)
+def simular_notificacao(cidade: str):
+    """Quem receberia o WhatsApp de um chamado nesta cidade.
+
+    Lê a configuração SALVA — é o "Quem receberia?" da aba. Vale para conferir
+    antes de confiar que um supervisor novo vai mesmo ser avisado.
+    """
+    regional = next(
+        (m[cidade] for m in CIDADES_POR_EMPRESA.values() if cidade in m), None
+    )
+    if regional is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Cidade '{cidade}' não está em cidades.json.")
+    destinos = resolver_destinos_whatsapp(cidade, regional)
+    return {
+        "cidade": cidade,
+        "regional": regional,
+        "destinos": [{"rotulo": r, "numero": n} for r, n in destinos],
+    }

@@ -38,10 +38,12 @@ from core.banco import (AG_CANCELADO, AG_ERRO, AG_EXECUTADO, AG_EXECUTANDO,
 from core.cidades import (CIDADES_JSON_PATH, CIDADES_POR_EMPRESA,
                           CidadesIndisponiveis, carregar_cidades_por_empresa,
                           obter_cidades_empresa, obter_regiao_cidade,
-                          salvar_cidades_por_empresa)
-from core.config import (BASE_DIR, CHANGELOG_PATH, FUSO_BRASIL, LOG_DIR,
+                          salvar_cidades_por_empresa, validar_mapa_cidades)
+from core.config import (BASE_DIR, CHANGELOG_PATH, CHAVES_EDITAVEIS_PAINEL,
+                         FUSO_BRASIL, LOG_DIR,
                          ConfigManager, agora_br, carregar_changelog,
-                         configurar_logging, limpar_logs_antigos)
+                         configurar_logging, limpar_logs_antigos,
+                         validar_config_painel)
 from core.executor import (EXECUTOR_INTERVALO_S, EXECUTOR_NOME_THREAD,
                            executar_agendamento,
                            iniciar_executor_agendamentos, rodar_executor)
@@ -50,7 +52,8 @@ from core.horario import (HORARIO_AGENDAMENTO_PADRAO,
                           extrair_primeiro_horario, sugerir_agendamento)
 from core.notificacoes import (NOTIFICACOES_JSON_PATH, carregar_notificacoes,
                                normalizar_numero_whatsapp,
-                               resolver_destinos_whatsapp, salvar_notificacoes)
+                               resolver_destinos_whatsapp, salvar_notificacoes,
+                               validar_notificacoes)
 from core.robo import (CLIENTE_ESPERADO, FILA_POR_EMPRESA,
                        FILA_ROT_POR_REGIONAL, ItemNaoEncontrado, OTRSRobot,
                        SERVICO_FILHO, SERVICO_PAI_POR_EMPRESA, SLA_CHAMADO,
@@ -76,13 +79,14 @@ __all__ = [
     "AG_EXECUTANDO", "AG_ORIGEM_AGENDADO", "AG_ORIGEM_IMEDIATO",
     "AG_PENDENTE", "AG_REVISAO", "AG_STATUS_ABERTOS", "AG_STATUS_EDITAVEIS",
     "AUTOMACAO_LOCK_FILE", "AnexoInvalido", "BASE_DIR", "CHANGELOG_PATH",
-    "CIDADES_JSON_PATH", "CIDADES_POR_EMPRESA", "CLIENTE_ESPERADO",
-    "CidadesIndisponiveis", "ConfigManager", "EXECUTOR_INTERVALO_S",
-    "EXECUTOR_NOME_THREAD", "EXTENSOES_ACEITAS", "EXTENSOES_IMAGEM",
-    "EvolutionWhatsApp", "FILA_POR_EMPRESA", "FILA_ROT_POR_REGIONAL",
-    "FUSO_BRASIL", "HISTORICO_DB_PATH", "HORARIO_AGENDAMENTO_PADRAO",
-    "ItemNaoEncontrado", "LOCKOUT_DURACAO_MINUTOS", "LOCKOUT_MAX_TENTATIVAS",
-    "LOG_DIR", "NOTIFICACOES_JSON_PATH", "OTRSRobot", "SERVICO_FILHO",
+    "CHAVES_EDITAVEIS_PAINEL", "CIDADES_JSON_PATH", "CIDADES_POR_EMPRESA",
+    "CLIENTE_ESPERADO", "CidadesIndisponiveis", "ConfigManager",
+    "EXECUTOR_INTERVALO_S", "EXECUTOR_NOME_THREAD", "EXTENSOES_ACEITAS",
+    "EXTENSOES_IMAGEM", "EvolutionWhatsApp", "FILA_POR_EMPRESA",
+    "FILA_ROT_POR_REGIONAL", "FUSO_BRASIL", "HISTORICO_DB_PATH",
+    "HORARIO_AGENDAMENTO_PADRAO", "ItemNaoEncontrado",
+    "LOCKOUT_DURACAO_MINUTOS", "LOCKOUT_MAX_TENTATIVAS", "LOG_DIR",
+    "NOTIFICACOES_JSON_PATH", "OTRSRobot", "SERVICO_FILHO",
     "SERVICO_PAI_POR_EMPRESA", "SLA_CHAMADO", "TAMANHO_MAXIMO_ANEXO_BYTES",
     "TEMP_UPLOADS_DIR", "TIPO_CHAMADO", "_finalizar_agendamento",
     "_painel_esta_bloqueado", "_registrar_tentativa_falha_painel",
@@ -110,5 +114,6 @@ __all__ = [
     "resolver_destinos_whatsapp", "rodar_executor",
     "salvar_chamado_historico", "salvar_cidades_por_empresa",
     "salvar_notificacoes", "saudacao_por_horario", "senha_painel_confere",
-    "sugerir_agendamento", "validar_dados", "verificar_hash_senha",
+    "sugerir_agendamento", "validar_config_painel", "validar_dados",
+    "validar_mapa_cidades", "validar_notificacoes", "verificar_hash_senha",
 ]

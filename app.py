@@ -95,7 +95,7 @@ if st.session_state.get("_ultimo_sucesso_msg"):
     st.toast(st.session_state.pop("_ultimo_sucesso_msg"), icon="🎉")
 
 st.title("🔧 SOLICITAÇÃO DE POSTES")
-st.caption("Automação OTRS — Postes v1.23.0")
+st.caption("Automação OTRS — Postes v1.24.0")
 
 # Rede de segurança para anexos de agendamentos encerrados cuja limpeza falhou.
 # Não pode entrar no bloco de inicialização lá do topo (o `if not

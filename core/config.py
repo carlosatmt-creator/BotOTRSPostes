@@ -102,6 +102,45 @@ def configurar_logging(console=False):
         logger.info(f"🧹 {uploads_removidos} anexo(s) temporário(s) órfão(s) removido(s) de temp_uploads/.")
     return uploads_removidos
 
+# Chaves do .env que o painel pode gravar, e o tipo de cada uma. É uma lista
+# FECHADA de propósito: quem escreve pela API não pode alcançar `OTRS_API_TOKEN`
+# (poderia fixar um valor conhecido e se autorizar sozinho) nem
+# `SENHA_PAINEL_ADMIN`, que gravaria a senha em texto puro e desfaria o hash.
+# Espelha exatamente o que a aba Configurações do Streamlit edita.
+CHAVES_EDITAVEIS_PAINEL = {
+    "USUARIO": "texto",
+    "SENHA": "segredo",          # nunca é devolvido na leitura
+    "URL_SISTEMA": "texto",
+    "TIMEOUT_PADRAO": "inteiro",
+    "TIMEOUT_LOGIN": "inteiro",
+    "TIMEOUT_NAVEGACAO": "inteiro",
+    "NUMERO_TENTATIVAS": "inteiro",
+    "DELAY_ENTRE_TENTATIVAS": "inteiro",
+    "MODO_HEADLESS": "booleano",
+}
+
+def validar_config_painel(valores):
+    """Confere os valores antes de gravar no .env. Devolve lista de erros.
+
+    A tela aceita texto livre nos timeouts porque tem um humano olhando; pela
+    API não tem. Um `TIMEOUT_PADRAO=abc` só apareceria como falha do robô no
+    meio de uma execução, longe da causa.
+    """
+    erros = []
+    for chave, valor in (valores or {}).items():
+        tipo = CHAVES_EDITAVEIS_PAINEL.get(chave)
+        if tipo is None:
+            erros.append(f"'{chave}' não é uma configuração editável pelo painel.")
+        elif tipo == "inteiro":
+            try:
+                if int(str(valor)) <= 0:
+                    erros.append(f"'{chave}' precisa ser maior que zero (recebido: {valor!r}).")
+            except (TypeError, ValueError):
+                erros.append(f"'{chave}' precisa ser um número inteiro (recebido: {valor!r}).")
+        elif tipo in ("texto", "segredo") and not str(valor).strip():
+            erros.append(f"'{chave}' não pode ficar em branco.")
+    return erros
+
 CHANGELOG_PATH = os.path.join(BASE_DIR, "CHANGELOG.md")
 
 def carregar_changelog():

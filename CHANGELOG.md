@@ -5,6 +5,28 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.24.0] — 2026-08-04 — configurações pela API
+
+### Adicionado
+- **8 rotas de configuração**, espelhando a aba Configurações: `POST /config/acesso` (a tela de login de um front), `GET|PUT /config` (o `.env`), `POST /config/senha/proteger` (converte a senha do painel para hash), `PUT /cidades/{empresa}`, `GET|PUT /notificacoes` e `GET /notificacoes/simular` (o "Quem receberia?").
+- **Segundo nível de segredo**: as rotas de configuração exigem `X-Painel-Senha` **além** do `X-API-Key`, com o mesmo bloqueio de 5 tentativas da aba. Não são o mesmo privilégio — o token autoriza abrir chamado, enquanto estas rotas alcançam o `.env`, onde mora a senha do OTRS. Com um segredo só, qualquer front que guardasse o token para criar chamados poderia reescrever as credenciais do robô.
+- Validação que a tela não faz, por não ter um humano olhando: timeout precisa ser inteiro positivo. Um `TIMEOUT_PADRAO=abc` só apareceria como falha do robô no meio de uma execução, longe da causa.
+- `validar_config_painel()`, `validar_mapa_cidades()` e `validar_notificacoes()` no núcleo — as regras passam a valer para os dois pontos de entrada, em vez de existirem só dentro do `app.py`.
+
+### Corrigido
+- **Cidade cadastrada não aparecia até reiniciar o processo.** `salvar_cidades_por_empresa()` gravava o arquivo mas não mexia no `CIDADES_POR_EMPRESA` em memória, que é lido pelo formulário. Agora o mapa é atualizado **no lugar** (`clear`/`update`, não rebind — quem fez `from core import CIDADES_POR_EMPRESA` segurou uma referência ao objeto). Vale para o processo que gravou; os outros dois containers seguem com a versão do arranque até reiniciarem.
+
+### Segurança
+- **Lista fechada de chaves graváveis** (`CHAVES_EDITAVEIS_PAINEL`). Com chave livre dava para fixar `OTRS_API_TOKEN` num valor conhecido e se autorizar sozinho, ou regravar `SENHA_PAINEL_ADMIN` em texto puro desfazendo o hash. O modelo usa `extra="forbid"`: o padrão do Pydantic é **ignorar** campo desconhecido, o que faria a API responder 200 a um pedido que ela descartou pela metade.
+- **A senha do OTRS nunca sai na leitura** — `GET /config` devolve `SENHA: null` e `senha_configurada: true/false`.
+- `SENHA` em branco significa **manter**, como na aba. Apagar a credencial por omissão deixaria o robô sem login na próxima execução.
+- `POST /config/senha/proteger` usa a senha do próprio cabeçalho, já validada: a rota não aceita senha nova, para não virar um jeito de trocar a senha do painel sem saber a atual.
+- **O `.env`, `cidades.json`, `notificacoes.json` e o arquivo de lockout passaram a ser isolados na suíte de testes.** Não eram: um teste destas rotas teria reescrito os arquivos reais do projeto, com as credenciais do OTRS dentro. Há um teste que falha se esse isolamento quebrar.
+
+### Notas técnicas
+- **Atualizar o status do Histórico ficou de fora de propósito** — é a única operação da aba sem rota. Ela abre uma página do OTRS por chamado e não cabe numa requisição HTTP; precisaria de um tipo novo de trabalho na fila, que hoje só sabe criar chamado. Um teste falha se alguém tentar resolver isso instanciando o robô numa rota.
+- 164 testes (eram 130), sendo 34 só de configuração. Os testes de segurança foram conferidos por mutação: quebrando a proteção de propósito, três deles falham. Dois não falhavam na primeira versão e foram corrigidos — um checava só o conteúdo do `.env`, sem o status, e passava tanto no caminho certo quanto no 422.
+
 ## [1.23.0] — 2026-08-03 — a tela usa a fila
 
 ### Alterado

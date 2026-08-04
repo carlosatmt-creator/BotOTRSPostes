@@ -64,7 +64,50 @@ def salvar_cidades_por_empresa(dados):
         # ensure_ascii=False preserva os acentos ("Patrocínio", não "Patrocínio")
         json.dump(dados, f, ensure_ascii=False, indent=2, sort_keys=True)
     os.replace(temporario, CIDADES_JSON_PATH)
+
+    # Atualiza o mapa em memória NO LUGAR (clear/update, não rebind): quem fez
+    # `from core import CIDADES_POR_EMPRESA` segurou uma referência ao objeto, e
+    # trocar o nome do módulo não alcançaria essas cópias. Sem isto, a cidade
+    # recém-cadastrada só aparecia no formulário depois de reiniciar o processo.
+    # Vale apenas para o processo que gravou - os outros dois containers seguem
+    # com a versão que leram no arranque até serem reiniciados.
+    CIDADES_POR_EMPRESA.clear()
+    CIDADES_POR_EMPRESA.update(dados)
     logger.info(f"cidades.json atualizado ({sum(len(v) for v in dados.values())} cidades).")
+
+def validar_mapa_cidades(mapa):
+    """Confere um mapa {cidade: regional} de UMA empresa. Devolve (erros, avisos).
+
+    Erro impede a gravação; aviso não. Regional sem fila ROT mapeada é aviso
+    porque o dado já existente pode estar assim (o caso de "São Paulo") e
+    recusar tudo impediria de corrigir o resto — mas quem chama precisa saber,
+    porque chamado dessas cidades falha depois de criar o pai.
+    """
+    from core.robo import FILA_ROT_POR_REGIONAL
+
+    erros, vistas = [], set()
+    if not isinstance(mapa, dict) or not mapa:
+        return (["A lista de cidades não pode ficar vazia."], [])
+    for cidade, regional in mapa.items():
+        nome = (cidade or "").strip()
+        reg = (regional or "").strip()
+        if not nome:
+            erros.append("Há cidade sem nome.")
+        elif not reg:
+            erros.append(f"'{nome}' está sem regional.")
+        elif nome.lower() in vistas:
+            erros.append(f"Cidade repetida: '{nome}'.")
+        vistas.add(nome.lower())
+
+    sem_fila = sorted({
+        (r or "").strip() for r in mapa.values()
+        if (r or "").strip() and (r or "").strip() not in FILA_ROT_POR_REGIONAL
+    })
+    avisos = [
+        f"Regional sem fila ROT mapeada: {', '.join(sem_fila)}. Chamados dessas "
+        f"cidades vão falhar depois de criar o chamado pai."
+    ] if sem_fila else []
+    return (erros, avisos)
 
 def obter_cidades_empresa(empresa):
     return sorted(CIDADES_POR_EMPRESA.get(empresa, {}).keys())
