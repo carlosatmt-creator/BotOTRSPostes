@@ -52,7 +52,7 @@ logger = logging.getLogger(__name__)
 app = FastAPI(
     title="BotOTRSPostes",
     description="Abertura e agendamento de chamados de troca de postes no OTRS.",
-    version="1.28.0",
+    version="1.28.1",
 )
 
 # Um front em React roda em outra origem (porta ou domínio diferentes), e sem

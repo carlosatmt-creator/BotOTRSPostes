@@ -5,6 +5,15 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.28.1] — 2026-08-04
+
+### Adicionado
+- **As três métricas do Histórico no front**: Abertos, Fechados e Solicitações, como no Streamlit. Antes havia só uma linha de texto discreta.
+
+### Notas técnicas
+- A contagem é de **chamados**, não de solicitações: cada solicitação gera um pai e um filho, e é por isso que abertos + fechados dá o dobro das solicitações (23 + 117 = 2 × 70, em produção). Contar por linha daria um número menor — e dois painéis sobre o mesmo banco discordando é pior que qualquer um dos dois isoladamente. Conferido com dados montados de propósito: a fórmula do núcleo e a tela deram 3 / 5 / 4.
+- As métricas refletem o **total**, não o filtro aplicado — igual ao Streamlit. Filtrar por "só abertos" muda a tabela, não os números.
+
 ## [1.28.0] — 2026-08-04 — o front ganhou Configurações e Changelog
 
 ### Adicionado

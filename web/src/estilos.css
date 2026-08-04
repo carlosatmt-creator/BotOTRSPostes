@@ -145,3 +145,18 @@ td.numero { font-variant-numeric: tabular-nums; }
 table input, table select { width: 100%; padding: .35rem .45rem; font-size: .85rem;
                             font-family: inherit; background: var(--fundo); color: var(--texto);
                             border: 1px solid var(--borda); border-radius: .3rem; }
+
+/* Métricas do Histórico: os mesmos três números do painel Streamlit. */
+.metricas { display: grid; grid-template-columns: repeat(3, 1fr); gap: .8rem; margin-bottom: 1rem; }
+.metrica {
+  background: var(--superficie); border: 1px solid var(--borda);
+  border-radius: .6rem; padding: .8rem 1rem;
+}
+.metrica .rotulo { display: block; font-size: .82rem; color: var(--texto-fraco); }
+.metrica strong { display: block; font-size: 1.9rem; font-weight: 400; line-height: 1.25;
+                  font-variant-numeric: tabular-nums; }
+@media (max-width: 600px) {
+  .metricas { grid-template-columns: 1fr; gap: .5rem; }
+  .metrica { display: flex; justify-content: space-between; align-items: baseline; }
+  .metrica strong { font-size: 1.4rem; }
+}
