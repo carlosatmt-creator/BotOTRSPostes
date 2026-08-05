@@ -17,8 +17,9 @@ export default function Agendados({ aoMudar }) {
   const [lista, definirLista] = useState([])
   const [carregando, definirCarregando] = useState(true)
   const [erro, definirErro] = useState(null)
-  // Data e hora separadas, por agendamento — igual ao Streamlit. Um mapa por
-  // id porque vários agendamentos ficam editáveis ao mesmo tempo na tela.
+  const [remarcando, definirRemarcando] = useState(null)
+  // Data e hora separadas, por agendamento. Um mapa por id para o que foi
+  // digitado sobreviver a uma recarga da lista sem se misturar entre itens.
   const [edicao, definirEdicao] = useState({})
   const [acompanhando, definirAcompanhando] = useState(null)
 
@@ -76,6 +77,7 @@ export default function Agendados({ aoMudar }) {
       return
     }
     await agir((id) => api.remarcar(id, novo.toISOString()), ag.id)
+    definirRemarcando(null)
   }
 
   async function agir(acao, id) {
@@ -121,36 +123,64 @@ export default function Agendados({ aoMudar }) {
               </div>
             </div>
 
-            {/* Data e hora sempre visíveis, como no Streamlit: remarcar é
-                editar os campos e salvar, sem um botão que abre a edição. */}
-            <div className="linha" style={{ marginTop: '.7rem' }}>
-              <div className="campo">
-                <label htmlFor={`data-${ag.id}`}>Nova data:</label>
-                <input id={`data-${ag.id}`} type="date" value={edicao[ag.id]?.dia || ''}
-                       onChange={(e) => mudarEdicao(ag.id, 'dia', e.target.value)} />
+            {/* A edição fica atrás de um botão: a lista costuma ter vários
+                agendamentos, e campos abertos em todos viram ruído — além de
+                deixar o "Cancelar" (que encerra o agendamento) ao lado de
+                campos editáveis, convidando ao clique errado. */}
+            {remarcando === ag.id ? (
+              <>
+                <div className="linha" style={{ marginTop: '.7rem' }}>
+                  <div className="campo">
+                    <label htmlFor={`data-${ag.id}`}>Nova data:</label>
+                    <input id={`data-${ag.id}`} type="date" value={edicao[ag.id]?.dia || ''}
+                           onChange={(e) => mudarEdicao(ag.id, 'dia', e.target.value)} />
+                  </div>
+                  <div className="campo">
+                    <label htmlFor={`hora-${ag.id}`}>Nova hora:</label>
+                    {/* step de 60s: sem isso o navegador esconde os minutos e
+                        não dá para gravar horas como 12:29, que aparecem nas
+                        notificações. */}
+                    <input id={`hora-${ag.id}`} type="time" step="60" value={edicao[ag.id]?.hora || ''}
+                           onChange={(e) => mudarEdicao(ag.id, 'hora', e.target.value)} />
+                  </div>
+                </div>
+                <div className="acoes">
+                  <button className="secundario" onClick={() => salvarNovaData(ag)}
+                          disabled={!edicao[ag.id]?.dia || !edicao[ag.id]?.hora}>💾 Salvar</button>
+                  <button className="secundario" onClick={() => {
+                    definirRemarcando(null)
+                    definirErro(null)
+                    // Repõe os campos a partir do agendamento, aqui mesmo.
+                    // Marcar para o efeito reinicializar não funcionaria: ele
+                    // depende de `lista`, e descartar não muda a lista — o
+                    // valor abandonado reaparecia ao reabrir a edição.
+                    definirEdicao((e) => ({
+                      ...e,
+                      [ag.id]: {
+                        dia: ag.executar_em.slice(0, 10),
+                        hora: ag.executar_em.slice(11, 16),
+                        origem: ag.executar_em,
+                      },
+                    }))
+                  }}>Descartar</button>
+                </div>
+              </>
+            ) : (
+              <div className="acoes">
+                {/* "Criar agora" só antecipa a hora: quem executa continua sendo
+                    o executor, um robô por vez. */}
+                <button className="secundario" onClick={async () => {
+                  await agir(api.executarAgora, ag.id)
+                  definirAcompanhando(ag.id)
+                }}>▶ Criar agora</button>
+                <button className="secundario"
+                        onClick={() => { definirRemarcando(ag.id); definirErro(null) }}>
+                  🗓️ Remarcar
+                </button>
+                <button className="secundario perigo"
+                        onClick={() => agir(api.cancelar, ag.id)}>🚫 Cancelar</button>
               </div>
-              <div className="campo">
-                <label htmlFor={`hora-${ag.id}`}>Nova hora:</label>
-                {/* step de 60s: sem isso o navegador esconde os minutos e não
-                    dá para gravar horas como 12:29, que aparecem nas
-                    notificações. */}
-                <input id={`hora-${ag.id}`} type="time" step="60" value={edicao[ag.id]?.hora || ''}
-                       onChange={(e) => mudarEdicao(ag.id, 'hora', e.target.value)} />
-              </div>
-            </div>
-
-            <div className="acoes">
-              <button className="secundario" onClick={() => salvarNovaData(ag)}
-                      disabled={!edicao[ag.id]?.dia || !edicao[ag.id]?.hora}>💾 Salvar</button>
-              <button className="secundario perigo"
-                      onClick={() => agir(api.cancelar, ag.id)}>🚫 Cancelar</button>
-              {/* "Criar agora" só antecipa a hora: quem executa continua sendo
-                  o executor, um robô por vez. */}
-              <button className="secundario" onClick={async () => {
-                await agir(api.executarAgora, ag.id)
-                definirAcompanhando(ag.id)
-              }}>▶ Criar agora</button>
-            </div>
+            )}
           </div>
         ))
       )}
