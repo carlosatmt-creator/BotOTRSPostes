@@ -140,7 +140,7 @@
 - [x] Reivindicação atômica contra chamado duplicado
 - [x] Política de vencido: executa se a obra não passou; senão vai para revisão
 - [x] Log de auditoria por execução (previsto, real, atraso, resultado, números)
-- [ ] Testar o disparo automático criando um chamado real no OTRS (só o caminho até o robô foi exercitado)
+- [x] Disparo automático provado com chamados reais no OTRS ao longo do uso em produção (v1.21.0 em diante), não só até o robô
 
 ### Higiene (v1.18.0)
 - [x] `use_container_width` → `width="stretch"` (parâmetro depreciado com remoção já vencida)
@@ -156,7 +156,7 @@
 - [x] Verificado que `core` funciona com o Streamlit bloqueado no `sys.meta_path`
 - [x] Subir o executor como processo próprio (`executor_main.py`) — fecha a lacuna de arranque
 - [x] FastAPI sobre o `core/` (`api.py`), com token obrigatório na escrita
-- [ ] Front em React consumindo a API (decisão separada)
+- [x] Front em React consumindo a API — construído v1.27.0→v1.30.0, é a interface de produção desde a v1.31.0 (ver seção própria abaixo)
 - [ ] Criar agendamento a partir do e-mail da CEMIG via API, sem digitação
 
 ### Integração contínua (v1.20.2)
@@ -175,14 +175,12 @@
 - [x] **Alembic** — recria tabela no SQLite (proibido aqui) e traz SQLAlchemy junto
 - [x] **PostgreSQL** — 32 KB de dados, 0 conflitos de lock; custo alto, ganho nenhum hoje
 - [x] **`journal_mode=WAL`** — quebraria o backup por `cp`, para resolver problema que não ocorre
-- [x] **React substituindo o Streamlit** — exigiria antes construir execução assíncrona na API (o robô leva 2-4 min e não cabe em requisição HTTP), e não resolveria o gargalo real, que é um Chrome por vez
+- [x] **React substituindo o Streamlit** — recusado nesta forma na v1.19.0 por faltar a execução assíncrona na API. **Revisitado e revertido**: a v1.21.0 construiu essa execução assíncrona por outro motivo (a fila de um robô por vez), o que removeu o pré-requisito que faltava. Com ele resolvido, o React foi construído (v1.27.0→v1.30.0) e é a interface de produção desde a v1.31.0. O gargalo de um Chrome por vez nunca foi o problema do React — sempre foi do executor, e continua sendo tratado lá.
 - [x] **SSE/WebSockets para o progresso** — a fila já entrega o estado por polling barato; conexão persistente cobraria complexidade por latência que ninguém sente numa execução de 2-4 min
 - [x] **Consulta de status como tipo de trabalho na fila** (v1.25.0) — `agendamentos_a_executar()` decide entre executar e revisar comparando a `data_obra`, que uma consulta não tem; dar um `tipo` ao registro obrigaria a blindar justamente o caminho que abre chamado, para ganhar uma leitura informativa. Resolvido com um ciclo periódico no executor.
 - [x] **Rota de API para atualizar o status** (v1.25.0) — deixou de fazer sentido: com a atualização automática, `GET /historico` já devolve o status fresco e um front só precisa exibir
-- [ ] Revisar as três primeiras se aparecer: múltiplas instâncias, banco remoto, ou `database is locked` nos logs
-- [ ] Revisar o React se aparecer: mais operadores simultâneos **com** fila de execução, ou uso em campo pelo celular
+- [ ] Revisar as três primeiras (Alembic/PostgreSQL/WAL) se aparecer: múltiplas instâncias, banco remoto, ou `database is locked` nos logs
 - [ ] Revisar o SSE se aparecer: front em campo com conexão ruim, ou execuções muito mais longas
-- [ ] Alternativa incremental ao React: uma página pequena consumindo a API (ex.: agendar a partir do e-mail da CEMIG), sem substituir a interface
 
 ### Fila de execução na API (v1.21.0)
 - [x] `POST /execucoes` (202 + id), `GET /execucoes/{id}` (status/progresso), `GET /execucoes` (fila)
@@ -191,7 +189,7 @@
 - [x] CORS configurável, pré-requisito para um front em outra origem
 - [x] Desempate por `id` na fila (pedidos no mesmo segundo empatavam)
 - [x] Provado de ponta a ponta: 3 pedidos, zero sobreposição de janelas
-- [ ] Autenticação de usuário para um front (o token atual é de máquina, não de pessoa)
+- [ ] Autenticação de usuário para o front (o token atual é de máquina, não de pessoa). **Ficou mais relevante desde a v1.31.0**: o React não é mais experimental, é a interface de produção — hoje qualquer um com acesso à LAN e ao token de máquina grava configuração se souber a senha do painel, mas não há como saber QUEM fez o quê. Vale revisitar se aparecer mais de um operador usando o painel.
 
 ### Upload de anexos pela API (v1.22.0)
 - [x] `POST /anexos` devolve um id; os modelos de criação ganharam o campo `anexos`
@@ -254,7 +252,6 @@
 
 - [ ] Centralizar os demais seletores CSS fixos (`#Subject`, `#submitRichText`, iframe do editor) num só bloco
 
-- [ ] Filtro por período (data) na aba Histórico, se o volume crescer muito
 - [ ] Validar o recurso de WhatsApp também na empresa Sempre (hoje só testado na OnNet)
 - [ ] Enviar mais de 1 imagem, se fizer sentido no fluxo
 - [ ] Checar `GET /instance/status` antes de enviar, para avisar se a instância `Bot_Whats` está desconectada
@@ -262,5 +259,4 @@
 - [ ] Deploy sem senha também no `sudo` (o SSH já usa chave; o `sudo` ainda recebe a senha por stdin)
 - [ ] Centralizar seletores CSS e contagens de setas (`num_setas`, regionais)
 - [ ] Retenção/limpeza automática do histórico (a de `temp_uploads` saiu na v1.8.0)
-- [ ] Healthcheck do container + alerta de disco cheio
-- [ ] Paginação/filtro/busca na aba Histórico
+- [ ] Paginação e filtro por período (data) na aba Histórico, se o volume crescer muito (filtro por status e busca por texto já existem nas duas interfaces desde sempre; healthcheck e alerta de disco saíram na v1.26.0 — ver seção própria)
