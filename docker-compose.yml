@@ -5,57 +5,54 @@
 # O código NÃO é copiado para dentro da imagem — vem do bind mount, que é o que
 # permite o deploy ser cópia de arquivo + restart, sem rebuild.
 #
-# ⚠️ ESTADO ATUAL DO SERVIDOR (04/08/2026), leia antes de rodar `compose up`:
+# Os três serviços são gerenciados por compose (projeto `otrsbot`) desde a
+# v1.26.0 — `docker compose ps` mostra todos. Antes disso, `otrs_executor` e
+# `otrs_api` rodavam criados por `docker run`, sem existir em arquivo nenhum:
+# se sumissem, o comando para recriá-los só existia dentro do próprio
+# container em execução. É por isso que tudo aqui é declarado, inclusive o que
+# está desativado.
 #
-#   - `otrs_streamlit_app` É gerenciado por compose (projeto `otrsbot`,
-#     serviço `main_app`), a partir de /DATA/AppData/otrs-bot/docker-compose.yml.
-#   - `otrs_executor` e `otrs_api` foram criados com `docker run` e **não têm
-#     rótulo de compose nenhum** — `docker compose ps` não os enxerga.
+# Trocar dependência não basta reiniciar: o `pip install` roda no arranque e
+# grava na camada gravável do container, que o `docker restart` preserva. Para
+# um container largar um pacote é preciso RECRIAR:
 #
-#   Consequência prática: rodar `docker compose up -d` com este arquivo tenta
-#   CRIAR os dois e falha com "container name already in use". Para adotá-los,
-#   pare e remova só os dois (o estado todo vive no bind mount, então não se
-#   perde nada) e suba de novo:
-#
-#       docker stop otrs_executor otrs_api
-#       docker rm   otrs_executor otrs_api
-#       docker compose up -d
-#
-# Por que declarar mesmo assim: até a v1.26.0 esses dois containers não
-# existiam em arquivo nenhum. Se sumissem, o comando exato para recriá-los só
-# existia dentro do próprio container em execução.
+#     docker compose up -d --force-recreate <serviço>
 name: otrsbot
 
 services:
-    # A interface Streamlit — APOSENTADA na v1.31.0, mantida parada de
-    # propósito. O front React assumiu a 4500 (serviço `web` abaixo).
+    # ------------------------------------------------------------------
+    # A interface Streamlit foi REMOVIDA do servidor na v1.32.0. O container
+    # não existe mais e o `app.py` não está lá — o repositório é o backup.
     #
-    # Não foi removida porque é o caminho de rollback: ela fala DIRETO com o
-    # banco, num processo só, enquanto o React depende de dois (`otrs_web` e
-    # `otrs_api`). Se algo der errado no front, voltar é:
+    # A receita fica aqui comentada porque perder o COMO recriar foi
+    # exatamente o problema que o `otrs_executor` e o `otrs_api` tiveram até a
+    # v1.26.0: rodavam sem existir em arquivo nenhum. Para voltar ao Streamlit:
     #
-    #     docker stop otrs_web && docker start otrs_streamlit_app
+    #   1. copie o `app.py` e o `requirements.txt` do repositório para
+    #      /DATA/AppData/otrs-bot/ (o `requirements.txt` é quem traz o
+    #      Streamlit — o resto dos containers usa `requirements-core.txt`);
+    #   2. descomente o bloco abaixo;
+    #   3. `docker stop otrs_web && docker compose up -d main_app`.
     #
-    # As duas não podem rodar juntas: disputariam a 4500.
-    main_app:
-        image: cimg/python:3.11-browsers
-        pull_policy: never
-        container_name: otrs_streamlit_app
-        user: root
-        network_mode: host
-        working_dir: /app
-        volumes:
-            - /DATA/AppData/otrs-bot:/app
-        entrypoint:
-            - /docker-entrypoint.sh
-        command:
-            - sh
-            - -c
-            - " pip install --no-cache-dir -r requirements.txt && streamlit run app.py --server.port=4500 --server.address=0.0.0.0 --server.headless=true --browser.gatherUsageStats=false "
-        labels:
-            icon: "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQl5f1iUPB-sW1AtIuFF_1auQXErXKYEVaL4m_n0UnflA&s=10"
-            name: "OTRS-Troca-Postes"
-        restart: unless-stopped
+    # As duas não rodam juntas: disputariam a 4500.
+    #
+    # main_app:
+    #     image: cimg/python:3.11-browsers
+    #     pull_policy: never
+    #     container_name: otrs_streamlit_app
+    #     user: root
+    #     network_mode: host
+    #     working_dir: /app
+    #     volumes:
+    #         - /DATA/AppData/otrs-bot:/app
+    #     entrypoint:
+    #         - /docker-entrypoint.sh
+    #     command:
+    #         - sh
+    #         - -c
+    #         - " pip install --no-cache-dir -r requirements.txt && streamlit run app.py --server.port=4500 --server.address=0.0.0.0 --server.headless=true --browser.gatherUsageStats=false "
+    #     restart: unless-stopped
+    # ------------------------------------------------------------------
 
     # Quem realmente abre o navegador e cria os chamados. Roda em processo
     # próprio para subir junto com o container, sem depender de alguém abrir a
@@ -75,7 +72,7 @@ services:
         command:
             - sh
             - -c
-            - "pip install --no-cache-dir -r requirements.txt && python executor_main.py"
+            - "pip install --no-cache-dir -r requirements-core.txt && python executor_main.py"
         restart: unless-stopped
 
     # API HTTP. Escuta só em 127.0.0.1 de propósito: a escrita exige token, mas

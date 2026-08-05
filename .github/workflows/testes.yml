@@ -44,3 +44,48 @@ jobs:
 
       - name: Suíte de testes
         run: python -m pytest -q
+
+  # Job separado, em ambiente LIMPO, instalando exatamente o que os containers
+  # instalam. Existe por causa de um incidente: ao tirar o Streamlit da cadeia
+  # de dependências (v1.32.0), o `python-multipart` sumiu junto — ele vinha de
+  # carona — e a API entrou em loop de reinício, porque `POST /anexos` precisa
+  # dele. O job acima não pegaria: o `requirements-dev.txt` traz o Streamlit e,
+  # com ele, tudo que vinha de carona.
+  #
+  # A checagem é importar os pontos de entrada. Import é o que o container faz
+  # ao arrancar, e é onde o FastAPI valida as dependências das rotas.
+  dependencias-de-producao:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - servico: executor
+            requisitos: requirements-core.txt
+            modulo: executor_main
+          - servico: api
+            requisitos: requirements-api.txt
+            modulo: api
+          - servico: front
+            requisitos: requirements-web.txt
+            modulo: web_server
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Instalar só o que o container ${{ matrix.servico }} instala
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r ${{ matrix.requisitos }}
+
+      - name: O ponto de entrada importa sem nada faltando?
+        run: python -c "import ${{ matrix.modulo }}"
+
+      - name: E o Streamlit ficou mesmo de fora?
+        run: |
+          if pip show streamlit > /dev/null 2>&1; then
+            echo "Streamlit voltou para ${{ matrix.requisitos }} — era o que a v1.32.0 tirou."
+            exit 1
+          fi
+          echo "ok: sem Streamlit"

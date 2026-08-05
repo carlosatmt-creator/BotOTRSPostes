@@ -1,10 +1,11 @@
-# Versoes travadas para evitar que uma atualizacao futura mude o comportamento
-# do Selenium/Streamlit sem voce perceber. Depois de instalar e confirmar que
-# tudo funciona no seu ambiente, considere rodar `pip freeze > requirements-lock.txt`
-# para travar tambem as dependencias indiretas (Tornado, urllib3, etc.).
-selenium>=4.44.0,<5.0.0
-webdriver-manager>=4.0.0,<5.0.0
-python-dotenv>=1.0.0,<2.0.0
+# Dependências da interface Streamlit (`app.py`).
+#
+# Desde a v1.32.0 o Streamlit está APOSENTADO: a interface é o React, e este
+# arquivo não é instalado por nenhum container em produção. Continua aqui para
+# quem quiser rodar `streamlit run app.py` localmente — e porque o `app.py`
+# segue no repositório como caminho de volta.
+#
+# O que o núcleo precisa está em `requirements-core.txt`, e é ele que o
+# executor, a API e o front instalam.
+-r requirements-core.txt
 streamlit>=1.50.0,<2.0.0
-packaging>=24.0
-requests>=2.31.0,<3.0.0

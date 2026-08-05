@@ -1,0 +1,16 @@
+# O que o núcleo (`core/`) precisa — e SÓ isso.
+#
+# Existe porque o `requirements.txt` carrega o Streamlit, e desde a v1.31.0 a
+# interface é o React: os containers do executor, da API e do front estavam
+# instalando Streamlit e sete pacotes que só vêm com ele (pandas, pyarrow,
+# altair, numpy…) a cada arranque, sem nunca importá-lo. Nenhum módulo do
+# núcleo importa Streamlit, e há teste que garante isso
+# (`test_ponto_de_entrada_nao_importa_streamlit`).
+#
+# Versões travadas pelo mesmo motivo de sempre: uma atualização do Selenium
+# muda comportamento do robô sem aviso.
+selenium>=4.44.0,<5.0.0
+webdriver-manager>=4.0.0,<5.0.0
+python-dotenv>=1.0.0,<2.0.0
+packaging>=24.0
+requests>=2.31.0,<3.0.0

@@ -5,6 +5,24 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.32.0] — 2026-08-05 — Streamlit fora do servidor, e as dependências separadas
+
+### Alterado
+- **O container `otrs_streamlit_app` foi removido do servidor.** O `app.py` continua no repositório — é ele o backup, e a receita de como recriar o container ficou comentada no `docker-compose.yml`, com o passo a passo.
+- **`requirements-core.txt`**: o que o núcleo precisa, e só isso. O executor, a API e o front passaram a instalar a partir dele, em vez do `requirements.txt`, que carrega o Streamlit. Os três instalavam Streamlit e sete pacotes que só vêm com ele (pandas, pyarrow, altair, numpy…) a cada arranque, sem nunca importá-lo — invisível enquanto o Streamlit era a interface, desperdício puro depois.
+- Trocar dependência **não basta reiniciar**: o `pip install` roda no arranque e grava na camada gravável do container, que o `docker restart` preserva. Para largar um pacote é preciso `docker compose up -d --force-recreate`. Está documentado no topo do compose.
+
+### Corrigido
+- **A API caiu em loop de reinício durante esta mudança.** O `python-multipart` vinha de carona com o Streamlit; sem ele, o FastAPI recusa a rota `POST /anexos` já no import. Agora está declarado explicitamente no `requirements-api.txt`. Foi exatamente o risco que o comentário do `requirements-web.txt` descrevia — só que a quebra veio de uma **remoção**, não de um upgrade.
+
+### Adicionado
+- **Job de CI `dependencias-de-producao`**: instala, em ambiente limpo, exatamente o que cada container instala e **importa o ponto de entrada** — que é o que o container faz ao arrancar, e onde o FastAPI valida as dependências das rotas. Também falha se o Streamlit voltar a aparecer nessas cadeias.
+  O job existente não pegaria o incidente acima: ele instala `requirements-dev.txt`, que traz o Streamlit e, com ele, tudo que vinha de carona.
+
+### Notas técnicas
+- Ordem seguida para não derrubar o sistema sem rede: arquivos de dependência enviados **antes** de tocar em qualquer container; containers recriados **um de cada vez**, verificando cada um. Foi assim que a falha da API apareceu isolada e com o executor já de pé.
+- Verificado depois: nenhum dos três containers tem Streamlit, todas as rotas respondem (leitura 200, configuração 200 com senha e 401 sem), e o upload de anexo — a rota que quebrou — voltou a gravar.
+
 ## [1.31.0] — 2026-08-05 — o React assumiu a porta 4500
 
 ### Alterado

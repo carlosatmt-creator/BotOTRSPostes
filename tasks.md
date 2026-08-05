@@ -223,6 +223,30 @@
 - [x] v1.25.1: a tela mostra a hora real, o botão desabilita enquanto há pedido, e o pedido é idempotente
 - [x] Validado em produção: 19/19 chamados em 81s, trava liberada, logout explícito
 
+### O sistema avisa quando algo vai mal (v1.26.0)
+- [x] `GET /saude` responde **503** quando há problema — antes só dizia que o processo da API estava de pé
+- [x] Alerta de disco por WhatsApp (limiar 90%, cooldown 6h, reset ao normalizar)
+- [x] Sinal de vida do executor: morto, ele é silencioso — a tela segue aceitando pedidos que não saem
+- [x] Diagnóstico pega fila travada (executor vivo mas emperrado)
+- [x] Registro estruturado das notificações de WhatsApp, uma linha por destinatário
+- [x] `Dockerfile` removido e os três containers declarados no compose — depois adotados de fato
+
+### Front em React (v1.27.0 → v1.30.0)
+- [x] `web/` com Vite; `web_server.py` serve o bundle e faz proxy de `/api`
+- [x] A API segue em `127.0.0.1` e o `X-API-Key` nunca chega ao navegador
+- [x] As 5 abas, com paridade auditada widget a widget (49 itens, nenhuma lacuna)
+- [x] Configurações exige `X-Painel-Senha`, guardada em `sessionStorage`
+- [x] Changelog renderizado como elementos React, sem `innerHTML` e sem biblioteca
+- [x] Resumo das notificações no `/historico` **sem telefone**; o detalhe segue protegido
+
+### Aposentadoria do Streamlit (v1.31.0 / v1.32.0)
+- [x] Chamado real criado pelo caminho do React antes de trocar (pai 2026080562000777)
+- [x] React na **4500**, a porta para onde o domínio já aponta
+- [x] Rollback testado nos dois sentidos antes de confiar nele
+- [x] v1.32.0: container removido do servidor; o repositório é o backup
+- [x] `requirements-core.txt` separado — executor, API e front paravam de instalar Streamlit e 7 pacotes que nunca usaram
+- [ ] Decidir se o `app.py` sai do repositório também (hoje é o caminho de volta, e há testes que o leem)
+
 ## 🔜 Backlog
 
 
