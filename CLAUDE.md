@@ -29,10 +29,12 @@ Três pontos de entrada, todos sobre o mesmo núcleo:
 
 | Entrada | Para quê |
 |---|---|
-| `streamlit run app.py` | a interface que o operador usa |
+| `streamlit run app.py` | interface antiga; **parada em produção** desde a v1.31.0, mantida como rollback |
 | `python executor_main.py` | só o executor de agendamentos, sem interface — sobe com o container e não depende de alguém abrir a página |
 | `uvicorn api:app` | API HTTP (FastAPI), base para o front e para integrações |
-| `uvicorn web_server:app` | serve o front React (`web/dist`) e faz proxy para a API |
+| `uvicorn web_server:app` | **a interface** — serve o front React (`web/dist`) e faz proxy para a API |
+
+> **Aposentar o Streamlit não é o mesmo que removê-lo.** Ele fala direto com o banco, num processo só; o React depende de dois (`otrs_web` + `otrs_api`). Manter o container parado é o que permite voltar em ~40s com `docker stop otrs_web && docker start otrs_streamlit_app` — as duas não rodam juntas, disputariam a 4500. Rollback testado na troca; se um dia o `app.py` for removido de fato, esse caminho some junto e a decisão precisa ser consciente.
 
 Regras que sustentam a separação:
 
@@ -113,7 +115,8 @@ Servidor **ZimaOS** (CasaOS) em `10.10.10.10`, pasta `/DATA/AppData/otrs-bot/`. 
 
 | Container | O que roda | Porta |
 |---|---|---|
-| `otrs_streamlit_app` | a interface | **4500** (publicada) |
+| `otrs_web` | **a interface** — React + proxy (`web_server.py`) | **4500** (publicada) |
+| `otrs_streamlit_app` | interface antiga, **parada** desde a v1.31.0 | — (assumiria a 4500) |
 | `otrs_executor` | `executor_main.py` — dispara os agendamentos | — |
 | `otrs_api` | `uvicorn api:app` | **4600**, só em `127.0.0.1` |
 

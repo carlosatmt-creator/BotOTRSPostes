@@ -5,6 +5,27 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.31.0] — 2026-08-05 — o React assumiu a porta 4500
+
+### Alterado
+- **O front React é a interface do sistema**, na **4500** — a porta para onde o domínio já aponta, então nada precisou mudar em DNS ou proxy. A 4700 deixou de ser usada.
+- **O Streamlit foi aposentado, não removido.** O container `otrs_streamlit_app` fica parado e declarado no compose; o `app.py` segue no repositório.
+
+### Por que o Streamlit continua instalado
+Ele é o caminho de rollback, e não é um detalhe de zelo: o Streamlit fala **direto com o banco, num processo só**, enquanto o React depende de **dois** (`otrs_web` e `otrs_api`). A superfície de falha da interface dobrou. Voltar é:
+
+```bash
+docker stop otrs_web && docker start otrs_streamlit_app
+```
+
+Cerca de 40s, o tempo do `pip install`. As duas não podem rodar juntas — disputariam a 4500. A política `unless-stopped` faz o Streamlit **continuar parado** depois de um reboot, que é o comportamento desejado: parado de propósito, não por acidente.
+
+### Notas técnicas
+- Antes da troca, um chamado real foi criado **pelo caminho do React** em produção: pai `2026080562000777`, filho `2026080562000786`, 62 segundos, atraso 0. Era o único trecho ainda não provado — a auditoria de paridade da v1.30.0 comparava telas, não uso real.
+- O payload usado no teste não foi escrito à mão: foi **capturado do próprio React**, interceptando o `fetch` na tela local, e reenviado à produção. Assim o que chegou ao OTRS é o que o front gera, não uma aproximação.
+- O mapeamento foi conferido no destino: `data_obra: "2026-08-06"` chegou como `06/08/2026`, a regional foi resolvida como `Alto Paranaíba` (se não estivesse mapeada, o robô teria parado depois de criar o pai) e o acento de `08:00 às 17:00` sobreviveu à volta inteira.
+- Parar o Streamlit não afeta a criação de chamados: `OTRS_BOT_SEM_EXECUTOR=1` já estava no `.env` e quem executa é o container `otrs_executor`, que não foi tocado.
+
 ## [1.30.0] — 2026-08-04 — paridade entre as duas interfaces
 
 ### Adicionado

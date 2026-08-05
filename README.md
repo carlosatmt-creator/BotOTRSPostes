@@ -7,7 +7,8 @@ O operador preenche um formulário simples (empresa, cidade, data, horário, loc
 ## Stack
 
 - **Python 3.11**
-- **Streamlit** — interface web (5 abas: Formulário, Agendados, Histórico, Configurações, Changelog)
+- **React + Vite** — a interface, na porta 4500 (5 abas: Formulário, Agendados, Histórico, Configurações, Changelog)
+- **Streamlit** — interface anterior; **parada** em produção desde a v1.31.0, mantida como caminho de rollback
 - **Selenium + webdriver-manager** — automação do Chrome headless
 - **SQLite** — histórico de chamados abertos
 - **Docker / ZimaOS (CasaOS)** — deploy em servidor self-hosted
@@ -64,4 +65,4 @@ Copie `env.example` para `.env`. Os campos principais:
 
 ## Versões
 
-Veja o [CHANGELOG](CHANGELOG.md). Versão atual: **v1.30.0**.
+Veja o [CHANGELOG](CHANGELOG.md). Versão atual: **v1.31.0**.

@@ -27,8 +27,16 @@
 name: otrsbot
 
 services:
-    # A interface. `network_mode: host` publica a 4500 direto no host — é por
-    # isso que não há `ports:` aqui.
+    # A interface Streamlit — APOSENTADA na v1.31.0, mantida parada de
+    # propósito. O front React assumiu a 4500 (serviço `web` abaixo).
+    #
+    # Não foi removida porque é o caminho de rollback: ela fala DIRETO com o
+    # banco, num processo só, enquanto o React depende de dois (`otrs_web` e
+    # `otrs_api`). Se algo der errado no front, voltar é:
+    #
+    #     docker stop otrs_web && docker start otrs_streamlit_app
+    #
+    # As duas não podem rodar juntas: disputariam a 4500.
     main_app:
         image: cimg/python:3.11-browsers
         pull_policy: never
@@ -89,8 +97,9 @@ services:
             - "pip install --no-cache-dir -r requirements-api.txt && uvicorn api:app --host 127.0.0.1 --port 4600"
         restart: unless-stopped
 
-    # Front em React (experimental) na 4700. Serve o bundle já construído e faz
-    # proxy de /api para a API interna — é o que permite a API continuar
+    # Front em React — a interface do sistema desde a v1.31.0, na **4500**,
+    # que é a porta para onde o domínio já aponta. Serve o bundle construído e
+    # faz proxy de /api para a API interna: é o que permite a API continuar
     # escutando só em 127.0.0.1 e o token nunca ir para o navegador.
     # Ver `web_server.py`. O `web/dist` precisa estar no bind mount: o build
     # roda fora daqui (`npm run build` em web/) e sobe junto com o código.
@@ -108,7 +117,10 @@ services:
         command:
             - sh
             - -c
-            - "pip install --no-cache-dir -r requirements-web.txt && uvicorn web_server:app --host 0.0.0.0 --port 4700"
+            - "pip install --no-cache-dir -r requirements-web.txt && uvicorn web_server:app --host 0.0.0.0 --port 4500"
+        labels:
+            icon: "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQl5f1iUPB-sW1AtIuFF_1auQXErXKYEVaL4m_n0UnflA&s=10"
+            name: "OTRS-Troca-Postes"
         restart: unless-stopped
 
 networks:
