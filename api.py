@@ -41,6 +41,7 @@ from core import (AG_EXECUTANDO, AG_PENDENTE, AnexoInvalido,
                   painel_usa_senha_em_texto_puro,
                   pedido_de_status_pendente, pedir_atualizacao_de_status,
                   posicao_na_fila, resolver_destinos_whatsapp,
+                  resumo_de_notificacoes,
                   salvar_cidades_por_empresa, salvar_notificacoes,
                   senha_painel_confere, sugerir_agendamento,
                   STATUS_INTERVALO_H, verificacao_mais_recente,
@@ -55,7 +56,7 @@ logger = logging.getLogger(__name__)
 app = FastAPI(
     title="BotOTRSPostes",
     description="Abertura e agendamento de chamados de troca de postes no OTRS.",
-    version="1.29.0",
+    version="1.30.0",
 )
 
 # Um front em React roda em outra origem (porta ou domínio diferentes), e sem
@@ -157,9 +158,20 @@ class RespostaAgendamento(BaseModel):
     assunto: Optional[str]
     anexos: int
     enviar_whatsapp: bool
+    # Só existe depois que a execução termina; a lista de encerrados usa para
+    # mostrar quando o chamado saiu de fato, não quando estava previsto.
+    executado_em: Optional[datetime] = None
     chamado_pai: Optional[str] = None
     chamado_filho: Optional[str] = None
     ultimo_erro: Optional[str] = None
+
+
+def _data_ou_nada(valor):
+    """ISO-8601 para datetime, tolerando nulo e carimbo malformado."""
+    try:
+        return datetime.fromisoformat(valor) if valor else None
+    except (ValueError, TypeError):
+        return None
 
 
 def _para_resposta(ag: dict) -> RespostaAgendamento:
@@ -176,6 +188,7 @@ def _para_resposta(ag: dict) -> RespostaAgendamento:
         assunto=dados.get("assunto"),
         anexos=len(json.loads(ag.get("arquivos_json") or "[]")),
         enviar_whatsapp=bool(ag.get("enviar_whats")),
+        executado_em=_data_ou_nada(ag.get("executado_em")),
         chamado_pai=ag.get("chamado_pai"),
         chamado_filho=ag.get("chamado_filho"),
         ultimo_erro=ag.get("ultimo_erro"),
@@ -360,7 +373,21 @@ def atualizar_status_agora():
 
 @app.get("/historico", tags=["histórico"])
 def historico(limite: int = 50):
-    return listar_chamados_historico()[:limite]
+    """Chamados abertos, com o resumo das notificações de cada um.
+
+    O resumo traz só CONTAGENS (`{"ok": n, "falhas": n}`), nunca o número de
+    telefone — é o que a coluna "Avisado?" precisa, e mantém esta rota livre de
+    autenticação. O detalhe, com os números, continua em
+    `GET /notificacoes/enviadas`, que exige a senha do painel.
+    """
+    registros = listar_chamados_historico()[:limite]
+    resumo = resumo_de_notificacoes(
+        [(r.get("chamado_filho") or "").strip() for r in registros
+         if (r.get("chamado_filho") or "").strip()]
+    )
+    for r in registros:
+        r["notificacoes"] = resumo.get((r.get("chamado_filho") or "").strip())
+    return registros
 
 
 # ---------------------------------------------------------------- escrita

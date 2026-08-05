@@ -46,7 +46,7 @@ DIST = os.path.join(BASE_DIR, "web", "dist")
 app = FastAPI(
     title="BotOTRSPostes — front",
     description="Serve o React e faz proxy para a API interna.",
-    version="1.29.0",
+    version="1.30.0",
 )
 
 

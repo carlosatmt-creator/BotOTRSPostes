@@ -35,6 +35,19 @@ export default function ConfigNotificacoes() {
 
   const nomes = supervisores.map((s) => s.nome.trim()).filter(Boolean)
 
+  // Cobertura: regionais sem supervisor caem só na cópia fixa, em silêncio.
+  // Só faz sentido avisar quando o envio a supervisor está LIGADO — desligado,
+  // é o comportamento esperado, não uma lacuna.
+  const semCobertura = useMemo(() => {
+    if (!notif?.enviar_supervisor) return { regionais: [], cidades: 0 }
+    const faltando = regionais.filter((r) => !(notif.por_regional || {})[r])
+    const excecoes = new Set(Object.keys(notif.por_cidade || {}))
+    const descobertas = Object.values(porEmpresa)
+      .flatMap((m) => Object.entries(m))
+      .filter(([cidade, reg]) => faltando.includes(reg) && !excecoes.has(cidade))
+    return { regionais: faltando, cidades: new Set(descobertas.map(([c]) => c)).size }
+  }, [notif, regionais, porEmpresa])
+
   function montar() {
     const mapaSup = {}
     for (const s of supervisores) {
@@ -145,6 +158,14 @@ export default function ConfigNotificacoes() {
           + Acrescentar supervisor
         </button>
       </div>
+
+      {semCobertura.regionais.length > 0 && (
+        <div className="aviso info">
+          ℹ️ <strong>{semCobertura.regionais.length} regional(is) sem supervisor</strong>:{' '}
+          {semCobertura.regionais.join(', ')} — {semCobertura.cidades} cidade(s) cairiam só na
+          cópia fixa. (Reflete o que está na tela; salve para valer.)
+        </div>
+      )}
 
       <div className="cartao">
         <h2>🗺️ Supervisor de cada regional</h2>

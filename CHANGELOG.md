@@ -5,6 +5,23 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.30.0] — 2026-08-04 — paridade entre as duas interfaces
+
+### Adicionado
+- **Agendamentos encerrados** na aba Agendados do front, com as mesmas 8 colunas do Streamlit (#, previsto, executado em, cidade, status, pai, filho, erro), mais recentes primeiro.
+- No Histórico do front, três coisas que faltavam: **"Mostrar estado detalhado do OTRS"** (o texto cru do estado), a coluna **"Avisado?"** e o **painel de notificações de WhatsApp**.
+- Em Configurações → Notificações, o aviso de **cobertura**: quantas regionais estão sem supervisor e quantas cidades cairiam só na cópia fixa.
+- `executado_em` no modelo de agendamento da API, que a lista de encerrados precisa.
+
+### Segurança
+- O resumo das notificações entrou em `GET /historico` com **contagens apenas** (`{"ok": n, "falhas": n}`) — nunca o telefone. É o que a coluna "Avisado?" precisa, e mantém a rota livre de autenticação. O detalhe, com os números, segue em `GET /notificacoes/enviadas`, protegido pela senha do painel. Há teste que falha se um número vazar para o histórico.
+- Por isso o painel de envios só aparece no Histórico quando o operador **já entrou em Configurações** naquela sessão; sem isso, a aba mostra uma linha explicando onde vê-lo. É a única divergência de comportamento em relação ao Streamlit, que exibe os números sem pedir senha — preferi manter a proteção que a API já tinha a afrouxá-la por simetria.
+
+### Notas técnicas
+- Auditoria de paridade feita widget a widget, comparando `app.py` com `web/src`: 49 itens conferidos nas cinco abas, **nenhuma lacuna restante**. As quatro encontradas nesta rodada foram exatamente as corrigidas acima.
+- Uma diferença deliberada que sobra: o "Remarcar" do front usa um campo `datetime-local` único, enquanto o Streamlit tem data e hora separadas. Mesma função, um campo a menos.
+- 234 testes (eram 231). A não-exposição do telefone foi conferida por mutação.
+
 ## [1.29.0] — 2026-08-04
 
 ### Adicionado

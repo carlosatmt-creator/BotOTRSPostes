@@ -1,5 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api } from '../api.js'
+import { api, senhaPainel } from '../api.js'
+
+/**
+ * Coluna "Avisado?": resultado da notificação por WhatsApp daquele chamado.
+ *
+ * Célula vazia (—) significa que não foi pedido aviso, não que falhou — a
+ * diferença importa: um traço não é problema, um ❌ é.
+ */
+function seloAviso(resumo) {
+  if (!resumo) return '—'
+  if (resumo.falhas && !resumo.ok) return `❌ falhou (${resumo.falhas})`
+  if (resumo.falhas) return `⚠️ ${resumo.ok} ok, ${resumo.falhas} falhou`
+  return `✅ ${resumo.ok}`
+}
 
 /** "há 12 min", "há 6h", "há 3 dias" — mesma escala da tela Streamlit. */
 function faz(iso) {
@@ -17,6 +30,8 @@ export default function Historico() {
   const [carregando, definirCarregando] = useState(true)
   const [erro, definirErro] = useState(null)
   const [pedindo, definirPedindo] = useState(false)
+  const [detalhado, definirDetalhado] = useState(false)
+  const [envios, definirEnvios] = useState(null)
   const tinhaPedido = useRef(false)
 
   const carregar = useCallback(async () => {
@@ -29,6 +44,14 @@ export default function Historico() {
   useEffect(() => {
     carregar().catch((e) => definirErro(e.message)).finally(() => definirCarregando(false))
   }, [carregar])
+
+  // O detalhe dos envios traz número de telefone, então a rota exige a senha
+  // do painel. Só busca quando o operador já entrou em Configurações nesta
+  // sessão — sem isso a aba mostra apenas o resumo por chamado.
+  useEffect(() => {
+    if (!senhaPainel.ler()) { definirEnvios(null); return }
+    api.notificacoesEnviadas(200).then(definirEnvios).catch(() => definirEnvios(null))
+  }, [])
 
   // Enquanto há pedido em pé, consulta a cada 3s. Quando o executor atende,
   // recarrega a tabela — os status na tela mudaram. É o mesmo desenho do
@@ -138,6 +161,16 @@ export default function Historico() {
           </div>
         </div>
 
+        <label className="checkbox" style={{ marginTop: '.2rem' }}>
+          <input type="checkbox" checked={detalhado}
+                 onChange={(e) => definirDetalhado(e.target.checked)} />
+          Mostrar estado detalhado do OTRS
+        </label>
+        <div className="dica" style={{ marginBottom: '.5rem' }}>
+          Acrescenta o texto cru do estado (“fechado com êxito”, “pendente”…), que é
+          configurável por instalação — Aberto/Fechado é uma leitura dele.
+        </div>
+
         <div className="barra-status">
           <div className="dica">
             {status?.verificado_em
@@ -169,7 +202,10 @@ export default function Historico() {
         ) : (
           <table>
             <thead>
-              <tr><th>Criado em</th><th>Assunto</th><th>Pai</th><th>Filho</th></tr>
+              <tr>
+                <th>Criado em</th><th>Assunto</th><th>Pai</th><th>Filho</th><th>Avisado?</th>
+                {detalhado && <><th>Estado Pai (OTRS)</th><th>Estado Filho (OTRS)</th></>}
+              </tr>
             </thead>
             <tbody>
               {visiveis.map((r, i) => (
@@ -178,6 +214,13 @@ export default function Historico() {
                   <td>{r.assunto}</td>
                   <td className="numero"><Chamado numero={r.chamado_pai} situacao={r.status_pai} /></td>
                   <td className="numero"><Chamado numero={r.chamado_filho} situacao={r.status_filho} /></td>
+                  <td>{seloAviso(r.notificacoes)}</td>
+                  {detalhado && (
+                    <>
+                      <td>{r.estado_pai || '—'}</td>
+                      <td>{r.estado_filho || '—'}</td>
+                    </>
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -189,6 +232,46 @@ export default function Historico() {
           </div>
         )}
       </div>
+
+      {envios === null ? (
+        <div className="dica" style={{ textAlign: 'center' }}>
+          O detalhe dos envios de WhatsApp traz número de telefone — entre em
+          <strong> Configurações</strong> para vê-lo aqui.
+        </div>
+      ) : envios.length > 0 && (
+        <details className="cartao">
+          <summary>
+            📲 Notificações de WhatsApp ({envios.length}
+            {envios.filter((e) => !e.sucesso).length
+              ? `, ${envios.filter((e) => !e.sucesso).length} com falha` : ''})
+          </summary>
+          <div className="rolagem" style={{ marginTop: '.8rem' }}>
+            <table>
+              <thead>
+                <tr>
+                  <th>Enviado em</th><th>Chamado</th><th>Cidade</th>
+                  <th>Destinatário</th><th>Número</th><th>Anexo</th><th>Resultado</th>
+                </tr>
+              </thead>
+              <tbody>
+                {envios.map((e) => (
+                  <tr key={e.id}>
+                    <td className="numero">{e.enviado_em}</td>
+                    <td className="numero">{e.chamado || '—'}</td>
+                    <td>{e.cidade || '—'}</td>
+                    <td>{e.destinatario || '—'}</td>
+                    <td className="numero">{e.numero || '—'}</td>
+                    <td>{e.com_anexo ? 'sim' : 'não'}</td>
+                    <td title={e.erro || ''}>
+                      {e.sucesso ? '✅ enviado' : `❌ ${(e.erro || 'falhou').slice(0, 60)}`}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      )}
     </>
   )
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from '../api.js'
 import PainelExecucao from './PainelExecucao.jsx'
 
@@ -8,6 +8,10 @@ const ROTULO = {
   pendente: '⏳ Pendente', executando: '🤖 Executando agora', executado: '✅ Executado',
   erro: '❌ Erro', cancelado: '🚫 Cancelado', revisao: '⚠️ Pendente de revisão',
 }
+
+// Mesmos status que o núcleo considera "em aberto" (`AG_STATUS_ABERTOS`).
+// Encerrado é o complemento: executado, erro ou cancelado.
+const ABERTOS = ['pendente', 'revisao', 'executando']
 
 export default function Agendados({ aoMudar }) {
   const [lista, definirLista] = useState([])
@@ -19,7 +23,11 @@ export default function Agendados({ aoMudar }) {
 
   const carregar = useCallback(async () => {
     try {
-      definirLista(await api.agendamentos(true))
+      // Uma chamada só, trazendo tudo: os abertos viram a lista de cima e os
+      // encerrados a de baixo. Pedir as duas separadamente daria duas
+      // requisições para um filtro que o front faz sozinho.
+      const todos = await api.agendamentos(false)
+      definirLista(todos)
       definirErro(null)
     } catch (e) {
       definirErro(e.message)
@@ -29,6 +37,13 @@ export default function Agendados({ aoMudar }) {
   }, [])
 
   useEffect(() => { carregar() }, [carregar])
+
+  const abertos = useMemo(() => lista.filter((a) => ABERTOS.includes(a.status)), [lista])
+  const encerrados = useMemo(
+    // Mais recentes primeiro: o que acabou de sair interessa mais que o de
+    // duas semanas atrás. O `reversed()` do Streamlit faz o mesmo.
+    () => lista.filter((a) => !ABERTOS.includes(a.status)).reverse(), [lista],
+  )
 
   async function agir(acao, id) {
     try {
@@ -51,12 +66,12 @@ export default function Agendados({ aoMudar }) {
         <PainelExecucao id={acompanhando} aoFechar={() => { definirAcompanhando(null); carregar() }} />
       )}
 
-      {lista.length === 0 ? (
+      {abertos.length === 0 ? (
         <div className="vazio">
           Nenhum chamado agendado. Use o Formulário e escolha “Agendar”.
         </div>
       ) : (
-        lista.map((ag) => (
+        abertos.map((ag) => (
           <div className="item" key={ag.id}>
             <div className="cabecalho">
               <div>
@@ -100,6 +115,36 @@ export default function Agendados({ aoMudar }) {
             )}
           </div>
         ))
+      )}
+
+      {encerrados.length > 0 && (
+        <details className="cartao">
+          <summary>📁 Agendamentos encerrados ({encerrados.length})</summary>
+          <div className="rolagem" style={{ marginTop: '.8rem' }}>
+            <table>
+              <thead>
+                <tr>
+                  <th>#</th><th>Previsto para</th><th>Executado em</th><th>Cidade</th>
+                  <th>Status</th><th>Pai</th><th>Filho</th><th>Erro</th>
+                </tr>
+              </thead>
+              <tbody>
+                {encerrados.map((a) => (
+                  <tr key={a.id}>
+                    <td className="numero">{a.id}</td>
+                    <td className="numero">{quando(a.executar_em)}</td>
+                    <td className="numero">{a.executado_em ? quando(a.executado_em) : '—'}</td>
+                    <td>{a.cidade || '—'}</td>
+                    <td>{ROTULO[a.status] || a.status}</td>
+                    <td className="numero">{a.chamado_pai || '—'}</td>
+                    <td className="numero">{a.chamado_filho || '—'}</td>
+                    <td title={a.ultimo_erro || ''}>{(a.ultimo_erro || '').slice(0, 80) || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
       )}
     </>
   )

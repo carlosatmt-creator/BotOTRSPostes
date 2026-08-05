@@ -413,3 +413,32 @@ def test_pedir_atualizacao_exige_token(cliente, core):
     assert cliente.post("/status/atualizar",
                         headers={"X-API-Key": "errado"}).status_code == 401
     assert core.pedido_de_status_pendente() is None
+
+
+def test_historico_traz_resumo_das_notificacoes_sem_telefone(cliente, core):
+    """A coluna "Avisado?" precisa só de contagens — e esta rota é livre.
+
+    O detalhe, com número de telefone, fica em `GET /notificacoes/enviadas`,
+    que exige a senha do painel. Se algum dia o número vazar para cá, a
+    proteção daquela rota deixa de significar coisa alguma.
+    """
+    core.salvar_chamado_historico("Troca de postes", "111", "222")
+    core.registrar_notificacao("222", "Patos de Minas", "Alto Paranaíba",
+                               "Supervisor Rafael", "5534911111111", sucesso=True)
+    core.registrar_notificacao("222", "Patos de Minas", "Alto Paranaíba",
+                               "Carlos", "5534922222222", sucesso=False, erro="falhou")
+
+    corpo = cliente.get("/historico").json()
+    assert corpo[0]["notificacoes"] == {"ok": 1, "falhas": 1}
+    assert "5534911111111" not in str(corpo), "número de telefone não pode sair por aqui"
+
+
+def test_agendamento_devolve_executado_em(cliente, core, dados_validos):
+    """A lista de encerrados mostra quando o chamado saiu, não quando estava previsto."""
+    from datetime import timedelta
+    ag_id = core.criar_agendamento(core.agora_br() + timedelta(days=2), dados_validos,
+                                   [], False, "20/08/2026")
+    assert cliente.get(f"/agendamentos/{ag_id}").json()["executado_em"] is None
+
+    core._finalizar_agendamento(ag_id, core.AG_EXECUTADO, "111", "222")
+    assert cliente.get(f"/agendamentos/{ag_id}").json()["executado_em"] is not None
