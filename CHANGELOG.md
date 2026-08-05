@@ -19,8 +19,10 @@ e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
 ### Notas técnicas
 - Auditoria de paridade feita widget a widget, comparando `app.py` com `web/src`: 49 itens conferidos nas cinco abas, **nenhuma lacuna restante**. As quatro encontradas nesta rodada foram exatamente as corrigidas acima.
-- Uma diferença deliberada que sobra: o "Remarcar" do front usa um campo `datetime-local` único, enquanto o Streamlit tem data e hora separadas. Mesma função, um campo a menos.
 - 234 testes (eram 231). A não-exposição do telefone foi conferida por mutação.
+
+### Corrigido depois (mesma data)
+- O remarcar do front virou **data e hora separadas**, como no Streamlit — e sem o botão "Remarcar" que abria a edição: os campos ficam sempre visíveis, já preenchidos, e "💾 Salvar" aplica. Junto veio a checagem de data no passado com a mesma mensagem, e o `step` de 1 minuto no campo de hora: sem ele o navegador esconde os minutos e não daria para gravar horários como 12:29, que aparecem nas notificações.
 
 ## [1.29.0] — 2026-08-04
 

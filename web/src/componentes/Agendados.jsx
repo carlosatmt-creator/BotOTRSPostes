@@ -17,8 +17,9 @@ export default function Agendados({ aoMudar }) {
   const [lista, definirLista] = useState([])
   const [carregando, definirCarregando] = useState(true)
   const [erro, definirErro] = useState(null)
-  const [remarcando, definirRemarcando] = useState(null)
-  const [novaData, definirNovaData] = useState('')
+  // Data e hora separadas, por agendamento — igual ao Streamlit. Um mapa por
+  // id porque vários agendamentos ficam editáveis ao mesmo tempo na tela.
+  const [edicao, definirEdicao] = useState({})
   const [acompanhando, definirAcompanhando] = useState(null)
 
   const carregar = useCallback(async () => {
@@ -38,12 +39,44 @@ export default function Agendados({ aoMudar }) {
 
   useEffect(() => { carregar() }, [carregar])
 
+  // Os campos nascem com a data/hora atual do agendamento e só são
+  // reinicializados quando o valor no servidor muda — senão o que o operador
+  // digitou seria desfeito a cada recarga da lista.
+  useEffect(() => {
+    definirEdicao((atual) => {
+      const novo = { ...atual }
+      for (const ag of lista) {
+        const dia = ag.executar_em.slice(0, 10)
+        const hora = ag.executar_em.slice(11, 16)
+        if (!novo[ag.id] || novo[ag.id].origem !== ag.executar_em) {
+          novo[ag.id] = { dia, hora, origem: ag.executar_em }
+        }
+      }
+      return novo
+    })
+  }, [lista])
+
+  const mudarEdicao = (id, campo, valor) =>
+    definirEdicao((e) => ({ ...e, [id]: { ...e[id], [campo]: valor } }))
+
   const abertos = useMemo(() => lista.filter((a) => ABERTOS.includes(a.status)), [lista])
   const encerrados = useMemo(
     // Mais recentes primeiro: o que acabou de sair interessa mais que o de
     // duas semanas atrás. O `reversed()` do Streamlit faz o mesmo.
     () => lista.filter((a) => !ABERTOS.includes(a.status)).reverse(), [lista],
   )
+
+  async function salvarNovaData(ag) {
+    const { dia, hora } = edicao[ag.id] || {}
+    const novo = new Date(`${dia}T${hora}`)
+    // Mesma checagem do Streamlit, e antes de chamar a API: o servidor também
+    // recusa data no passado, mas dizer isso aqui é mais rápido e mais claro.
+    if (novo <= new Date()) {
+      definirErro('⛔ A nova data/hora precisa ser no futuro.')
+      return
+    }
+    await agir((id) => api.remarcar(id, novo.toISOString()), ag.id)
+  }
 
   async function agir(acao, id) {
     try {
@@ -88,31 +121,36 @@ export default function Agendados({ aoMudar }) {
               </div>
             </div>
 
-            {remarcando === ag.id ? (
-              <div className="acoes">
-                <input type="datetime-local" value={novaData} onChange={(e) => definirNovaData(e.target.value)} />
-                <button className="secundario" onClick={async () => {
-                  await agir((id) => api.remarcar(id, new Date(novaData).toISOString()), ag.id)
-                  definirRemarcando(null)
-                }} disabled={!novaData}>Salvar</button>
-                <button className="secundario" onClick={() => definirRemarcando(null)}>Cancelar edição</button>
+            {/* Data e hora sempre visíveis, como no Streamlit: remarcar é
+                editar os campos e salvar, sem um botão que abre a edição. */}
+            <div className="linha" style={{ marginTop: '.7rem' }}>
+              <div className="campo">
+                <label htmlFor={`data-${ag.id}`}>Nova data:</label>
+                <input id={`data-${ag.id}`} type="date" value={edicao[ag.id]?.dia || ''}
+                       onChange={(e) => mudarEdicao(ag.id, 'dia', e.target.value)} />
               </div>
-            ) : (
-              <div className="acoes">
-                {/* "Criar agora" só antecipa a hora: quem executa continua sendo
-                    o executor, um robô por vez. */}
-                <button className="secundario" onClick={async () => {
-                  await agir(api.executarAgora, ag.id)
-                  definirAcompanhando(ag.id)
-                }}>▶ Criar agora</button>
-                <button className="secundario" onClick={() => {
-                  definirRemarcando(ag.id)
-                  definirNovaData(ag.executar_em.slice(0, 16))
-                }}>🗓️ Remarcar</button>
-                <button className="secundario perigo"
-                        onClick={() => agir(api.cancelar, ag.id)}>🚫 Cancelar</button>
+              <div className="campo">
+                <label htmlFor={`hora-${ag.id}`}>Nova hora:</label>
+                {/* step de 60s: sem isso o navegador esconde os minutos e não
+                    dá para gravar horas como 12:29, que aparecem nas
+                    notificações. */}
+                <input id={`hora-${ag.id}`} type="time" step="60" value={edicao[ag.id]?.hora || ''}
+                       onChange={(e) => mudarEdicao(ag.id, 'hora', e.target.value)} />
               </div>
-            )}
+            </div>
+
+            <div className="acoes">
+              <button className="secundario" onClick={() => salvarNovaData(ag)}
+                      disabled={!edicao[ag.id]?.dia || !edicao[ag.id]?.hora}>💾 Salvar</button>
+              <button className="secundario perigo"
+                      onClick={() => agir(api.cancelar, ag.id)}>🚫 Cancelar</button>
+              {/* "Criar agora" só antecipa a hora: quem executa continua sendo
+                  o executor, um robô por vez. */}
+              <button className="secundario" onClick={async () => {
+                await agir(api.executarAgora, ag.id)
+                definirAcompanhando(ag.id)
+              }}>▶ Criar agora</button>
+            </div>
           </div>
         ))
       )}
