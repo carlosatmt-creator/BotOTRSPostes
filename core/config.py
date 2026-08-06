@@ -130,6 +130,8 @@ CHAVES_EDITAVEIS_PAINEL = {
     "TIMEOUT_PADRAO": "inteiro",
     "TIMEOUT_LOGIN": "inteiro",
     "TIMEOUT_NAVEGACAO": "inteiro",
+    "TIMEOUT_PAGE_LOAD": "inteiro",   # teto do PROTOCOLO (driver.get), não de elemento
+    "TIMEOUT_SCRIPT": "inteiro",
     "NUMERO_TENTATIVAS": "inteiro",
     "DELAY_ENTRE_TENTATIVAS": "inteiro",
     "MODO_HEADLESS": "booleano",
@@ -179,6 +181,7 @@ class ConfigManager:
         self.config = {
             "USUARIO": "", "SENHA": "", "TIMEOUT_PADRAO": "20",
             "TIMEOUT_LOGIN": "15", "TIMEOUT_NAVEGACAO": "10",
+            "TIMEOUT_PAGE_LOAD": "60", "TIMEOUT_SCRIPT": "30",
             "MODO_HEADLESS": "True", "MODO_DEBUG": "True",
             "NUMERO_TENTATIVAS": "3", "DELAY_ENTRE_TENTATIVAS": "2",
             "URL_SISTEMA": "https://atende.sempre.net.br/",

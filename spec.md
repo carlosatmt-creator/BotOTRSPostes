@@ -29,7 +29,7 @@ Núcleo Python (`core/`) servido por três processos:
 ## 2. Componentes
 
 ### 2.1 `ConfigManager`
-Lê e grava o `.env` preservando comentários/linhas. Chaves: `USUARIO`, `SENHA`, `SENHA_PAINEL_ADMIN`, `URL_SISTEMA`, `MODO_HEADLESS`, `MODO_DEBUG`, `TIMEOUT_PADRAO/LOGIN/NAVEGACAO`, `NUMERO_TENTATIVAS`, `DELAY_ENTRE_TENTATIVAS`.
+Lê e grava o `.env` preservando comentários/linhas. Chaves: `USUARIO`, `SENHA`, `SENHA_PAINEL_ADMIN`, `URL_SISTEMA`, `MODO_HEADLESS`, `MODO_DEBUG`, `TIMEOUT_PADRAO/LOGIN/NAVEGACAO`, `TIMEOUT_PAGE_LOAD/SCRIPT` (protocolo do Selenium, não de elemento — v1.40.0), `NUMERO_TENTATIVAS`, `DELAY_ENTRE_TENTATIVAS`.
 
 ### 2.2 `OTRSRobot`
 - `executar(dados) -> (sucesso: bool, chamado_pai: str|None, chamado_filho: str|None)`

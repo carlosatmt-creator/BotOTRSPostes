@@ -5,6 +5,18 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.40.0] — 2026-08-06 — teto no protocolo do Selenium
+
+### Adicionado
+- **`TIMEOUT_PAGE_LOAD` (60s) e `TIMEOUT_SCRIPT` (30s)** aplicados ao driver logo na criação (`_criar_driver()`), editáveis pelo painel como os demais `TIMEOUT_*`. Fecham a brecha que os `WebDriverWait` pontuais não cobrem: `driver.get()` é uma chamada síncrona sem teto próprio — se a rede oscilar ou o OTRS não responder, ela pode travar por tempo indefinido, e nenhum `WebDriverWait` ao redor chega a rodar porque o comando de origem nunca retorna.
+
+### Notas técnicas
+- **Por que não foi um `HEALTHCHECK` no `docker-compose.yml`.** Era a alternativa avaliada: reiniciar o container `otrs_executor` se ele ficasse preso. Dois problemas descartaram a ideia — (1) `HEALTHCHECK` sozinho não reinicia nada no Docker Compose puro: só marca `unhealthy` no `docker ps`, precisaria de um watchdog externo (`autoheal` ou similar) para completar o que pareceria pronto; (2) matar o container pula o `finally` de `OTRSRobot.executar()` (`core/robo.py`), onde moram `_fazer_logout()` e `driver.quit()` — uma sessão morta por `docker restart` fica pendurada no OTRS, que limita sessões por usuário, e pode travar o **próximo** login legítimo.
+- A correção escolhida evita os dois problemas: o timeout é do próprio Selenium, levanta `TimeoutException` no nível do protocolo — capturada pelo `except Exception` que já existe em `executar_agendamento()` — e o `finally` do robô roda normalmente. O agendamento vira `AG_ERRO`, e desde a v1.39.0 isso já dispara alerta por WhatsApp e 503 sozinho, sem infraestrutura nova.
+- O heartbeat do executor (7 min sem sinal → `/saude` doente) continua sendo a rede de segurança para qualquer travamento que este timeout não previu — ele não sai do lugar, os dois se complementam.
+- `_criar_driver()` é único e compartilhado pelos dois fluxos que abrem Chrome (criação de chamado e consulta de status), então a correção vale para os dois sem duplicar código.
+- Três testes novos em `tests/test_robo.py`, os primeiros a exercitar `OTRSRobot` fora de um dublê completo — mas sem tocar navegador: `_criar_driver()` é dublado (`webdriver.Chrome`, `Service`, `obter_caminho_chromedriver`), então continua sendo teste de configuração, não de fluxo do OTRS. Conferidos quebrando o código de propósito: os três pegos.
+
 ## [1.39.0] — 2026-08-06 — os dois pontos cegos que sobravam
 
 ### Adicionado

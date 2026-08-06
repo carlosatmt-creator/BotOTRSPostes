@@ -411,7 +411,18 @@ class OTRSRobot:
         if navegador and "chromium" in navegador:
             logger.info(f"Google Chrome ausente; usando Chromium do sistema: {navegador}")
             options.binary_location = navegador
-        return webdriver.Chrome(service=Service(obter_caminho_chromedriver()), options=options)
+        driver = webdriver.Chrome(service=Service(obter_caminho_chromedriver()), options=options)
+        # Sem isto, `driver.get()` não tem teto: rede que trava (NAT engolindo
+        # pacote, OTRS sem responder) prende a chamada por tempo indefinido, sem
+        # levantar exceção — e nenhum `WebDriverWait` ao redor chega a rodar,
+        # porque o comando síncrono nunca retorna. Isso é diferente do heartbeat
+        # do executor (`core/executor.py`), que só CONSTATA o travamento depois
+        # de minutos parado; aqui o Selenium é quem aborta, a tempo do `finally`
+        # de `executar()` fazer logout e liberar a trava, em vez de deixar uma
+        # sessão pendurada no OTRS (que tem limite de sessões por usuário).
+        driver.set_page_load_timeout(int(self.config.get("TIMEOUT_PAGE_LOAD", "60")))
+        driver.set_script_timeout(int(self.config.get("TIMEOUT_SCRIPT", "30")))
+        return driver
 
     def _fazer_login(self, wait_login, url_sistema, usuario, senha):
         """Login no OTRS. Retorna a URL base do index.pl (varia por instalação)."""
