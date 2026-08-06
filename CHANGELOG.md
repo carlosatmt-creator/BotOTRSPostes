@@ -5,6 +5,19 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.36.0] — 2026-08-06 — backup automático do banco
+
+### Adicionado
+- **`scripts/backup_historico.py` e o container `otrs_backup`**: cópia diária do `historico.db`, verificada, com 14 dias de retenção. Até aqui as únicas cópias eram as que alguém fazia à mão antes de um deploy — `crontab -l` no servidor respondia *no crontab for carlos*. Código está no GitHub; chamado aberto, agendamento e registro de notificação, não.
+
+### Notas técnicas
+- **Destino em OUTRO disco físico** (`/media/HDD-Storage`, o `/dev/sda`), não no NVMe onde vive o banco. Backup no mesmo disco cobre engano e corrupção, não o disco morrer — que é o cenário que apaga tudo de uma vez. Continua sendo a mesma máquina: incêndio, furto ou ransomware levam os dois. Cópia para fora do servidor é o próximo passo.
+- **`sqlite3.Connection.backup()`, não `cp`.** A API de backup do SQLite tira um retrato consistente com escritores em curso — e são três processos aqui. Há teste que abre uma transação não confirmada durante o backup e exige que ela **não** apareça na cópia. É também o que desarma a armadilha do WAL descrita no `CLAUDE.md`.
+- **A cópia é aberta e conferida antes de contar como boa** (`PRAGMA integrity_check` + contagem de chamados). Se falhar, o arquivo é descartado e **a rotação não roda**: o pior desfecho possível seria apagar os backups bons de ontem para dar lugar ao arquivo ruim de hoje. Há teste para exatamente isso.
+- **Container, não cron no host.** O ZimaOS tem raiz imutável com overlay; uma entrada em `/etc/cron.d` some numa atualização do sistema sem avisar. No compose, a rotina é declarada em arquivo, sobe com a máquina e aparece no `docker compose ps`.
+- O primeiro teste escrito já pagou por si: `with sqlite3.connect(...)` **não fecha** a conexão (é gerenciador de transação, não de recurso), e o arquivo aberto fazia o `os.replace` falhar. No Linux isso passaria calado, vazando um descritor por dia num processo que vive para sempre.
+- Fica gravado um `ultimo-backup.json` com data, tamanho e contagem — é o gancho para um dia o `/saude` alarmar backup atrasado, que o Uptime Kuma já saberia mostrar.
+
 ## [1.35.0] — 2026-08-06 — acabamento da interface
 
 ### Adicionado

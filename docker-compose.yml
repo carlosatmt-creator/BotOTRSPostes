@@ -84,6 +84,36 @@ services:
             name: "OTRS-Troca-Postes"
         restart: unless-stopped
 
+    # Backup diário do `historico.db` — o único dado que não dá para refazer.
+    #
+    # Container em vez de cron no host de propósito: o ZimaOS tem raiz imutável
+    # com overlay, e uma entrada em /etc/cron.d some numa atualização do sistema
+    # sem avisar ninguém. Aqui a rotina é declarada em arquivo, sobe com a
+    # máquina e aparece no `docker compose ps` junto com o resto.
+    #
+    # O destino é o `/media/HDD-Storage` (/dev/sda), OUTRO disco físico: backup
+    # no mesmo NVMe do banco protege contra engano e corrupção, não contra o
+    # disco morrer — que é o cenário que apaga tudo de uma vez.
+    #
+    # Sem `pip install`: o script só usa a biblioteca padrão do Python.
+    backup:
+        image: cimg/python:3.11-browsers
+        pull_policy: never
+        container_name: otrs_backup
+        user: root
+        network_mode: host
+        working_dir: /app
+        volumes:
+            - /DATA/AppData/otrs-bot:/app
+            - /media/HDD-Storage/backups/otrs-bot:/backups
+        entrypoint:
+            - /docker-entrypoint.sh
+        command:
+            - sh
+            - -c
+            - "python scripts/backup_historico.py --laco"
+        restart: unless-stopped
+
 networks:
     default:
         name: otrsbot_default
