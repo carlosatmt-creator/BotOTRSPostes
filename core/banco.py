@@ -373,6 +373,27 @@ def listar_agendamentos(somente_abertos=False):
         cur = conn.execute(sql, AG_STATUS_ABERTOS if somente_abertos else ())
         return [dict(r) for r in cur.fetchall()]
 
+def agendamentos_com_erro(desde):
+    """Agendamentos que falharam a partir de `desde` (datetime com fuso).
+
+    Existe para o `/saude` — falha de execução era o ponto cego mais grave:
+    o chamado NÃO foi aberto e o erro ficava só aqui, esperando alguém abrir a
+    tela e notar.
+
+    Filtra por `executado_em`, que é quando a tentativa terminou, e não por
+    `executar_em`, que é quando ela estava PREVISTA: um agendamento de semana
+    passada que falhou hoje é notícia de hoje.
+    """
+    with _conexao_agendamentos() as conn:
+        conn.row_factory = sqlite3.Row
+        cur = conn.execute(
+            "SELECT * FROM agendamentos WHERE status = ?"
+            " AND executado_em IS NOT NULL AND executado_em >= ?"
+            " ORDER BY executado_em DESC",
+            (AG_ERRO, _iso_br(desde)),
+        )
+        return [dict(r) for r in cur.fetchall()]
+
 def obter_agendamento(ag_id):
     with _conexao_agendamentos() as conn:
         conn.row_factory = sqlite3.Row

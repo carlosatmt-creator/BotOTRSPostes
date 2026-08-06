@@ -213,8 +213,16 @@ def fazer_backup(origem=ORIGEM, destino_dir=DESTINO, manter=MANTER):
         "chamados": chamados,
         "antigos_removidos": removidos,
     }
-    with open(os.path.join(destino_dir, MARCADOR), "w", encoding="utf-8") as fh:
-        json.dump(resumo, fh, ensure_ascii=False, indent=2)
+    # O marcador é gravado em DOIS lugares, e não é redundância: a pasta dos
+    # backups é para quem olha o disco, e a pasta do banco é a única que os
+    # outros containers veem — é de lá que o `/saude` lê para alarmar backup
+    # atrasado. O disco dos backups só é montado neste container.
+    for pasta in {destino_dir, os.path.dirname(os.path.abspath(origem))}:
+        try:
+            with open(os.path.join(pasta, MARCADOR), "w", encoding="utf-8") as fh:
+                json.dump(resumo, fh, ensure_ascii=False, indent=2)
+        except OSError:
+            logger.warning(f"[backup] não consegui gravar o marcador em {pasta}")
     return resumo
 
 

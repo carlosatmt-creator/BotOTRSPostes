@@ -16,7 +16,8 @@ from core.banco import (AG_ERRO, AG_EXECUTADO, _finalizar_agendamento,
                         destravar_execucoes_interrompidas)
 from core.config import LOG_DIR, agora_br
 from core.robo import OTRSRobot
-from core.saude import alertar_se_preciso, registrar_heartbeat
+from core.saude import (alertar_execucoes_que_falharam, alertar_se_preciso,
+                        registrar_heartbeat)
 from core.seguranca import adquirir_lock_automacao, liberar_lock_automacao
 from core.validacao import validar_dados
 from core.whatsapp import notificar_supervisor_whatsapp
@@ -281,9 +282,14 @@ def _loop_executor(config, parar=None):
             # de disparar silenciosamente, que é o pior desfecho possível.
             logger.exception("[executor] erro no ciclo; seguindo para o próximo.")
 
-        # Alerta de disco: o executor é o único processo que roda sempre, então
-        # é dele o trabalho de vigiar. Best-effort e com cooldown lá dentro.
+        # Alertas: o executor é o único processo que roda sempre, então é dele o
+        # trabalho de vigiar. Best-effort e com cooldown lá dentro, um por
+        # motivo — disco cheio não pode calar o aviso de chamado não aberto.
+        #
+        # O de execução vem DEPOIS do ciclo de propósito: se a falha acabou de
+        # acontecer nesta rodada, o aviso sai nesta mesma volta.
         alertar_se_preciso(config)
+        alertar_execucoes_que_falharam(config)
 
         # Só depois de esvaziar a fila de criação: a consulta segura a mesma
         # trava, e quem está na tela esperando um chamado não pode ficar atrás

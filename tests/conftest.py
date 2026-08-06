@@ -45,6 +45,7 @@ _CAMINHOS = [
     (_executor, "PEDIDO_STATUS_FILE", ".pedido_status.json"),
     (_saude, "HEARTBEAT_FILE", ".executor_heartbeat.json"),
     (_saude, "ALERTA_DISCO_FILE", ".alerta_disco.json"),
+    (_saude, "BACKUP_MARCADOR", "ultimo-backup.json"),
     (_config, "BASE_DIR", "."),                      # onde o ConfigManager acha o .env
     (_cidades, "CIDADES_JSON_PATH", "cidades.json"),
     (_notificacoes, "NOTIFICACOES_JSON_PATH", "notificacoes.json"),
@@ -76,6 +77,24 @@ def core(tmp_path, monkeypatch):
     yield _core
     _cidades.CIDADES_POR_EMPRESA.clear()
     _cidades.CIDADES_POR_EMPRESA.update(mapa_original)
+
+
+@pytest.fixture
+def backup_recente(core):
+    """Marca um backup feito agora — sistema saudável PRECISA de backup em dia.
+
+    Desde a v1.39.0 "nunca houve backup" é problema de saúde, pela mesma razão
+    que "executor nunca deu sinal" é: o dado insubstituível ficaria sem cópia e
+    nada apontaria. Os testes que afirmam sistema saudável passam por aqui de
+    propósito — é a forma de o leitor ver a exigência em vez de adivinhá-la.
+    """
+    import json
+
+    from core import saude as _s
+    with open(_s.BACKUP_MARCADOR, "w", encoding="utf-8") as fh:
+        json.dump({"quando": _core.agora_br().isoformat(timespec="seconds"),
+                   "arquivo": "historico-teste.db", "bytes": 4096, "chamados": 1}, fh)
+    return _s.BACKUP_MARCADOR
 
 
 @pytest.fixture

@@ -19,7 +19,8 @@ import os
 import shutil
 from datetime import datetime, timedelta
 
-from core.banco import agendamentos_a_executar, verificacao_mais_recente
+from core.banco import (agendamentos_a_executar, agendamentos_com_erro,
+                        verificacao_mais_recente)
 from core.config import LOG_DIR, agora_br
 from core.notificacoes import carregar_notificacoes, normalizar_numero_whatsapp
 
@@ -40,8 +41,32 @@ HEARTBEAT_MAX_S = int(os.getenv("OTRS_HEARTBEAT_MAX_S", "420"))
 # motivo: durante uma execução os outros itens ficam esperando de propósito.
 ATRASO_MAX_MIN = int(os.getenv("OTRS_ATRASO_MAX_MIN", "30"))
 
+# Janela em que um agendamento com erro ainda é notícia.
+#
+# Falha de execução era o ponto cego mais grave do sistema: o chamado NÃO foi
+# aberto, o erro ficava só no banco, e ninguém era avisado — alguém precisava
+# abrir a aba Agendados e notar. Num sistema que existe para não perder
+# chamado, era justamente o caso que ele existe para evitar.
+#
+# A janela é o que faz o alarme se apagar sozinho: passadas 24h o erro para de
+# pesar. Não é esquecimento — é a diferença entre "aconteceu agora, veja" e um
+# 503 preso para sempre por causa de um chamado de mês passado, que é como um
+# monitor deixa de ser lido.
+AG_ERRO_JANELA_H = int(os.getenv("OTRS_AG_ERRO_JANELA_H", "24"))
+
+# Idade máxima do último backup. O container roda de 24 em 24h; 30 dá folga
+# para uma rodada atrasar sem alarme falso.
+#
+# Sem isto o backup era fé: se o container `otrs_backup` morresse, nada
+# apontaria — e a descoberta viria no dia em que alguém precisasse restaurar.
+BACKUP_MAX_H = int(os.getenv("OTRS_BACKUP_MAX_H", "30"))
+
 HEARTBEAT_FILE = os.path.join(LOG_DIR, ".executor_heartbeat.json")
 ALERTA_DISCO_FILE = os.path.join(LOG_DIR, ".alerta_disco.json")
+# Escrito pelo `scripts/backup_historico.py`. Fica em LOG_DIR, e não na pasta
+# dos backups, por um motivo prático: `logs/` é o bind mount que TODOS os
+# containers veem, e o disco dos backups só é montado no container de backup.
+BACKUP_MARCADOR = os.path.join(LOG_DIR, "ultimo-backup.json")
 
 # Intervalo mínimo entre dois alertas do mesmo problema. Sem isto, um disco
 # cheio geraria uma mensagem a cada 15 segundos — e o alerta que chega demais
@@ -68,6 +93,21 @@ def ultimo_heartbeat():
     try:
         with open(HEARTBEAT_FILE, encoding="utf-8") as f:
             return datetime.fromisoformat(json.load(f)["em"])
+    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+        return None
+
+
+def ultimo_backup():
+    """Resumo do último backup, ou None se nunca houve.
+
+    O arquivo é escrito pelo `scripts/backup_historico.py` (container
+    `otrs_backup`) e lido daqui: nenhum processo do núcleo escreve backup, e
+    nenhum container além daquele vê o disco onde as cópias ficam.
+    """
+    try:
+        with open(BACKUP_MARCADOR, encoding="utf-8") as fh:
+            dados = json.load(fh)
+        return {**dados, "quando": datetime.fromisoformat(dados["quando"])}
     except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
         return None
 
@@ -136,6 +176,37 @@ def diagnostico():
             f"pode estar travada mesmo com o executor de pé."
         )
 
+    # Execução que falhou: o chamado NÃO foi aberto. Era o ponto cego mais
+    # grave — o erro ficava só no banco, esperando alguém abrir a tela.
+    erros = []
+    try:
+        erros = agendamentos_com_erro(agora_br() - timedelta(hours=AG_ERRO_JANELA_H))
+    except Exception:
+        logger.exception("[saude] falha ao contar agendamentos com erro")
+    if erros:
+        ultimo = (erros[0].get("ultimo_erro") or "sem motivo registrado").strip()
+        problemas.append(
+            f"{len(erros)} agendamento(s) falharam nas últimas {AG_ERRO_JANELA_H}h e o "
+            f"chamado NÃO foi aberto. Último: #{erros[0]['id']} — {ultimo[:160]}"
+        )
+
+    # Backup: sem esta checagem ele era fé. Se o container morrer, nada aponta —
+    # e a descoberta vem no dia em que alguém precisa restaurar.
+    backup = ultimo_backup()
+    backup_ha_h = None
+    if backup is None:
+        problemas.append(
+            "Nunca houve backup do banco. O histórico e os agendamentos são o "
+            "único dado que não dá para refazer; confira o container `otrs_backup`."
+        )
+    else:
+        backup_ha_h = round((agora_br() - backup["quando"]).total_seconds() / 3600, 1)
+        if backup_ha_h > BACKUP_MAX_H:
+            problemas.append(
+                f"O último backup do banco tem {backup_ha_h}h (limite {BACKUP_MAX_H}h). "
+                f"Confira o container `otrs_backup`."
+            )
+
     verificado_em = verificacao_mais_recente()
     return {
         "ok": not problemas,
@@ -151,6 +222,17 @@ def diagnostico():
             "limite_segundos": HEARTBEAT_MAX_S,
         },
         "fila": {"maior_atraso_min": atraso_min, "limite_min": ATRASO_MAX_MIN},
+        "agendamentos_com_erro": {
+            "quantidade": len(erros),
+            "janela_horas": AG_ERRO_JANELA_H,
+            "ids": [e["id"] for e in erros[:10]],
+        },
+        "backup": {
+            "quando": backup["quando"].isoformat(timespec="seconds") if backup else None,
+            "ha_horas": backup_ha_h,
+            "limite_horas": BACKUP_MAX_H,
+            "chamados": backup.get("chamados") if backup else None,
+        },
         "status_otrs": {
             "verificado_em": verificado_em.isoformat(timespec="seconds") if verificado_em else None,
         },
@@ -164,6 +246,85 @@ def _estado_do_alerta():
             return json.load(f)
     except (OSError, ValueError, json.JSONDecodeError):
         return {}
+
+
+def _no_cooldown(estado, chave):
+    """Este motivo já foi alertado há menos de `ALERTA_COOLDOWN_H`?
+
+    O cooldown é POR MOTIVO: disco cheio não pode calar o aviso de execução que
+    falhou. Foram problemas diferentes desde o começo — o arquivo é que era um
+    só, por ter nascido quando só havia disco.
+    """
+    carimbo = (estado.get(chave) or {}).get("alertado_em") if isinstance(estado.get(chave), dict) else None
+    # Compatibilidade com o formato antigo (chave `alertado_em` na raiz), que
+    # existe nos servidores que já rodaram versões anteriores.
+    if carimbo is None and chave == "disco":
+        carimbo = estado.get("alertado_em")
+    if not carimbo:
+        return False
+    try:
+        return agora_br() - datetime.fromisoformat(carimbo) < timedelta(hours=ALERTA_COOLDOWN_H)
+    except (ValueError, TypeError):
+        return False   # carimbo ilegível: melhor alertar de novo que ficar mudo
+
+
+def _marcar_alertado(chave, extra=None):
+    estado = _estado_do_alerta()
+    estado.pop("alertado_em", None)   # migra o formato antigo na primeira escrita
+    estado[chave] = {"alertado_em": agora_br().isoformat(), **(extra or {})}
+    with open(ALERTA_DISCO_FILE, "w", encoding="utf-8") as f:
+        json.dump(estado, f, ensure_ascii=False)
+
+
+def alertar_execucoes_que_falharam(config, enviar=None):
+    """Avisa por WhatsApp que uma execução falhou e o chamado NÃO foi aberto.
+
+    O `/saude` já responde 503 nesse caso, e o Uptime Kuma manda Telegram — mas
+    quem opera o bot é avisado por WhatsApp, e é essa pessoa que precisa abrir o
+    chamado à mão antes da obra. Chegar em quem monitora o servidor não é o
+    mesmo que chegar em quem resolve.
+
+    Best-effort como todo o resto da integração: engole qualquer falha.
+    """
+    try:
+        erros = agendamentos_com_erro(agora_br() - timedelta(hours=AG_ERRO_JANELA_H))
+        estado = _estado_do_alerta()
+        if not erros:
+            if isinstance(estado.get("execucao"), dict):
+                _marcar_alertado("execucao", {"alertado_em": None})
+            return None
+        if _no_cooldown(estado, "execucao"):
+            return None
+
+        numero = destino_de_alertas()
+        if not numero:
+            logger.warning(
+                f"[saude] {len(erros)} execução(ões) falharam e não há número para "
+                f"alertar (configure a cópia fixa em Notificações)."
+            )
+            return None
+
+        ag = erros[0]
+        dados = json.loads(ag.get("dados_json") or "{}")
+        mensagem = (
+            f"🚨 *Bot OTRS — chamado NÃO foi aberto*\n\n"
+            f"A automação falhou em *{len(erros)}* agendamento(s) nas últimas "
+            f"{AG_ERRO_JANELA_H}h.\n\n"
+            f"Último: *#{ag['id']}* — {dados.get('cidade', 'cidade não registrada')}, "
+            f"obra em {ag.get('data_obra') or 'data não registrada'}\n"
+            f"Motivo: {(ag.get('ultimo_erro') or 'não registrado')[:200]}\n\n"
+            f"O chamado precisa ser aberto à mão, ou reagendado na aba Agendados."
+        )
+        if enviar is None:
+            from core.whatsapp import EvolutionWhatsApp
+            enviar = EvolutionWhatsApp(config).enviar_texto
+        enviar(numero, mensagem)
+        _marcar_alertado("execucao", {"quantidade": len(erros), "ultimo_id": ag["id"]})
+        logger.warning(f"[saude] alerta de execução enviado ({len(erros)} erro(s)).")
+        return mensagem
+    except Exception:
+        logger.exception("[saude] falha ao avaliar/enviar o alerta de execução")
+        return None
 
 
 def destino_de_alertas():
@@ -200,13 +361,8 @@ def alertar_se_preciso(config, enviar=None):
                 logger.info(f"[saude] disco normalizou ({disco['percentual']}%).")
             return None
 
-        alertado_em = estado.get("alertado_em")
-        if alertado_em:
-            try:
-                if agora_br() - datetime.fromisoformat(alertado_em) < timedelta(hours=ALERTA_COOLDOWN_H):
-                    return None
-            except (ValueError, TypeError):
-                pass   # carimbo ilegível: melhor alertar de novo que ficar mudo
+        if _no_cooldown(estado, "disco"):
+            return None
 
         numero = destino_de_alertas()
         if not numero:
@@ -228,9 +384,7 @@ def alertar_se_preciso(config, enviar=None):
             enviar = EvolutionWhatsApp(config).enviar_texto
         enviar(numero, mensagem)
 
-        with open(ALERTA_DISCO_FILE, "w", encoding="utf-8") as f:
-            json.dump({"alertado_em": agora_br().isoformat(),
-                       "percentual": disco["percentual"]}, f)
+        _marcar_alertado("disco", {"percentual": disco["percentual"]})
         logger.warning(f"[saude] alerta de disco enviado ({disco['percentual']}%).")
         return mensagem
     except Exception:

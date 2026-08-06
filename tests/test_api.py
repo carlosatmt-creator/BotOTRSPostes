@@ -38,7 +38,7 @@ def corpo_valido(core):
 
 
 # ---------------------------------------------------------------- leitura
-def test_saude_responde(cliente, core):
+def test_saude_responde(cliente, core, backup_recente):
     """Desde a v1.26.0 o codigo HTTP e o alarme: 503 quando ha problema.
 
     Sem sinal de vida do executor o sistema esta doente de verdade - nenhum
@@ -53,7 +53,7 @@ def test_saude_responde(cliente, core):
     assert "agendamentos_abertos" in r.json()
 
 
-def test_saude_traz_o_que_o_cabecalho_precisa(cliente, core):
+def test_saude_traz_o_que_o_cabecalho_precisa(cliente, core, backup_recente):
     """Versão e limiares saem por aqui para não virarem número repetido no front.
 
     O cabeçalho acende um sinal por assunto (sistema, disco, executor) e mostra

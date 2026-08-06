@@ -51,7 +51,7 @@ def test_sem_sinal_o_sistema_esta_doente(core):
     assert diag["executor"]["ultimo_sinal"] is None
 
 
-def test_sinal_recente_deixa_o_sistema_saudavel(core):
+def test_sinal_recente_deixa_o_sistema_saudavel(core, backup_recente):
     core.registrar_heartbeat()
     diag = core.diagnostico()
     assert diag["ok"] is True, diag["problemas"]
@@ -68,7 +68,7 @@ def test_sinal_velho_e_problema(core, saude_mod, monkeypatch):
     assert any("sem dar sinal" in p for p in diag["problemas"])
 
 
-def test_execucao_longa_nao_gera_alarme_falso(core, saude_mod, monkeypatch):
+def test_execucao_longa_nao_gera_alarme_falso(core, saude_mod, backup_recente, monkeypatch):
     """Uma execução real segura o laço por 2-4 min sem passar pelo carimbo.
 
     Se o limite fosse apertado, todo chamado criado dispararia "executor
@@ -96,7 +96,7 @@ def test_gravar_heartbeat_nunca_levanta(core, saude_mod, monkeypatch):
 # --------------------------------------------------------------------------
 # Disco
 # --------------------------------------------------------------------------
-def test_disco_folgado_nao_e_problema(core, disco_em):
+def test_disco_folgado_nao_e_problema(core, disco_em, backup_recente):
     core.registrar_heartbeat()
     disco_em(50)
     diag = core.diagnostico()
@@ -204,7 +204,7 @@ def test_agendamento_muito_atrasado_e_problema(core, agendar, saude_mod):
     assert diag["fila"]["maior_atraso_min"] > saude_mod.ATRASO_MAX_MIN
 
 
-def test_atraso_pequeno_nao_alarma(core, agendar, saude_mod):
+def test_atraso_pequeno_nao_alarma(core, agendar, saude_mod, backup_recente):
     """Durante uma execução os outros itens esperam de propósito."""
     core.registrar_heartbeat()
     from datetime import timedelta as _td
@@ -219,7 +219,7 @@ def test_atraso_pequeno_nao_alarma(core, agendar, saude_mod):
 # --------------------------------------------------------------------------
 # A rota
 # --------------------------------------------------------------------------
-def test_rota_saude_responde_503_quando_doente(core, monkeypatch):
+def test_rota_saude_responde_503_quando_doente(core, backup_recente, monkeypatch):
     """É o ponto da mudança: um monitor externo alarma pelo código HTTP.
 
     Antes a rota devolvia sempre 200, o que só provava que o processo da API
@@ -239,3 +239,160 @@ def test_rota_saude_responde_503_quando_doente(core, monkeypatch):
     assert r.status_code == 200
     assert r.json()["ok"] is True
     assert "disco" in r.json()
+
+
+# --------------------------------------------------------------------------
+# Execução que falhou (v1.39.0)
+# --------------------------------------------------------------------------
+# Era o ponto cego mais grave: o chamado NÃO foi aberto, o erro ficava só no
+# banco e ninguém era avisado. Num sistema que existe para não perder chamado,
+# justamente o caso que ele existe para evitar.
+def _agendamento_que_falhou(core, ha_horas, erro="Selenium: elemento não encontrado"):
+    from datetime import timedelta as _td
+
+    dados = {"empresa": "OnNet", "assunto": "Troca de postes 20/08/2026 - Patos de Minas",
+             "texto": "", "localizacao": "x", "cidade": "Patos de Minas",
+             "regiao": "Alto Paranaíba", "data": "20/08/2026", "qtd_postes": "1",
+             "horario": "08:00"}
+    ag_id = core.criar_agendamento(core.agora_br() - _td(hours=ha_horas + 1),
+                                   dados, [], False, "20/08/2026")
+    core._finalizar_agendamento(ag_id, core.AG_ERRO, erro=erro)
+    # `_finalizar_agendamento` carimba `executado_em` com o agora; envelhecer o
+    # carimbo é o que permite testar a janela sem esperar horas.
+    import sqlite3
+    from core import banco as _b
+    quando = (core.agora_br() - _td(hours=ha_horas)).isoformat(timespec="seconds")
+    with sqlite3.connect(_b.HISTORICO_DB_PATH) as conn:
+        conn.execute("UPDATE agendamentos SET executado_em = ? WHERE id = ?", (quando, ag_id))
+    return ag_id
+
+
+def test_agendamento_que_falhou_deixa_o_sistema_doente(core, backup_recente):
+    """O chamado não foi aberto: isso tem que chegar em alguém."""
+    ag_id = _agendamento_que_falhou(core, ha_horas=1)
+
+    diag = core.diagnostico()
+    assert diag["ok"] is False
+    assert any("NÃO foi aberto" in p for p in diag["problemas"]), diag["problemas"]
+    assert any(f"#{ag_id}" in p for p in diag["problemas"]), "sem o id ninguém acha o agendamento"
+    assert any("elemento não encontrado" in p for p in diag["problemas"]), \
+        "o motivo do erro é o que evita abrir o log para descobrir"
+    assert diag["agendamentos_com_erro"]["quantidade"] == 1
+    assert diag["agendamentos_com_erro"]["ids"] == [ag_id]
+
+
+def test_erro_antigo_para_de_alarmar(core, backup_recente, saude_mod):
+    """A janela é o que faz o alarme se apagar sozinho.
+
+    Sem ela, um chamado que falhou no mês passado deixaria o `/saude` em 503
+    para sempre — e um monitor sempre vermelho é um monitor que ninguém lê.
+    """
+    core.registrar_heartbeat()
+    _agendamento_que_falhou(core, ha_horas=saude_mod.AG_ERRO_JANELA_H + 2)
+
+    diag = core.diagnostico()
+    assert diag["ok"] is True, diag["problemas"]
+    assert diag["agendamentos_com_erro"]["quantidade"] == 0
+
+
+def test_agendamento_pendente_nao_conta_como_erro(core, backup_recente, agendar):
+    """Só `erro` é notícia: pendente é o funcionamento normal da fila."""
+    core.registrar_heartbeat()
+    agendar(dias_para_executar=2, dias_ate_a_obra=5)
+    assert core.diagnostico()["ok"] is True
+
+
+# --------------------------------------------------------------------------
+# Backup atrasado (v1.39.0)
+# --------------------------------------------------------------------------
+def test_sem_backup_o_sistema_esta_doente(core):
+    """Antes disso o backup era fé: o container podia morrer sem ninguém notar."""
+    core.registrar_heartbeat()
+
+    diag = core.diagnostico()
+    assert diag["ok"] is False
+    assert any("Nunca houve backup" in p for p in diag["problemas"])
+    assert diag["backup"]["quando"] is None
+
+
+def test_backup_velho_e_problema(core, saude_mod):
+    """Um backup de três dias atrás não é backup diário — é sorte."""
+    import json
+    from datetime import timedelta as _td
+
+    core.registrar_heartbeat()
+    velho = core.agora_br() - _td(hours=saude_mod.BACKUP_MAX_H + 5)
+    with open(saude_mod.BACKUP_MARCADOR, "w", encoding="utf-8") as fh:
+        json.dump({"quando": velho.isoformat(timespec="seconds"), "chamados": 7}, fh)
+
+    diag = core.diagnostico()
+    assert diag["ok"] is False
+    assert any("último backup" in p for p in diag["problemas"]), diag["problemas"]
+    assert diag["backup"]["ha_horas"] > saude_mod.BACKUP_MAX_H
+
+
+def test_marcador_ilegivel_conta_como_sem_backup(core, saude_mod):
+    """JSON corrompido não pode passar por 'backup em dia' — na dúvida, reclama."""
+    core.registrar_heartbeat()
+    with open(saude_mod.BACKUP_MARCADOR, "w", encoding="utf-8") as fh:
+        fh.write("{isto não é json")
+
+    assert core.ultimo_backup() is None
+    assert core.diagnostico()["ok"] is False
+
+
+def test_backup_em_dia_nao_reclama(core, backup_recente):
+    core.registrar_heartbeat()
+    diag = core.diagnostico()
+    assert diag["ok"] is True, diag["problemas"]
+    assert diag["backup"]["ha_horas"] < 1
+    assert diag["backup"]["limite_horas"] == core.BACKUP_MAX_H
+
+
+def test_alerta_de_execucao_vai_por_whatsapp(core, backup_recente, enviados):
+    """O 503 chega em quem monitora o servidor; o WhatsApp, em quem resolve.
+
+    São públicos diferentes: o Telegram do Kuma avisa que o sistema está
+    doente, mas é o operador que precisa abrir o chamado à mão antes da obra.
+    """
+    ag_id = _agendamento_que_falhou(core, ha_horas=0, erro="Fila ROT não mapeada")
+
+    msg = core.alertar_execucoes_que_falharam(None, enviar=enviados)
+
+    assert len(enviados) == 1, "tinha que sair exatamente um aviso"
+    assert f"#{ag_id}" in msg and "Fila ROT não mapeada" in msg
+    assert "NÃO foi aberto" in msg
+    assert "Patos de Minas" in msg, "sem a cidade o operador não sabe qual obra é"
+
+
+def test_alerta_de_execucao_respeita_cooldown(core, backup_recente, enviados):
+    """Aviso a cada 15s viraria ruído — o cooldown é o que o mantém legível."""
+    _agendamento_que_falhou(core, ha_horas=0)
+
+    core.alertar_execucoes_que_falharam(None, enviar=enviados)
+    core.alertar_execucoes_que_falharam(None, enviar=enviados)
+
+    assert len(enviados) == 1, "a segunda chamada tinha que ficar calada"
+
+
+def test_cooldown_do_disco_nao_cala_o_de_execucao(core, disco_em, backup_recente, enviados):
+    """São problemas diferentes; o arquivo de estado é que era um só.
+
+    Sem cooldown por motivo, um disco cheio (que alerta a cada 6h) engoliria o
+    aviso de chamado não aberto — o mais urgente dos dois.
+    """
+    disco_em(97)
+    _agendamento_que_falhou(core, ha_horas=0)
+
+    core.alertar_se_preciso(None, enviar=enviados)
+    core.alertar_execucoes_que_falharam(None, enviar=enviados)
+
+    assert len(enviados) == 2, "cada motivo tem o seu cooldown"
+    textos = [t for _n, t in enviados]
+    assert any("alerta de disco" in t for t in textos)
+    assert any("NÃO foi aberto" in t for t in textos)
+
+
+def test_sem_erro_nenhum_o_alerta_de_execucao_fica_calado(core, backup_recente, enviados):
+    assert core.alertar_execucoes_que_falharam(None, enviar=enviados) is None
+    assert len(enviados) == 0

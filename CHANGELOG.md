@@ -5,6 +5,20 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.39.0] — 2026-08-06 — os dois pontos cegos que sobravam
+
+### Adicionado
+- **Agendamento que falhou deixa o sistema doente.** Era o pior ponto cego: quando a automação falha o chamado **não foi aberto**, e o erro ficava só no banco — `/saude` seguia 200, nenhum alerta saía, e alguém precisava abrir a aba Agendados e notar. Agora entra em `problemas` (logo: 503 → Kuma → Telegram) **e** sai um WhatsApp com cidade, data da obra e o motivo. São públicos diferentes de propósito: o Telegram chega em quem monitora o servidor, o WhatsApp em quem precisa abrir o chamado à mão antes da obra.
+- **Backup atrasado deixa o sistema doente.** O backup existia desde a v1.36.0, mas se o container `otrs_backup` morresse nada apontava — a descoberta viria no dia de restaurar. O script grava o carimbo também em `logs/`, que todos os containers veem, e `/saude` reclama acima de `OTRS_BACKUP_MAX_H` (30h) ou se nunca houve backup.
+- `agendamentos_com_erro()` no núcleo e `ultimo_backup()` em `core/saude.py`; `/saude` ganhou os blocos `agendamentos_com_erro` e `backup`.
+
+### Notas técnicas
+- **A janela de 24h é o que faz o alarme se apagar sozinho.** Sem ela, um chamado que falhou no mês passado deixaria o `/saude` em 503 para sempre — e monitor sempre vermelho é monitor que ninguém lê. Há teste para o erro antigo parar de alarmar.
+- **O cooldown de alerta virou por MOTIVO.** Antes era um arquivo com um carimbo só, porque só existia o alerta de disco; com dois motivos, um disco cheio (que alerta a cada 6h) engoliria o aviso de chamado não aberto — o mais urgente dos dois. O formato antigo do arquivo continua sendo lido, para os servidores que já rodaram versões anteriores.
+- **"Nunca houve backup" é problema, e isso tem consequência nos testes**: seis testes que afirmavam sistema saudável passaram a exigir a fixture `backup_recente`. É deliberado — a exigência fica visível no teste em vez de escondida numa configuração padrão. A mesma escolha vale para o heartbeat desde a v1.26.0.
+- As seis proteções novas foram conferidas **quebrando o código de propósito**, uma a uma: erro que não alarma, janela que não expira, motivo que não vai na mensagem, backup ausente ignorado, idade máxima ignorada e cooldown compartilhado. Todas pegas.
+- **Pendência conhecida**: o template de notificação do Uptime Kuma lista as causas possíveis do 503 e ainda cita **três**. Agora são cinco. Enquanto não for atualizado, a mensagem do Telegram continua verdadeira no que diz, mas incompleta — e a convenção do `CLAUDE.md` existe exatamente para isso não passar batido.
+
 ## [1.38.0] — 2026-08-06 — versão num lugar só, retenção do histórico e deploy versionado
 
 ### Adicionado
