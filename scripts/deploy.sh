@@ -1,0 +1,231 @@
+#!/usr/bin/env bash
+#
+# Deploy do BotOTRSPostes para o servidor ZimaOS. Roda na MÁQUINA DE
+# DESENVOLVIMENTO (Git Bash no Windows serve), não no servidor.
+#
+#     scripts/deploy.sh --dry-run     # mostra o plano e não muda nada
+#     scripts/deploy.sh               # sobe de verdade
+#
+# Por que existe: o runbook estava no CLAUDE.md e era remontado à mão a cada
+# subida. Passo que se digita é passo que se esquece — e os dois que mais
+# custam esquecer aqui são o backup do banco e a conferência do estado ANTES,
+# sem a qual "parece que subiu" nunca vira verificação.
+#
+# O que ele NÃO faz, de propósito:
+#
+# - não faz build no servidor (não existe build lá; o `web/dist` vai pronto);
+# - não guarda senha nenhuma. A do `sudo` vem de `ZIMAOS_SUDO` no ambiente ou
+#   é perguntada na hora;
+# - não reinicia o `otrs_executor` com fila ocupada: mataria um Selenium em
+#   voo, e chamado pela metade é o pior estrago possível aqui.
+#
+# Aborta no primeiro problema (`set -e`), e cada etapa confere o próprio
+# resultado em vez de confiar no código de saída do `cp`.
+set -euo pipefail
+
+SERVIDOR="${ZIMAOS_HOST:-carlos@10.10.10.10}"
+CHAVE="${ZIMAOS_CHAVE:-$HOME/.ssh/zimaos_actual}"
+REMOTO="/DATA/AppData/otrs-bot"
+RAIZ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+DRY_RUN=0
+[ "${1:-}" = "--dry-run" ] && DRY_RUN=1
+
+VERSAO="$(tr -d ' \r\n' < "$RAIZ/VERSION")"
+CARIMBO="$(date +%Y%m%d-%H%M%S)"
+STAGING="/tmp/deploy-$VERSAO-$CARIMBO"
+
+azul()    { printf '\n\033[1;34m== %s\033[0m\n' "$*"; }
+ok()      { printf '   \033[0;32mok\033[0m %s\n' "$*"; }
+aviso()   { printf '   \033[0;33m!!\033[0m %s\n' "$*"; }
+morrer()  { printf '\n\033[0;31mABORTADO: %s\033[0m\n' "$*" >&2; exit 1; }
+
+remoto()  { ssh -i "$CHAVE" -o BatchMode=yes "$SERVIDOR" "$@"; }
+
+# O `sudo -S` lê a senha do stdin. Ela nunca é escrita em arquivo nem fica na
+# linha de comando do servidor (onde qualquer `ps` a leria).
+#
+# A saída passa por `sed`, não por `grep -v`: o prompt do sudo sai SEM quebra de
+# linha, então ele gruda na primeira linha real ("Password: core-ok") e um
+# `grep -v '^Password:'` comeria a linha inteira — foi assim que a primeira
+# versão deste script escondeu uma falha de instalação.
+#
+# E o status é propagado: um comando remoto que falha ABORTA o deploy. Engolir
+# o erro aqui é pior do que não ter script nenhum, porque o "ok" mente.
+raiz_remota() {
+  local saida
+  if saida="$(remoto "sudo -S sh -c '$1'" <<< "$SENHA_SUDO" 2>&1)"; then
+    printf '%s\n' "$saida" | sed -e 's/^Password: //' -e '/^\[sudo\]/d' | grep -v '^$' || true
+  else
+    printf '%s\n' "$saida" | sed -e 's/^Password: //' -e '/^\[sudo\]/d' >&2
+    morrer "comando remoto falhou: $1"
+  fi
+}
+
+# ---------------------------------------------------------------- 0. checagens
+azul "0. Antes de tocar em qualquer coisa"
+
+[ -f "$RAIZ/VERSION" ] || morrer "não achei o arquivo VERSION"
+[ -f "$RAIZ/web/dist/index.html" ] || morrer "web/dist não existe — rode: npm run build --prefix web"
+
+if [ -n "$(git -C "$RAIZ" status --porcelain -- . ':!.claude')" ]; then
+  morrer "há mudanças não commitadas. O deploy tem que ser de um commit conhecido."
+fi
+COMMIT="$(git -C "$RAIZ" rev-parse --short HEAD)"
+ok "commit $COMMIT, versão $VERSAO"
+
+# O bundle precisa ser DESTA versão: é exatamente o esquecimento que a tela
+# passou a denunciar, e é melhor pegar aqui do que depois, em produção.
+if ! grep -qF "$VERSAO" "$RAIZ"/web/dist/assets/*.js; then
+  morrer "o bundle em web/dist não carrega a versão $VERSAO — rode: npm run build --prefix web"
+fi
+ok "web/dist carimbado com a v$VERSAO"
+
+if [ "$DRY_RUN" = "0" ]; then
+  if [ -n "${ZIMAOS_SUDO:-}" ]; then
+    SENHA_SUDO="$ZIMAOS_SUDO"
+  else
+    read -r -s -p "   senha do sudo em $SERVIDOR: " SENHA_SUDO && echo
+  fi
+else
+  SENHA_SUDO="(dry-run)"
+fi
+
+# ---------------------------------------------------------------- 1. estado antes
+azul "1. Estado ANTES (é o que transforma 'parece que subiu' em verificação)"
+
+remoto "df -h /DATA | tail -1"
+VERSAO_ANTES="$(remoto "curl -s localhost:4500/api/openapi.json" | grep -o '"version":"[0-9.]*"' | head -1 | cut -d'"' -f4)"
+HISTORICO_ANTES="$(remoto "curl -s 'localhost:4500/api/historico?limite=500'" | grep -o chamado_pai | wc -l | tr -d ' ')"
+AGENDAMENTOS_ANTES="$(remoto "curl -s localhost:4500/api/agendamentos" | grep -o '"id":' | wc -l | tr -d ' ')"
+FILA="$(remoto "curl -s localhost:4500/api/execucoes")"
+ok "versão $VERSAO_ANTES · histórico $HISTORICO_ANTES · agendamentos $AGENDAMENTOS_ANTES · fila $FILA"
+
+[ "$HISTORICO_ANTES" -gt 0 ] || morrer "o histórico veio com 0 registros — a API não respondeu direito"
+
+# ---------------------------------------------------------------- 2. drift
+azul "2. Alguém editou direto no servidor?"
+
+DRIFT=0
+for f in api.py web_server.py executor_main.py core/banco.py core/executor.py; do
+  LOCAL_MD5="$(md5sum "$RAIZ/$f" | cut -d' ' -f1)"
+  REMOTO_MD5="$(remoto "md5sum $REMOTO/$f 2>/dev/null" | cut -d' ' -f1)"
+  if [ -n "$REMOTO_MD5" ] && [ "$LOCAL_MD5" != "$REMOTO_MD5" ]; then
+    aviso "$f difere (normal se este deploy o altera)"
+    DRIFT=1
+  fi
+done
+[ "$DRIFT" = "0" ] && ok "nenhum arquivo remoto fora do esperado"
+
+# ---------------------------------------------------------------- 3. backup
+azul "3. Backup (banco + o que será trocado)"
+
+if [ "$DRY_RUN" = "1" ]; then
+  aviso "dry-run: pularia o backup .bak-v$VERSAO-$CARIMBO"
+else
+  raiz_remota "cd $REMOTO && cp logs/historico.db logs/historico.db.bak-v$VERSAO-$CARIMBO && cp -r core core.bak-v$VERSAO-$CARIMBO && cp -r web/dist web/dist.bak-v$VERSAO-$CARIMBO && cp api.py api.py.bak-v$VERSAO-$CARIMBO && cp web_server.py web_server.py.bak-v$VERSAO-$CARIMBO"
+  MD5_BANCO="$(remoto "md5sum $REMOTO/logs/historico.db $REMOTO/logs/historico.db.bak-v$VERSAO-$CARIMBO" | awk '{print $1}' | uniq | wc -l | tr -d ' ')"
+  [ "$MD5_BANCO" = "1" ] || morrer "a cópia do banco não bate com o original"
+  ok "backup .bak-v$VERSAO-$CARIMBO, md5 do banco conferido"
+fi
+
+# ---------------------------------------------------------------- 4. envio
+azul "4. Envio para $STAGING"
+
+ARQUIVOS_RAIZ="VERSION api.py web_server.py executor_main.py CHANGELOG.md CLAUDE.md README.md tasks.md spec.md discovery-notes.md docker-compose.yml env.example pytest.ini .gitignore requirements-api.txt requirements-core.txt requirements-dev.txt requirements-web.txt"
+
+if [ "$DRY_RUN" = "1" ]; then
+  aviso "dry-run: enviaria $(echo "$ARQUIVOS_RAIZ" | wc -w) arquivos da raiz + core/ + scripts/ + web/dist/"
+else
+  # O staging é criado SEM sudo: SFTP entra como usuário comum e não escreve
+  # em pasta de root. Custou uma queda descobrir isso.
+  remoto "rm -rf $STAGING && mkdir -p $STAGING/core $STAGING/scripts $STAGING/web"
+  ( cd "$RAIZ" && scp -q -i "$CHAVE" $ARQUIVOS_RAIZ "$SERVIDOR:$STAGING/" )
+  ( cd "$RAIZ" && scp -q -i "$CHAVE" core/*.py "$SERVIDOR:$STAGING/core/" )
+  # `scripts/*` pegaria o `__pycache__` junto e o scp para em diretório.
+  ( cd "$RAIZ" && scp -q -i "$CHAVE" scripts/*.py scripts/*.sh "$SERVIDOR:$STAGING/scripts/" )
+  ( cd "$RAIZ" && scp -q -i "$CHAVE" -r web/dist "$SERVIDOR:$STAGING/web/" )
+
+  for f in api.py core/banco.py web_server.py; do
+    LOCAL_MD5="$(md5sum "$RAIZ/$f" | cut -d' ' -f1)"
+    ENVIADO_MD5="$(remoto "md5sum $STAGING/$f" | cut -d' ' -f1)"
+    [ "$LOCAL_MD5" = "$ENVIADO_MD5" ] || morrer "$f chegou diferente do que saiu"
+  done
+  ok "arquivos no staging, md5 conferido"
+fi
+
+# ---------------------------------------------------------------- 5. instalação
+azul "5. Instalação"
+
+if [ "$DRY_RUN" = "1" ]; then
+  aviso "dry-run: copiaria do staging para $REMOTO e trocaria o web/dist"
+else
+  # Um `sudo sh -c` só, com && entre os passos: `sudo a && b` rodaria o `b`
+  # como usuário comum, que é como o core/ já ficou faltando uma vez.
+  raiz_remota "cd $REMOTO && for f in $ARQUIVOS_RAIZ; do cp $STAGING/\$f \$f; done && cp $STAGING/core/*.py core/ && mkdir -p scripts && cp $STAGING/scripts/* scripts/ && rm -rf web/dist && cp -r $STAGING/web/dist web/dist && echo $COMMIT > .commit-instalado"
+  INSTALADO="$(remoto "md5sum $REMOTO/api.py" | cut -d' ' -f1)"
+  [ "$INSTALADO" = "$(md5sum "$RAIZ/api.py" | cut -d' ' -f1)" ] || morrer "api.py não foi instalado"
+  # O bundle é o que mais some num deploy pela metade, e é o que menos grita:
+  # a tela velha continua funcionando. Conferir aqui é barato.
+  DIST_OK="$(remoto "grep -l $VERSAO $REMOTO/web/dist/assets/*.js 2>/dev/null | wc -l" | tr -d ' ')"
+  [ "$DIST_OK" -ge 1 ] || morrer "o web/dist instalado não carrega a v$VERSAO"
+  ok "instalado; bundle com a v$VERSAO; commit $COMMIT em .commit-instalado"
+fi
+
+# ---------------------------------------------------------------- 6. restart
+azul "6. Restart"
+
+if [ "$DRY_RUN" = "1" ]; then
+  aviso "dry-run: reiniciaria otrs_web e otrs_api (e o executor só com fila vazia)"
+else
+  raiz_remota "docker restart otrs_web otrs_api"
+  if [ "$FILA" = "[]" ]; then
+    raiz_remota "docker restart otrs_executor otrs_backup"
+    ok "executor e backup reiniciados (fila estava vazia)"
+  else
+    aviso "fila NÃO estava vazia — executor preservado. Reinicie depois: docker restart otrs_executor"
+  fi
+  printf '   aguardando os containers subirem'
+  for _ in $(seq 1 12); do printf '.'; sleep 5; done; echo
+fi
+
+# ---------------------------------------------------------------- 7. verificação
+azul "7. Verificação"
+
+if [ "$DRY_RUN" = "1" ]; then
+  aviso "dry-run: conferiria versão, saúde, contagens e logs"
+  echo; ok "plano completo — nada foi alterado"
+  exit 0
+fi
+
+VERSAO_DEPOIS="$(remoto "curl -s localhost:4500/api/openapi.json" | grep -o '"version":"[0-9.]*"' | head -1 | cut -d'"' -f4)"
+[ "$VERSAO_DEPOIS" = "$VERSAO" ] || morrer "a API responde v$VERSAO_DEPOIS, esperado v$VERSAO"
+ok "versão $VERSAO_DEPOIS"
+
+SAUDE="$(remoto "curl -s -o /dev/null -w '%{http_code}' localhost:4500/api/saude")"
+[ "$SAUDE" = "200" ] || aviso "/api/saude respondeu $SAUDE — veja os problemas em /api/saude"
+[ "$SAUDE" = "200" ] && ok "/api/saude 200"
+
+HISTORICO_DEPOIS="$(remoto "curl -s 'localhost:4500/api/historico?limite=500'" | grep -o chamado_pai | wc -l | tr -d ' ')"
+[ "$HISTORICO_DEPOIS" = "$HISTORICO_ANTES" ] || morrer "histórico foi de $HISTORICO_ANTES para $HISTORICO_DEPOIS — RESTAURE o backup logs/historico.db.bak-v$VERSAO-$CARIMBO"
+ok "histórico intacto: $HISTORICO_DEPOIS registros"
+
+AGENDAMENTOS_DEPOIS="$(remoto "curl -s localhost:4500/api/agendamentos" | grep -o '"id":' | wc -l | tr -d ' ')"
+[ "$AGENDAMENTOS_DEPOIS" = "$AGENDAMENTOS_ANTES" ] || aviso "agendamentos abertos: $AGENDAMENTOS_ANTES → $AGENDAMENTOS_DEPOIS"
+ok "agendamentos abertos: $AGENDAMENTOS_DEPOIS"
+
+JS_SERVIDO="$(remoto "curl -s localhost:4500/ | grep -o 'assets/[a-zA-Z0-9.-]*\.js' | head -1")"
+BUNDLE_SERVIDO="$(remoto "curl -s localhost:4500/$JS_SERVIDO | grep -c $VERSAO" || echo 0)"
+[ "$BUNDLE_SERVIDO" -ge 1 ] || morrer "o bundle servido ($JS_SERVIDO) não carrega a v$VERSAO — a tela vai acusar 'bundle desatualizado'"
+ok "bundle servido é o da v$VERSAO"
+
+ERROS="$(remoto "for c in otrs_api otrs_web otrs_executor otrs_backup; do docker logs --since 5m \$c 2>&1 | grep -iE 'traceback|modulenotfound|importerror|no space'; done" | head -5 || true)"
+if [ -n "$ERROS" ]; then
+  aviso "os logs têm erro:"; echo "$ERROS"
+else
+  ok "logs sem traceback/ModuleNotFound/no space"
+fi
+
+azul "Pronto — v$VERSAO no ar (de v$VERSAO_ANTES)"
+echo "   Abra http://10.10.10.10:4500 e confira as 5 abas: o 200 não prova que a tela renderiza."
+echo "   Rollback: os arquivos .bak-v$VERSAO-$CARIMBO estão em $REMOTO"

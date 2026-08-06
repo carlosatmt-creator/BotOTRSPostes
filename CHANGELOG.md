@@ -5,6 +5,22 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.38.0] — 2026-08-06 — versão num lugar só, retenção do histórico e deploy versionado
+
+### Adicionado
+- **`scripts/deploy.sh`**, com `--dry-run`. O runbook estava no `CLAUDE.md` e era remontado à mão a cada subida — passo que se digita é passo que se esquece. O script aborta se houver mudança não commitada, se o `web/dist` não carregar a versão do `VERSION`, se o md5 do que chegou diferir do que saiu, se a API não subir na versão esperada ou **se a contagem do histórico mudar** (aí a mensagem manda restaurar o backup que ele mesmo fez). Não guarda senha: a do `sudo` vem de `ZIMAOS_SUDO` ou é perguntada na hora.
+- **Retenção automática do histórico** (`podar_historico`, no container de backup): solicitações com mais de `OTRS_HISTORICO_MESES` (padrão **36**) vão para `historico-arquivado.jsonl` no disco dos backups e só então saem do banco.
+- **A tela denuncia bundle velho.** O `vite.config.js` carimba a versão dentro do bundle e o cabeçalho a compara com a da API; diferindo, aparece um aviso dizendo que falta enviar o `web/dist`.
+
+### Alterado
+- **A versão mora em `VERSION`, na raiz** — um arquivo, e todos leem dele: a API e o `web_server.py` (via `core.VERSAO`) e o Vite. Antes eram três lugares para editar à mão, e era exatamente essa duplicação que tornava o aviso de bundle velho impossível.
+
+### Notas técnicas
+- **Por que a poda existe, e por que 36 meses.** Não é disco: 5.000 registros dão 3,4 MB e o SQLite não sente isso. É a tela, que carrega o histórico inteiro para os contadores e os filtros valerem sobre tudo. Medido em produção em agosto/2026: **~60 solicitações por mês**, então 36 meses deixam ~2.200 no banco e o resto no arquivo morto. `OTRS_HISTORICO_MESES=0` desliga.
+- **A poda roda DEPOIS do backup do dia verificado, escreve o arquivo morto ANTES de apagar** (com `fsync`), e **nunca toca solicitação com chamado ainda `Aberto`** — tirá-la do banco a faria parar de ser consultada no OTRS, calada, que é a falha silenciosa clássica deste sistema. Carimbo de data ilegível também fica: na dúvida, não apaga. Os quatro casos têm teste.
+- **O aviso de bundle velho é conservador de propósito**: fica calado em `dev` (onde o Vite serve o código direto e "bundle" nem existe) e enquanto `/saude` não respondeu. Alarme falso em tela de operação vira ruído que ninguém mais lê — e há teste para cada um desses silêncios.
+- O `deploy.sh` grava o commit instalado em `.commit-instalado`, no servidor. É o que faltava para a conferência de drift comparar contra o commit certo em vez de um palpite.
+
 ## [1.37.0] — 2026-08-06 — o CI passa a enxergar o front
 
 ### Adicionado

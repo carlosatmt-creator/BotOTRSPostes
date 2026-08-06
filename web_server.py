@@ -33,7 +33,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from core import BASE_DIR, configurar_logging
+from core import BASE_DIR, VERSAO, configurar_logging
 
 configurar_logging(console=True)
 logger = logging.getLogger(__name__)
@@ -44,7 +44,7 @@ DIST = os.path.join(BASE_DIR, "web", "dist")
 app = FastAPI(
     title="BotOTRSPostes — front",
     description="Serve o React e faz proxy para a API interna.",
-    version="1.37.0",
+    version=VERSAO,
 )
 
 

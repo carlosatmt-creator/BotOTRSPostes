@@ -64,7 +64,9 @@ Dados de apoio:
 - `logs/historico.db` — SQLite com os chamados abertos (data, assunto, chamado pai/filho e o status de cada um). Fica em `logs/` de propósito, pois essa pasta é volume persistente no Docker. O schema evolui por `ALTER TABLE` condicional em `_conexao_historico()` — para acrescentar coluna, basta declará-la em `_COLUNAS_STATUS`; nunca recrie a tabela, há dados de produção nela.
 - `logs/historico.db` guarda **também** a tabela `agendamentos` (chamados marcados para criar depois), aberta por `_conexao_agendamentos()`. São helpers separados de propósito: as tabelas são independentes e não vale mexer numa função que já roda com dados reais.
 - **Por que SQLite, e quando revisar**: ~50 KB, ~73 registros, três processos (front, executor, API) escrevendo no mesmo arquivo e **zero** `database is locked` até hoje — as conexões são curtas e o robô só toca o banco depois do Selenium, não durante. Postgres passaria a valer com múltiplas instâncias da aplicação, muitos usuários simultâneos, ou se o banco ficar em máquina diferente da aplicação (SQLite sobre filesystem de rede é ruim de verdade).
+- **A versão mora no arquivo `VERSION`, na raiz, e todo mundo lê de lá**: a API e o `web_server.py` (via `core.VERSAO`) e o `vite.config.js`, que a carimba dentro do bundle. É o que permite a tela comparar a versão do BUNDLE com a da API e denunciar o deploy que esqueceu o `npm run build` — antes disso o cabeçalho mostrava a versão da API e parecia certo com o front velho na tela. Bumpar versão é editar **um** arquivo.
 - **O backup do banco é automático desde a v1.36.0**: o container `otrs_backup` roda `scripts/backup_historico.py --laco`, que copia por `sqlite3.Connection.backup()` (não `cp`), **confere a cópia** (`integrity_check` + contagem) e só então rotaciona, guardando 14 dias em `/media/HDD-Storage/backups/otrs-bot` — **outro disco físico**, porque backup no mesmo NVMe não cobre o disco morrer. Se a verificação falhar, a rotação **não** roda: apagar backup bom para dar lugar a arquivo ruim é o pior desfecho possível. Nada de cron no host: a raiz do ZimaOS é imutável e uma entrada em `/etc/cron.d` some numa atualização.
+- **A retenção do histórico roda DEPOIS do backup verificado, e arquiva antes de apagar** (`podar_historico`): solicitações com mais de `OTRS_HISTORICO_MESES` (padrão 36) vão para `historico-arquivado.jsonl` no disco dos backups e só então saem do banco. Duas regras que não podem cair: **nunca poda solicitação com chamado ainda `Aberto`** (o executor deixaria de consultá-la no OTRS, calado) e **carimbo de data ilegível fica no banco** — na dúvida, não apaga. O motivo da poda não é disco (5.000 registros dão 3,4 MB): é a tela, que carrega o histórico inteiro para os contadores valerem sobre tudo. Medido em agosto/2026: ~60 solicitações por mês.
 - **Não ligue `journal_mode=WAL` sem trocar o backup junto.** WAL faz leitor não travar com escritor, o que é tentador com três processos — mas aí `cp historico.db` **deixa de ser backup completo**, porque dados confirmados podem estar no arquivo `-wal` ainda não integrado. E é exatamente assim que o procedimento de deploy faz backup. Se um dia o WAL for necessário, troque o backup para `sqlite3 .backup` ou `VACUUM INTO` na mesma mudança.
 - **Migração de schema**: para acrescentar coluna, declare em `_COLUNAS_STATUS` (chamados) ou `_COLUNAS_AGENDAMENTOS` (agendamentos) — `_garantir_colunas()` faz o `ALTER TABLE ADD COLUMN` condicional a cada conexão. Nada de Alembic: ele traz o SQLAlchemy junto e, no SQLite, contorna os limites do `ALTER` **recriando a tabela**, que é justamente o proibido aqui. O mecanismo só sabe ACRESCENTAR — renomear/remover/mudar tipo é operação manual, com backup do `.db` antes.
 - `agendamentos_anexos/` — anexos dos agendamentos. Fica **fora** de `temp_uploads/` porque aquele é varrido a cada 24h.
@@ -130,7 +132,16 @@ Os três leem o mesmo `logs/historico.db` e só um deles executa. Mesmo assim, t
 
 O diretório `/DATA/AppData/otrs-bot` é **bind mount** de `/app` no container (confirmado nos dois sentidos): copiar para o host já basta, o `docker cp` é redundante.
 
-Processo de deploy que funciona (sem rebuild):
+**O deploy é um script versionado: `scripts/deploy.sh`.** Roda na máquina de desenvolvimento, não no servidor:
+
+```bash
+scripts/deploy.sh --dry-run   # mostra o plano inteiro sem mudar nada
+scripts/deploy.sh             # sobe
+```
+
+Ele aborta se houver mudança não commitada, se o `web/dist` não carregar a versão do `VERSION`, se o md5 do que chegou diferir do que saiu, se a API não subir na versão esperada ou **se a contagem do histórico mudar** — nesse último caso a mensagem manda restaurar o backup, que ele fez no passo 3. A senha do `sudo` vem de `ZIMAOS_SUDO` ou é perguntada; nunca fica no arquivo. Ao instalar, grava o commit em `.commit-instalado`.
+
+O que o script faz, e é o mesmo runbook que era remontado à mão:
 1. `df -h /DATA` — o disco já encheu por causa de log verboso.
 2. **Registrar o estado ANTES**: contagem do histórico, agendamentos abertos, versão. É o que transforma "parece que subiu" em verificação.
 3. Backup do banco **e** dos arquivos que serão trocados (`.bak-<motivo>-<carimbo>`), conferindo o md5 da cópia do `.db`.
@@ -139,6 +150,8 @@ Processo de deploy que funciona (sem rebuild):
 6. `docker restart otrs_web otrs_api` — e `otrs_executor` só com a fila vazia (`GET /api/execucoes`), senão o restart mata um Selenium em voo.
 7. **Abrir a página** (não só `curl`) — ver convenção 14: o 200 sozinho não prova que a API respondeu nem que o executor subiu.
 8. Verificar: **contagem do histórico igual à do passo 2**, as 5 abas sem exceção, versão em `/api/openapi.json`, logs sem `traceback`/`ModuleNotFound`/`no space`.
+
+O passo 7 é o único que o script **não** faz por você — ele imprime o lembrete com a URL. Abrir a página continua sendo obrigatório: o 200 não prova que a tela renderiza.
 
 ### Armadilhas de shell no deploy (custaram uma queda)
 

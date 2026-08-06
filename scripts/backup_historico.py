@@ -43,9 +43,20 @@ DESTINO = os.getenv("OTRS_BACKUP_DESTINO", "/backups")
 MANTER = int(os.getenv("OTRS_BACKUP_MANTER", "14"))
 INTERVALO_H = int(os.getenv("OTRS_BACKUP_INTERVALO_H", "24"))
 
+# Retenção do histórico. 36 meses medindo o volume real de agosto/2026: ~60
+# solicitações por mês, ou seja, o banco guarda ~2.200 e o arquivo morto fica
+# com o resto. NÃO é para economizar disco — 5.000 registros dão 3,4 MB, e
+# SQLite não sente isso: é para a tela, que carrega o histórico inteiro para os
+# contadores e os filtros valerem sobre tudo.
+#
+# `0` desliga a poda. Quem aumentar o número não perde nada; quem diminuir
+# também não, porque nada é apagado sem antes ir para o arquivo morto.
+HISTORICO_MESES = int(os.getenv("OTRS_HISTORICO_MESES", "36"))
+
 PREFIXO = "historico-"
 SUFIXO = ".db"
 MARCADOR = "ultimo-backup.json"
+ARQUIVO_MORTO = "historico-arquivado.jsonl"
 
 
 def _agora():
@@ -99,6 +110,76 @@ def rotacionar(destino_dir, manter):
     return len(sobrando)
 
 
+def _data_do_registro(data_criacao):
+    """`31/07/2026 09:12:00` → date. Devolve None se o carimbo não servir.
+
+    O histórico grava a data em formato de EXIBIÇÃO. Comparar como texto daria
+    errado ("31/07" > "04/08"), então a conversão é linha a linha — a mesma
+    razão de `verificacao_mais_recente()` fazer assim no núcleo.
+    """
+    try:
+        return datetime.strptime((data_criacao or "").strip()[:10], "%d/%m/%Y").date()
+    except ValueError:
+        return None
+
+
+def podar_historico(origem, destino_dir, meses=HISTORICO_MESES):
+    """Move solicitações antigas do banco para um arquivo morto em JSONL.
+
+    Três regras, e cada uma existe por um motivo:
+
+    - **Roda depois de um backup verificado**, nunca antes. Apagar linha sem ter
+      a cópia do dia conferida é apostar.
+    - **Escreve o arquivo morto ANTES de apagar**, com `flush` + `fsync`. O
+      JSONL fica no disco dos backups e é `append`: nada some, nem numa queda
+      no meio da operação (no pior caso um registro aparece duas vezes lá).
+    - **Nunca poda solicitação com chamado ainda ABERTO**, por mais velha que
+      seja. Um chamado aberto continua sendo consultado no OTRS pelo executor;
+      tirá-lo do banco o faria parar de ser verificado calado — que é
+      exatamente o tipo de falha silenciosa que este projeto evita.
+
+    Devolve o número de solicitações arquivadas.
+    """
+    if meses <= 0:
+        return 0
+
+    limite = _agora().date() - timedelta(days=int(meses * 30.44))
+    conn = sqlite3.connect(origem)
+    try:
+        conn.row_factory = sqlite3.Row
+        candidatos = [
+            dict(linha) for linha in conn.execute(
+                "SELECT rowid AS _rowid, * FROM chamados"
+                " WHERE COALESCE(status_pai,'') != 'Aberto'"
+                "   AND COALESCE(status_filho,'') != 'Aberto'"
+            )
+        ]
+        velhos = []
+        for reg in candidatos:
+            data = _data_do_registro(reg.get("data_criacao"))
+            # Carimbo ilegível fica no banco: na dúvida, não apaga.
+            if data is not None and data < limite:
+                velhos.append(reg)
+        if not velhos:
+            return 0
+
+        caminho = os.path.join(destino_dir, ARQUIVO_MORTO)
+        with open(caminho, "a", encoding="utf-8") as fh:
+            for reg in velhos:
+                registro = {k: v for k, v in reg.items() if k != "_rowid"}
+                registro["arquivado_em"] = _agora().isoformat(timespec="seconds")
+                fh.write(json.dumps(registro, ensure_ascii=False) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+
+        conn.executemany("DELETE FROM chamados WHERE rowid = ?",
+                         [(reg["_rowid"],) for reg in velhos])
+        conn.commit()
+        return len(velhos)
+    finally:
+        conn.close()
+
+
 def fazer_backup(origem=ORIGEM, destino_dir=DESTINO, manter=MANTER):
     """Um backup completo: copia, confere, rotaciona e carimba.
 
@@ -144,6 +225,14 @@ def _uma_vez():
             f"[backup] {r['arquivo']} · {r['chamados']} chamados · "
             f"{r['bytes'] / 1024:.0f} KB · {r['antigos_removidos']} antigos removidos"
         )
+        # A poda vem DEPOIS, e só com o backup do dia já verificado: se ela
+        # falhar, o pior que acontece é o banco seguir com registro velho.
+        arquivados = podar_historico(ORIGEM, DESTINO)
+        if arquivados:
+            logger.info(
+                f"[backup] {arquivados} solicitações com mais de "
+                f"{HISTORICO_MESES} meses foram para {ARQUIVO_MORTO}"
+            )
         return True
     except Exception:
         # Não propaga: no laço, uma falha de hoje não pode matar o backup de

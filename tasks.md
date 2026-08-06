@@ -256,8 +256,8 @@
 - [ ] Enviar mais de 1 imagem, se fizer sentido no fluxo
 - [ ] Checar `GET /instance/status` antes de enviar, para avisar se a instância `Bot_Whats` está desconectada
 - [ ] Se houver acesso admin ao OTRS: criar web service GenericInterface (`TicketGet`) e trocar a raspagem de tela por chamada de API na consulta de status
-- [ ] Deploy sem senha também no `sudo` (o SSH já usa chave; o `sudo` ainda recebe a senha por stdin)
+- [ ] Deploy sem senha também no `sudo` (o SSH já usa chave; o `scripts/deploy.sh` ainda passa a senha por stdin, lida de `ZIMAOS_SUDO` ou perguntada)
 - [ ] Centralizar seletores CSS e contagens de setas (`num_setas`, regionais)
-- [ ] Retenção/limpeza automática do histórico (a de `temp_uploads` saiu na v1.8.0) — a paginação da v1.33.0 resolveu a tela, não o banco crescendo
+- [x] **v1.38.0**: retenção automática do histórico — arquiva em JSONL no disco dos backups e só então apaga, com 36 meses de padrão, nunca tocando chamado ainda aberto. O motivo não era disco (5.000 registros = 3,4 MB): era a tela, que carrega tudo
 - [x] **v1.33.0**: paginação na aba Histórico do React (25/50/100/Todos) e `limite`/`deslocamento` em `GET /historico`. A tela carrega tudo em lotes de 200 e pagina só na exibição, de propósito: os contadores e os filtros valem sobre o histórico inteiro. O Streamlit ficou como estava (e saiu do repositório na v1.34.0).
 - [ ] Filtro por período (data) na aba Histórico. Não saiu com a paginação porque `data_criacao` é gravado em formato de EXIBIÇÃO (`%d/%m/%Y %H:%M:%S`), que não ordena nem compara como texto — filtrar por data exige converter linha a linha (como `verificacao_mais_recente()` já faz) ou acrescentar uma coluna ISO ao lado, e isso é decisão de schema, não de tela

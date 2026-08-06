@@ -491,3 +491,19 @@ def test_agendamento_devolve_executado_em(cliente, core, dados_validos):
 
     core._finalizar_agendamento(ag_id, core.AG_EXECUTADO, "111", "222")
     assert cliente.get(f"/agendamentos/{ag_id}").json()["executado_em"] is not None
+
+
+def test_versao_da_api_vem_do_arquivo_VERSION(cliente):
+    """Um lugar só para a versão — senão a tela compara números de origens
+    diferentes e o aviso de "bundle velho" vira alarme falso.
+
+    O `vite.config.js` lê o MESMO arquivo para carimbar o bundle.
+    """
+    import os
+
+    import api
+    raiz = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    do_arquivo = open(os.path.join(raiz, "VERSION"), encoding="utf-8").read().strip()
+
+    assert api.app.version == do_arquivo
+    assert cliente.get("/saude").json()["versao"] == do_arquivo

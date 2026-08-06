@@ -32,6 +32,7 @@ from core import (AG_EXECUTANDO, AG_PENDENTE, AnexoInvalido,
                   cancelar_agendamento, carregar_changelog,
                   carregar_notificacoes,
                   configurar_logging, criar_agendamento, diagnostico,
+                  VERSAO,
                   enfileirar_execucao,
                   atualizar_datahora_agendamento, extrair_primeiro_horario,
                   gerar_hash_senha, listar_agendamentos,
@@ -56,7 +57,7 @@ logger = logging.getLogger(__name__)
 app = FastAPI(
     title="BotOTRSPostes",
     description="Abertura e agendamento de chamados de troca de postes no OTRS.",
-    version="1.37.0",
+    version=VERSAO,
 )
 
 # Um front em React roda em outra origem (porta ou domínio diferentes), e sem

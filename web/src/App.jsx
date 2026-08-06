@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from './api.js'
+import { VERSAO_BUNDLE, bundleDesatualizado } from './versao.js'
 import Formulario from './componentes/Formulario.jsx'
 import Agendados from './componentes/Agendados.jsx'
 import Historico from './componentes/Historico.jsx'
@@ -34,6 +35,7 @@ export default function App() {
   const executor = saude?.executor
   const executorOk = !!executor?.ultimo_sinal
     && (executor.ha_segundos ?? 0) <= (executor.limite_segundos ?? 420)
+  const bundleVelho = bundleDesatualizado(VERSAO_BUNDLE, saude?.versao)
 
   return (
     <div className="pagina">
@@ -70,6 +72,15 @@ export default function App() {
         )}
         {saude && !saude.ok && saude.problemas?.length > 0 && (
           <div className="saude problemas">{saude.problemas.join(' · ')}</div>
+        )}
+        {/* O deploy que esquece o `npm run build` era invisível: a versão no
+            cabeçalho vem da API e continuava certa com o front velho na tela. */}
+        {bundleVelho && (
+          <div className="saude problemas">
+            ⚠️ Esta página é a v{VERSAO_BUNDLE} e a API é a v{saude.versao} — o
+            bundle do front não foi atualizado no último deploy. Recarregue; se
+            persistir, falta enviar o <code>web/dist</code>.
+          </div>
         )}
       </header>
 

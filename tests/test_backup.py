@@ -111,3 +111,94 @@ def test_marcador_diz_quando_foi_o_ultimo(banco, tmp_path):
     assert marcador["chamados"] == 7
     assert marcador["quando"].startswith("20")
     assert marcador["arquivo"].startswith(bkp.PREFIXO)
+
+
+# ---------------------------------------------------------------- retenção
+@pytest.fixture
+def banco_com_idades(tmp_path):
+    """Histórico com registros de várias épocas, fechados e abertos."""
+    from datetime import timedelta
+
+    caminho = tmp_path / "historico.db"
+    hoje = bkp._agora().date()
+    linhas = [
+        # (assunto, dias atrás, status_pai, status_filho)
+        ("recente fechado", 10, "Fechado", "Fechado"),
+        ("antigo fechado", 40 * 30, "Fechado", "Fechado"),
+        ("antigo ainda aberto", 40 * 30, "Fechado", "Aberto"),
+        ("antiquissimo fechado", 60 * 30, "Fechado", "Fechado"),
+    ]
+    with sqlite3.connect(caminho) as conn:
+        conn.execute(
+            "CREATE TABLE chamados (id INTEGER PRIMARY KEY, data_criacao TEXT,"
+            " assunto TEXT, chamado_pai TEXT, chamado_filho TEXT,"
+            " status_pai TEXT, status_filho TEXT)"
+        )
+        for assunto, dias, pai, filho in linhas:
+            data = (hoje - timedelta(days=dias)).strftime("%d/%m/%Y") + " 09:00:00"
+            conn.execute(
+                "INSERT INTO chamados (data_criacao, assunto, chamado_pai,"
+                " chamado_filho, status_pai, status_filho) VALUES (?,?,?,?,?,?)",
+                (data, assunto, "111", "222", pai, filho))
+    return caminho
+
+
+def _assuntos(caminho):
+    with sqlite3.connect(caminho) as conn:
+        return sorted(a for (a,) in conn.execute("SELECT assunto FROM chamados"))
+
+
+def test_poda_arquiva_antes_de_apagar(banco_com_idades, tmp_path):
+    """Nada é apagado sem estar no arquivo morto — é o que torna a poda segura."""
+    import json
+
+    destino = tmp_path / "backups"
+    destino.mkdir()
+
+    arquivados = bkp.podar_historico(str(banco_com_idades), str(destino), meses=36)
+
+    assert arquivados == 2, "os dois fechados com mais de 36 meses"
+    assert _assuntos(banco_com_idades) == ["antigo ainda aberto", "recente fechado"]
+
+    linhas = [json.loads(l) for l in
+              (destino / bkp.ARQUIVO_MORTO).read_text(encoding="utf-8").splitlines()]
+    assert sorted(l["assunto"] for l in linhas) == ["antigo fechado", "antiquissimo fechado"]
+    assert all(l["arquivado_em"] for l in linhas), "sem carimbo não dá para auditar"
+
+
+def test_poda_nunca_toca_chamado_aberto(banco_com_idades, tmp_path):
+    """Um chamado aberto some da consulta de status se sair do banco.
+
+    É falha silenciosa: ninguém percebe uma verificação que deixou de
+    acontecer. Por isso a idade sozinha nunca basta para apagar.
+    """
+    destino = tmp_path / "backups"
+    destino.mkdir()
+
+    bkp.podar_historico(str(banco_com_idades), str(destino), meses=1)
+
+    assert "antigo ainda aberto" in _assuntos(banco_com_idades)
+
+
+def test_poda_desligada_nao_apaga_nada(banco_com_idades, tmp_path):
+    destino = tmp_path / "backups"
+    destino.mkdir()
+
+    assert bkp.podar_historico(str(banco_com_idades), str(destino), meses=0) == 0
+    assert len(_assuntos(banco_com_idades)) == 4
+
+
+def test_carimbo_ilegivel_fica_no_banco(tmp_path):
+    """Na dúvida sobre a data, não apaga — o registro é insubstituível."""
+    caminho = tmp_path / "historico.db"
+    with sqlite3.connect(caminho) as conn:
+        conn.execute(
+            "CREATE TABLE chamados (id INTEGER PRIMARY KEY, data_criacao TEXT,"
+            " assunto TEXT, status_pai TEXT, status_filho TEXT)")
+        conn.execute("INSERT INTO chamados (data_criacao, assunto, status_pai,"
+                     " status_filho) VALUES ('data estranha', 'sem data', 'Fechado', 'Fechado')")
+
+    destino = tmp_path / "backups"
+    destino.mkdir()
+    assert bkp.podar_historico(str(caminho), str(destino), meses=1) == 0
+    assert _assuntos(caminho) == ["sem data"]

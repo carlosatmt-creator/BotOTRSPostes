@@ -17,6 +17,24 @@ logger = logging.getLogger(__name__)
 # Sem o `dirname` a mais, tudo passaria a apontar para dentro de core/.
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOG_DIR = os.path.join(BASE_DIR, "logs")
+
+# A versão do sistema mora num arquivo só, e todo mundo lê dele: a API, o
+# servidor do front e o `vite.config.js`, que a carimba dentro do bundle. É o
+# que permite a tela comparar a versão do BUNDLE com a da API e perceber que
+# alguém esqueceu o `npm run build` num deploy — antes disso o cabeçalho
+# mostrava a versão da API e parecia certo com o front velho na tela.
+VERSAO_PATH = os.path.join(BASE_DIR, "VERSION")
+
+def _ler_versao():
+    try:
+        with open(VERSAO_PATH, encoding="utf-8") as fh:
+            return fh.read().strip() or "0.0.0"
+    except OSError:
+        # Um deploy que esqueça o arquivo não pode derrubar a API; "0.0.0" é
+        # visivelmente errado na tela, que é o comportamento desejado.
+        return "0.0.0"
+
+VERSAO = _ler_versao()
 os.makedirs(LOG_DIR, exist_ok=True)
 
 # Carrega o .env cedo (antes do logging) só para saber se MODO_DEBUG está ligado.

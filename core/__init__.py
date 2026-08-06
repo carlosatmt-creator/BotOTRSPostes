@@ -42,7 +42,7 @@ from core.cidades import (CIDADES_JSON_PATH, CIDADES_POR_EMPRESA,
                           obter_cidades_empresa, obter_regiao_cidade,
                           salvar_cidades_por_empresa, validar_mapa_cidades)
 from core.config import (BASE_DIR, CHANGELOG_PATH, CHAVES_EDITAVEIS_PAINEL,
-                         FUSO_BRASIL, LOG_DIR,
+                         FUSO_BRASIL, LOG_DIR, VERSAO,
                          ConfigManager, agora_br, carregar_changelog,
                          configurar_logging, limpar_logs_antigos,
                          validar_config_painel)
@@ -99,6 +99,7 @@ __all__ = [
     "NOTIFICACOES_JSON_PATH", "OTRSRobot", "SERVICO_FILHO",
     "SERVICO_PAI_POR_EMPRESA", "SLA_CHAMADO", "STATUS_INTERVALO_H",
     "TAMANHO_MAXIMO_ANEXO_BYTES", "TEMP_UPLOADS_DIR", "TIPO_CHAMADO",
+    "VERSAO",
     "_finalizar_agendamento", "_painel_esta_bloqueado",
     "_registrar_tentativa_falha_painel", "_remover_anexos_agendamento",
     "_resetar_lockout_painel", "adquirir_lock_automacao",
