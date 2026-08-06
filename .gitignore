@@ -24,6 +24,11 @@ venv/
 # === Config local de máquina (Claude Code) ===
 .claude/settings.local.json
 
+# === graphify: grafo derivado do código ===
+# Regenerável com `/graphify .`; ~900 KB e contém caminhos absolutos da máquina
+# que o gerou (graphify-out/.graphify_python). Não pertence ao repositório.
+graphify-out/
+
 # === Rede de segurança contra arquivos de outras sessões nesta mesma pasta ===
 # (esta pasta de trabalho é compartilhada com outras sessões que às vezes
 #  geram planilhas/fotos que não pertencem a este projeto)
