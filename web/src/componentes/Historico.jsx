@@ -14,7 +14,7 @@ function seloAviso(resumo) {
   return `✅ ${resumo.ok}`
 }
 
-/** "há 12 min", "há 6h", "há 3 dias" — mesma escala da tela Streamlit. */
+/** "há 12 min", "há 6h", "há 3 dias" — escala grosseira, de propósito. */
 function faz(iso) {
   const minutos = (Date.now() - new Date(iso).getTime()) / 60000
   if (minutos < 90) return `há ${Math.max(0, Math.round(minutos))} min`
@@ -35,6 +35,50 @@ const LOTE_API = 200
 const MAXIMO_DE_LOTES = 50
 
 const OPCOES_POR_PAGINA = [25, 50, 100]
+
+// Colunas da planilha, na ordem em que a tabela mostra.
+const COLUNAS_PLANILHA = [
+  ['Criado em', (r) => r.data_criacao],
+  ['Assunto', (r) => r.assunto],
+  ['Chamado pai', (r) => r.chamado_pai],
+  ['Situação pai', (r) => r.status_pai],
+  ['Estado pai (OTRS)', (r) => r.estado_pai],
+  ['Chamado filho', (r) => r.chamado_filho],
+  ['Situação filho', (r) => r.status_filho],
+  ['Estado filho (OTRS)', (r) => r.estado_filho],
+  ['Avisos enviados', (r) => r.notificacoes?.ok ?? ''],
+  ['Avisos com falha', (r) => r.notificacoes?.falhas ?? ''],
+  ['Status verificado em', (r) => r.status_verificado_em],
+]
+
+/**
+ * Uma célula de CSV.
+ *
+ * O apóstrofo à frente de `= + - @` não é frescura: o Excel trata célula que
+ * começa com esses caracteres como FÓRMULA, e o assunto do chamado é texto
+ * livre digitado por quem abre a solicitação. Com o apóstrofo o Excel mostra o
+ * texto e não executa nada.
+ */
+function celula(valor) {
+  let t = valor === null || valor === undefined ? '' : String(valor)
+  if (/^[=+\-@\t\r]/.test(t)) t = `'${t}`
+  return `"${t.replace(/"/g, '""')}"`
+}
+
+/**
+ * CSV que o Excel em português abre com um duplo clique, sem assistente:
+ * separador `;` (o `,` é separador DECIMAL aqui) e BOM no começo, sem o qual
+ * ele lê UTF-8 como Latin-1 e "Divinópolis" vira "DivinÃ³polis".
+ */
+function montarCsv(registros) {
+  const linhas = [COLUNAS_PLANILHA.map(([titulo]) => celula(titulo)).join(';')]
+  for (const r of registros) {
+    linhas.push(COLUNAS_PLANILHA.map(([, ler]) => celula(ler(r))).join(';'))
+  }
+  // O BOM vai como escape, e não como o caractere invisível: assim ele
+  // sobrevive a qualquer editor ou ferramenta que "limpe" o começo do arquivo.
+  return `\uFEFF${linhas.join('\r\n')}\r\n`
+}
 
 async function carregarHistoricoInteiro() {
   const registros = []
@@ -92,7 +136,7 @@ export default function Historico() {
 
   // Enquanto há pedido em pé, consulta a cada 3s. Quando o executor atende,
   // recarrega a tabela — os status na tela mudaram. É o mesmo desenho do
-  // painel do Streamlit, e pela mesma razão: sem retorno visível o operador
+  // painel de execução, e pela mesma razão: sem retorno visível o operador
   // clica de novo, e cada clique custa uma sessão inteira do OTRS.
   useEffect(() => {
     if (!status?.pedido_pendente_em) {
@@ -106,6 +150,19 @@ export default function Historico() {
     const t = setTimeout(() => { carregar().catch(() => {}) }, 3000)
     return () => clearTimeout(t)
   }, [status, carregar])
+
+  function baixarPlanilha() {
+    const url = URL.createObjectURL(
+      new Blob([montarCsv(visiveis)], { type: 'text/csv;charset=utf-8' }),
+    )
+    const carimbo = new Date().toISOString().slice(0, 10)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `historico-chamados-${carimbo}.csv`
+    link.click()
+    // Sem o revoke o Blob fica preso na memória da aba até recarregar.
+    URL.revokeObjectURL(url)
+  }
 
   async function pedirAtualizacao() {
     definirErro(null); definirPedindo(true)
@@ -150,7 +207,7 @@ export default function Historico() {
 
   // Conta CHAMADOS, não solicitações: cada solicitação gera um pai e um filho,
   // e é por isso que abertos + fechados dá o dobro das solicitações. Contar por
-  // linha daria um número menor e diferente do que o Streamlit mostra — dois
+  // linha daria um número menor do que o banco tem — e uma tela que
   // painéis sobre o mesmo banco discordando é pior que qualquer um dos dois.
   const { abertos, fechados } = useMemo(() => {
     let abertos = 0
@@ -165,7 +222,7 @@ export default function Historico() {
   }, [registros])
 
   // Sem `{numero}` no template, a célula vira texto simples em vez de um link
-  // quebrado — é como o Streamlit trata a mesma situação.
+  // quebrado.
   const modelo = status?.url_chamado || ''
   const temLink = modelo.includes('{numero}')
 
@@ -231,10 +288,6 @@ export default function Historico() {
                  onChange={(e) => definirDetalhado(e.target.checked)} />
           Mostrar estado detalhado do OTRS
         </label>
-        <div className="dica" style={{ marginBottom: '.5rem' }}>
-          Acrescenta o texto cru do estado (“fechado com êxito”, “pendente”…), que é
-          configurável por instalação — Aberto/Fechado é uma leitura dele.
-        </div>
 
         <div className="barra-status">
           <div className="dica">
@@ -243,13 +296,20 @@ export default function Historico() {
                   <strong>{new Date(status.verificado_em).toLocaleString('pt-BR')}</strong>{' '}
                   ({faz(status.verificado_em)}).</>
               : <>Status ainda não verificado no OTRS.</>}
-            {' '}A atualização é automática a cada {status?.intervalo_horas ?? 6}h.
           </div>
-          {/* Desabilitado enquanto o pedido está em pé: é o que impede o clique
-              repetido de virar consulta repetida. */}
-          <button className="secundario" onClick={pedirAtualizacao} disabled={pedindo || !!pendente}>
-            🔄 Atualizar agora
-          </button>
+          <div className="acoes">
+            {/* Exporta o que está FILTRADO, não a página à vista: quem filtra
+                por "só abertos" e baixa espera a lista que pediu, inteira. */}
+            <button className="secundario" onClick={baixarPlanilha} disabled={!visiveis.length}
+                    title="Baixa as solicitações do filtro atual (todas as páginas)">
+              📊 Baixar planilha
+            </button>
+            {/* Desabilitado enquanto o pedido está em pé: é o que impede o clique
+                repetido de virar consulta repetida. */}
+            <button className="secundario" onClick={pedirAtualizacao} disabled={pedindo || !!pendente}>
+              🔄 Atualizar agora
+            </button>
+          </div>
         </div>
 
         {pendente && (

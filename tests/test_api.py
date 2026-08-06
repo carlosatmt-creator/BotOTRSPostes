@@ -53,6 +53,22 @@ def test_saude_responde(cliente, core):
     assert "agendamentos_abertos" in r.json()
 
 
+def test_saude_traz_o_que_o_cabecalho_precisa(cliente, core):
+    """Versão e limiares saem por aqui para não virarem número repetido no front.
+
+    O cabeçalho acende um sinal por assunto (sistema, disco, executor) e mostra
+    a versão. Se o limiar do disco fosse escrito no bundle, mudar
+    `OTRS_LIMIAR_DISCO_PCT` deixaria a tela verde com o disco estourado até
+    alguém lembrar de atualizar os dois lados.
+    """
+    core.registrar_heartbeat()
+    corpo = cliente.get("/saude").json()
+
+    assert corpo["versao"], "sem isso o cabeçalho não tem o que mostrar"
+    assert corpo["disco"]["limite_percentual"] == core.LIMIAR_DISCO_ALERTA
+    assert corpo["executor"]["limite_segundos"] > 0
+
+
 def test_cidades_lista_e_filtra(cliente):
     todas = cliente.get("/cidades").json()
     assert "OnNet" in todas and "Sempre" in todas

@@ -26,7 +26,7 @@ export default function ConfigParametros({ senhaEmTextoPuro, aoProteger }) {
       }
     }
     enviar.MODO_HEADLESS = !!config.MODO_HEADLESS
-    // Senha em branco significa MANTER, como no painel do Streamlit: mandar
+    // Senha em branco significa MANTER, como sempre foi no painel: mandar
     // vazio apagaria a credencial e o robô ficaria sem login na próxima
     // execução — erro que só apareceria longe daqui.
     if (senhaOtrs.trim()) enviar.SENHA = senhaOtrs

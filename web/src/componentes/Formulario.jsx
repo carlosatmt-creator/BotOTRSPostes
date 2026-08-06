@@ -234,7 +234,21 @@ export default function Formulario({ aoMudarAgendamentos }) {
 
         <div className="campo">
           <label htmlFor="anexos">Anexos (imagens ou PDF)</label>
-          <input id="anexos" type="file" multiple accept=".png,.jpg,.jpeg,.pdf" onChange={anexar} />
+          {/* O botão nativo do `input type=file` traz o texto do NAVEGADOR — em
+              português de Portugal vira "Escolher Ficheiros / Nenhum ficheiro
+              selecionado", e não há como traduzir isso por HTML. A saída é
+              esconder o input e usar o próprio `label` como botão: o clique no
+              label abre o seletor igual, e o texto ao lado é nosso. */}
+          <div className="upload">
+            <input id="anexos" type="file" multiple accept=".png,.jpg,.jpeg,.pdf"
+                   onChange={anexar} className="arquivo-oculto" />
+            <label htmlFor="anexos" className="botao-upload">📎 Upload</label>
+            <span className="dica">
+              {arquivos.length === 0
+                ? 'Nenhum arquivo selecionado'
+                : `${arquivos.length} arquivo${arquivos.length > 1 ? 's' : ''} selecionado${arquivos.length > 1 ? 's' : ''}`}
+            </span>
+          </div>
           <div className="dica">
             Imagens aparecem no corpo do chamado; PDFs vão como anexo. O WhatsApp leva um anexo,
             com preferência para a imagem.
@@ -269,7 +283,7 @@ export default function Formulario({ aoMudarAgendamentos }) {
         />
 
         <button className="primario" onClick={enviar} disabled={salvando || enviandoAnexo}>
-          {salvando ? 'Enviando…' : agendar ? '🗓️ Agendar chamado' : '▶ Colocar na fila'}
+          {salvando ? 'Enviando…' : agendar ? '🗓️ Agendar chamado' : '▶ Iniciar Automação'}
         </button>
       </div>
     </>

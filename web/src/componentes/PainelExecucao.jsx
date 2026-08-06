@@ -6,7 +6,7 @@ import { api } from '../api.js'
  *
  * O robô leva 2-4 minutos e roda no executor, em outro processo — a tela nunca
  * espera por ele. Aqui só lemos o estado, com polling de 2s enquanto não
- * terminar. É o mesmo desenho do painel do Streamlit, e pela mesma razão: o
+ * terminar. O desenho existe por uma razão: o
  * navegador pode ser fechado que o chamado é criado do mesmo jeito.
  */
 export default function PainelExecucao({ id, aoFechar }) {

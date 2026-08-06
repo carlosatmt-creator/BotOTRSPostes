@@ -63,14 +63,14 @@ export default function Agendados({ aoMudar }) {
   const abertos = useMemo(() => lista.filter((a) => ABERTOS.includes(a.status)), [lista])
   const encerrados = useMemo(
     // Mais recentes primeiro: o que acabou de sair interessa mais que o de
-    // duas semanas atrás. O `reversed()` do Streamlit faz o mesmo.
+    // duas semanas atrás, do mais recente para o mais antigo.
     () => lista.filter((a) => !ABERTOS.includes(a.status)).reverse(), [lista],
   )
 
   async function salvarNovaData(ag) {
     const { dia, hora } = edicao[ag.id] || {}
     const novo = new Date(`${dia}T${hora}`)
-    // Mesma checagem do Streamlit, e antes de chamar a API: o servidor também
+    // Checagem na tela, antes de chamar a API: o servidor também
     // recusa data no passado, mas dizer isso aqui é mais rápido e mais claro.
     if (novo <= new Date()) {
       definirErro('⛔ A nova data/hora precisa ser no futuro.')

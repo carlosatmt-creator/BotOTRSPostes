@@ -5,15 +5,14 @@ import ConfigCidades from './ConfigCidades.jsx'
 import ConfigNotificacoes from './ConfigNotificacoes.jsx'
 
 /**
- * Aba protegida pela senha do painel — a mesma do Streamlit.
+ * Aba protegida pela senha do painel.
  *
  * A senha vai em toda requisição de configuração, porque a API não tem sessão:
  * cada chamada se autentica sozinha. Fica em `sessionStorage`, então some ao
  * fechar a aba.
  *
- * O bloqueio de cinco tentativas é do servidor e **compartilhado** com o
- * Streamlit: errar aqui tranca lá também. É o comportamento certo, já que é a
- * mesma senha — mas vale saber antes de ficar tentando.
+ * O bloqueio de cinco tentativas é do SERVIDOR e mora em disco: vale para os
+ * dois processos que atendem HTTP, porque a senha é a mesma.
  */
 export default function Configuracoes() {
   const [liberado, definirLiberado] = useState(false)
@@ -55,10 +54,6 @@ export default function Configuracoes() {
             <label htmlFor="senha-painel">Senha de administrador:</label>
             <input id="senha-painel" type="password" value={senha} autoComplete="current-password"
                    onChange={(e) => definirSenha(e.target.value)} />
-            <div className="dica">
-              É a mesma senha do painel no Streamlit. Cinco erros bloqueiam o acesso por 15
-              minutos, nas duas interfaces.
-            </div>
           </div>
           <button className="primario" type="submit" disabled={entrando || !senha}>
             {entrando ? 'Verificando…' : '🔓 Entrar'}

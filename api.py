@@ -56,7 +56,7 @@ logger = logging.getLogger(__name__)
 app = FastAPI(
     title="BotOTRSPostes",
     description="Abertura e agendamento de chamados de troca de postes no OTRS.",
-    version="1.34.0",
+    version="1.35.0",
 )
 
 # Um front em React roda em outra origem (porta ou domínio diferentes), e sem
@@ -278,6 +278,10 @@ def saude(resposta: Response):
         resposta.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     return {
         **diag,
+        # A versão sai por aqui porque a tela já chama esta rota no arranque: é
+        # um lugar só de verdade (o `app.version`), sem número repetido no
+        # bundle do front para alguém esquecer de subir junto.
+        "versao": app.version,
         "agendamentos_abertos": len(abertos),
         "agendamentos_vencidos": len(vencidos),
     }

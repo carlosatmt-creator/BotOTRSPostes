@@ -5,6 +5,19 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.35.0] — 2026-08-06 — acabamento da interface
+
+### Adicionado
+- **Um sinal por assunto no cabeçalho**: sistema, disco e executor, cada um com a própria bolinha. Antes era uma frase só com uma bolinha — quando ficava vermelha era preciso ler o texto inteiro para saber onde olhar. Cada bolinha usa o **limiar que o servidor mandou** (`/saude` passou a devolver `disco.limite_percentual`, ao lado dos limites que `executor` e `fila` já traziam): repetir um `90` no bundle do front faria a tela ficar verde com o disco estourado no dia em que o limiar mudasse.
+- **A versão no cabeçalho**, vinda de `/saude` — é a versão da API que está no ar de verdade, não um número escrito no bundle que ficaria para trás se só o back subisse.
+- **"📊 Baixar planilha" no Histórico**: CSV com `;` e BOM, que o Excel em português abre com um duplo clique, sem assistente de importação e sem `Divinópolis` virar `DivinÃ³polis`. Exporta o que está **filtrado**, todas as páginas — quem filtra por "só abertos" e baixa espera a lista que pediu. Célula que comece com `= + - @` sai com apóstrofo na frente: o assunto é texto livre e o Excel trata isso como fórmula.
+
+### Alterado
+- O botão de anexos mostra **"📎 Upload"** e **"Nenhum arquivo selecionado"**. O texto do `input type=file` vem do NAVEGADOR (em português de Portugal, "Escolher Ficheiros / Nenhum ficheiro selecionado") e não há como traduzi-lo por HTML — a saída é esconder o input e usar o `label` como botão. Ele fica escondido por posicionamento, não por `display:none`, senão sairia da navegação por teclado.
+- **"▶ Colocar na fila" virou "▶ Iniciar Automação"**, o nome que o operador já usava.
+- O Histórico perdeu dois textos: a explicação embaixo do "Mostrar estado detalhado do OTRS" (o checkbox continua) e o "A atualização é automática a cada 6h" na linha de status.
+- Configurações perdeu a linha sobre a senha do painel do Streamlit — junto com as últimas menções a ele nos comentários do front.
+
 ## [1.34.0] — 2026-08-06 — o Streamlit sai do repositório
 
 ### Removido

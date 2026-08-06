@@ -25,18 +25,51 @@ export default function App() {
     return () => clearInterval(t)
   }, [atualizarCabecalho])
 
+  // Cada sinal usa o limiar que o SERVIDOR mandou — é o mesmo que decide o 503
+  // em `/saude`. Sem o limiar no payload, a tela ficaria verde com o disco em
+  // 95% até alguém lembrar de atualizar o número nos dois lugares.
+  const disco = saude?.disco
+  const discoOk = disco == null
+    || disco.percentual < (disco.limite_percentual ?? 90)
+  const executor = saude?.executor
+  const executorOk = !!executor?.ultimo_sinal
+    && (executor.ha_segundos ?? 0) <= (executor.limite_segundos ?? 420)
+
   return (
     <div className="pagina">
       <header>
         <h1>🔧 Solicitação de Postes</h1>
-        <div className="versao">Automação OTRS — front React (experimental)</div>
+        {/* A versão vem de `/saude`, que é a versão da API rodando de verdade —
+            não um número escrito no bundle, que ficaria para trás no dia em que
+            só o back subisse. */}
+        <div className="versao">
+          Automação OTRS{saude?.versao ? ` v${saude.versao}` : ''}
+        </div>
         {saude && (
           <div className="saude">
-            <span className={`bolinha ${saude.ok ? '' : 'ruim'}`} />
-            {saude.ok
-              ? <>sistema saudável · disco {saude.disco?.percentual}% · executor ativo</>
-              : <>{saude.problemas?.join(' · ')}</>}
+            {/* Um sinal por assunto: qual está vermelho já diz onde olhar, o
+                que a linha única não dizia. Cada limiar é o do servidor (vem
+                no próprio payload), nunca um número repetido aqui. */}
+            <span className="sinal">
+              <span className={`bolinha ${saude.ok ? '' : 'ruim'}`} />
+              {saude.ok ? 'sistema saudável' : 'sistema com problema'}
+            </span>
+            <span className="sinal" title={saude.disco
+              ? `${saude.disco.livre_gb} GB livres de ${saude.disco.total_gb} GB`
+              : ''}>
+              <span className={`bolinha ${discoOk ? '' : 'ruim'}`} />
+              disco {saude.disco?.percentual ?? '—'}%
+            </span>
+            <span className="sinal" title={saude.executor?.ultimo_sinal
+              ? `último sinal em ${new Date(saude.executor.ultimo_sinal).toLocaleString('pt-BR')}`
+              : 'o executor nunca deu sinal de vida'}>
+              <span className={`bolinha ${executorOk ? '' : 'ruim'}`} />
+              executor {executorOk ? 'ativo' : 'parado'}
+            </span>
           </div>
+        )}
+        {saude && !saude.ok && saude.problemas?.length > 0 && (
+          <div className="saude problemas">{saude.problemas.join(' · ')}</div>
         )}
       </header>
 

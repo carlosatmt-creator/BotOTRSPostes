@@ -25,7 +25,7 @@ function diaAnterior(dataObraIso) {
 /**
  * Escolha de quando criar o chamado.
  *
- * Reproduz o comportamento da tela Streamlit, que já estava afinado com o uso
+ * Reproduz o comportamento afinado com o uso
  * real: sugere **D-1 da obra na hora lida do campo Horário**, deixa os dois
  * campos editáveis e diz de onde veio a sugestão — o operador precisa saber
  * quando a hora foi um chute (texto ilegível → padrão) e quando saiu mesmo da

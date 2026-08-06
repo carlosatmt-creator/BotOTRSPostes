@@ -141,7 +141,10 @@ def diagnostico():
         "ok": not problemas,
         "problemas": problemas,
         "agora": agora_br().isoformat(timespec="seconds"),
-        "disco": disco,
+        # O limiar viaja junto, como já viajava em `executor` e `fila`: assim a
+        # tela acende o sinal pelo mesmo número que decide o 503, em vez de
+        # repetir um 90 no bundle do front e os dois passarem a discordar.
+        "disco": {**disco, "limite_percentual": LIMIAR_DISCO_ALERTA},
         "executor": {
             "ultimo_sinal": batida.isoformat(timespec="seconds") if batida else None,
             "ha_segundos": idade_s,
