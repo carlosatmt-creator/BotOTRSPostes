@@ -5,6 +5,19 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.33.0] — 2026-08-05 — paginação no Histórico
+
+### Adicionado
+- **Paginação na tabela do Histórico** (front React): 25 linhas por página por padrão, com seletor de 25/50/100/Todos, navegação anterior/próxima e a legenda "Exibindo 1–25 de 57". Filtrar, buscar ou trocar o tamanho da página volta para a primeira — a página 3 do resultado anterior não quer dizer nada no novo.
+- **`GET /historico` aceita `limite` e `deslocamento`.** O `limite` agora tem teto (1–500, padrão 200) e o `deslocamento` alcança o resto, então o teto não esconde registro nenhum. O recorte virou `LIMIT/OFFSET` em SQL, em vez de fatiar em Python a lista inteira: pedir a segunda página não lê mais o banco todo.
+
+### Notas técnicas
+- **A resposta continua sendo uma LISTA**, não um envelope com total. Trocar o formato quebraria o front por nada, e quem pagina sabe que acabou quando volta menos que o `limite` pedido.
+- **A tela carrega o histórico inteiro, em lotes de 200, e pagina só na exibição.** É decisão consciente: os contadores do topo ("🟢 Abertos", "🔴 Fechados") e os dois filtros valem sobre **tudo**, não sobre a página visível. Paginar na carga faria o contador medir o pedaço à vista — e dois painéis sobre o mesmo banco discordando é pior que qualquer um deles. O laço tem trava de 50 lotes (10.000 solicitações) e, se bater nela, a tela **diz** que a lista está cortada em vez de exibir contadores que parecem o total.
+- **O padrão de `listar_chamados_historico()` segue sendo "tudo"**, e há teste com 300 registros para garantir. `numeros_para_verificar()` varre o histórico todo; um teto padrão ali faria os chamados mais antigos pararem de ser verificados **calados**.
+- O Histórico do Streamlit ficou como estava. Ele é o caminho de rollback e está congelado desde a v1.31.0 — sem paginação lá, a tabela continua vindo inteira, que é o comportamento que já tinha.
+- Verificado com 307 registros semeados num banco local: duas requisições (`deslocamento=0` e `200`), 307 solicitações carregadas, 13 páginas, contadores em 408 abertos + 206 fechados (= 307 × 2), páginas 1–25 / 26–50 / 51–57 sem sobrepor nem pular, e os botões desabilitados nas pontas.
+
 ## [1.32.0] — 2026-08-05 — Streamlit fora do servidor, e as dependências separadas
 
 ### Alterado

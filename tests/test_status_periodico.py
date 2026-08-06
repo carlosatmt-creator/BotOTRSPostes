@@ -58,6 +58,26 @@ def test_consulta_e_grava_o_resultado(core, com_chamados, robo_consulta, executo
     assert core.verificacao_mais_recente() is not None
 
 
+def test_sem_limite_o_historico_vem_inteiro(core, com_chamados):
+    """`numeros_para_verificar()` varre o histórico TODO — e precisa continuar.
+
+    A paginação da v1.33.0 pôs `limite`/`deslocamento` em
+    `listar_chamados_historico()` para a tela do Histórico. O padrão tem que
+    seguir sendo "tudo": um teto aqui faria os chamados mais antigos pararem de
+    ser verificados calados, e ninguém olha uma consulta que não acontece.
+
+    São 300 registros de propósito. Com meia dúzia o teste passaria mesmo se
+    alguém pusesse um teto padrão de 50 ou 200 — que é justamente o engano
+    provável, já que 200 é o tamanho de lote que a tela pede.
+    """
+    for n in range(298):
+        core.salvar_chamado_historico(f"Troca de postes {n}", f"9{n:06d}", None)
+
+    assert len(core.listar_chamados_historico()) == 300
+    assert len(core.listar_chamados_historico(limite=2)) == 2
+    assert len(core.numeros_para_verificar()) == 301, "dois pais, um filho e os 298 novos"
+
+
 def test_nao_repete_antes_do_intervalo(core, com_chamados, robo_consulta, executor_mod):
     """Sem isto o executor abriria um Chrome a cada 15 segundos.
 

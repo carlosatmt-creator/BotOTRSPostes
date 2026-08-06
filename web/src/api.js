@@ -90,7 +90,11 @@ export const api = {
   cancelar: (id) => pedir(`/agendamentos/${id}`, { method: 'DELETE' }),
   executarAgora: (id) => pedir(`/agendamentos/${id}/executar`, { method: 'POST' }),
 
-  historico: (limite = 100) => pedir(`/historico?limite=${limite}`),
+  // Uma PÁGINA do histórico, da mais recente para a mais antiga. A tela pede
+  // lote por lote até vir menos que o `limite` (ver `Historico.jsx`): assim
+  // nenhuma resposta cresce sem teto e nenhum registro fica de fora.
+  historico: (limite = 200, deslocamento = 0) =>
+    pedir(`/historico?limite=${limite}&deslocamento=${deslocamento}`),
   status: () => pedir('/status'),
   // Não executa nada: grava um pedido que o executor atende no ciclo seguinte.
   atualizarStatus: () => pedir('/status/atualizar', { method: 'POST' }),

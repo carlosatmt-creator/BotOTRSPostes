@@ -85,13 +85,32 @@ def salvar_chamado_historico(assunto, chamado_pai, chamado_filho):
              "Aberto" if chamado_filho else None),
         )
 
-def listar_chamados_historico():
+def listar_chamados_historico(limite=None, deslocamento=0):
+    """Chamados do histórico, do mais recente para o mais antigo.
+
+    Sem `limite`, devolve tudo — é o que `numeros_para_verificar()` precisa, e
+    continua sendo o comportamento padrão. Com `limite`/`deslocamento`, o
+    recorte é feito em SQL e não fatiando a lista depois: pedir a segunda
+    página não pode custar ler o banco inteiro.
+
+    A ordem é por `id DESC`, então uma inserção entre duas páginas empurra os
+    registros para a frente e o item da fronteira pode repetir. Quem lê
+    página a página precisa descartar repetido pelo par (chamado, data) —
+    é o que a tela do Histórico faz.
+    """
+    sql = ("SELECT data_criacao, assunto, chamado_pai, chamado_filho, status_pai, estado_pai,"
+           " status_filho, estado_filho, status_verificado_em FROM chamados ORDER BY id DESC")
+    parametros = ()
+    if limite is not None:
+        sql += " LIMIT ? OFFSET ?"
+        parametros = (limite, deslocamento)
+    elif deslocamento:
+        # OFFSET sozinho é erro de sintaxe no SQLite; -1 é o "sem teto" dele.
+        sql += " LIMIT -1 OFFSET ?"
+        parametros = (deslocamento,)
     with _conexao_historico() as conn:
         conn.row_factory = sqlite3.Row
-        cursor = conn.execute(
-            "SELECT data_criacao, assunto, chamado_pai, chamado_filho, status_pai, estado_pai,"
-            " status_filho, estado_filho, status_verificado_em FROM chamados ORDER BY id DESC"
-        )
+        cursor = conn.execute(sql, parametros)
         return [dict(row) for row in cursor.fetchall()]
 
 def numeros_para_verificar(somente_pendentes=True):

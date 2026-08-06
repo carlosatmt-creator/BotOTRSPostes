@@ -167,6 +167,19 @@ table input, table select { width: 100%; padding: .35rem .45rem; font-size: .85r
 .barra-status .dica { margin: 0; flex: 1; min-width: 15rem; }
 table a { color: #79c0ff; }
 
+/* Rodapé da tabela do Histórico: quanto se vê, de quanto, e a navegação.
+   O `select` é estilizado à parte porque está fora de um `.campo` — lá a
+   regra manda `width: 100%`, que aqui esticaria o seletor pela barra toda. */
+.paginacao { display: flex; justify-content: space-between; align-items: center;
+             gap: .6rem .9rem; flex-wrap: wrap; margin-top: .8rem; }
+.paginacao .dica { margin: 0; white-space: nowrap; }
+.paginacao .controles { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.paginacao select {
+  padding: .3rem .4rem; font-size: .85rem; font-family: inherit;
+  background: var(--fundo); color: var(--texto);
+  border: 1px solid var(--borda); border-radius: .4rem;
+}
+
 /* Seção recolhível — o equivalente ao st.expander. */
 details.cartao > summary { cursor: pointer; font-size: .95rem; list-style: revert; }
 details.cartao > summary::marker { color: var(--texto-fraco); }

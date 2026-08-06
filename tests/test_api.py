@@ -433,6 +433,39 @@ def test_historico_traz_resumo_das_notificacoes_sem_telefone(cliente, core):
     assert "5534911111111" not in str(corpo), "número de telefone não pode sair por aqui"
 
 
+def test_historico_pagina_por_deslocamento(cliente, core):
+    """Páginas do mais recente para o mais antigo, sem sobrepor nem pular.
+
+    É o que faz a leitura em lotes da tela terminar com a lista completa: ela
+    pede o lote seguinte até vir MENOS que o limite. Se uma página repetisse ou
+    engolisse registro, o Histórico mostraria um banco que não existe.
+    """
+    for n in range(1, 6):
+        core.salvar_chamado_historico(f"Troca de postes {n}", f"pai-{n}", f"filho-{n}")
+
+    primeira = cliente.get("/historico", params={"limite": 2}).json()
+    segunda = cliente.get("/historico", params={"limite": 2, "deslocamento": 2}).json()
+    ultima = cliente.get("/historico", params={"limite": 2, "deslocamento": 4}).json()
+
+    assert [r["chamado_pai"] for r in primeira] == ["pai-5", "pai-4"]
+    assert [r["chamado_pai"] for r in segunda] == ["pai-3", "pai-2"]
+    assert [r["chamado_pai"] for r in ultima] == ["pai-1"], "menos que o limite: acabou"
+
+    # Fora da faixa devolve vazio, não erro — é como o laço da tela para.
+    assert cliente.get("/historico", params={"deslocamento": 99}).json() == []
+
+
+def test_historico_recusa_paginacao_sem_sentido(cliente):
+    """O teto do `limite` é o que impede a resposta de crescer com o banco.
+
+    Sem ele voltaria o problema que a paginação resolve, só que escondido atrás
+    de um parâmetro. Nada fica inalcançável: o resto vem por `deslocamento`.
+    """
+    assert cliente.get("/historico", params={"limite": 0}).status_code == 422
+    assert cliente.get("/historico", params={"limite": 5000}).status_code == 422
+    assert cliente.get("/historico", params={"deslocamento": -1}).status_code == 422
+
+
 def test_agendamento_devolve_executado_em(cliente, core, dados_validos):
     """A lista de encerrados mostra quando o chamado saiu, não quando estava previsto."""
     from datetime import timedelta

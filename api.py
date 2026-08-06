@@ -20,8 +20,8 @@ import os
 from datetime import date, datetime
 from typing import Optional
 
-from fastapi import (Depends, FastAPI, File, HTTPException, Header, Response,
-                     UploadFile, status)
+from fastapi import (Depends, FastAPI, File, HTTPException, Header, Query,
+                     Response, UploadFile, status)
 from pydantic import BaseModel, ConfigDict, Field
 
 from core import (AG_EXECUTANDO, AG_PENDENTE, AnexoInvalido,
@@ -56,7 +56,7 @@ logger = logging.getLogger(__name__)
 app = FastAPI(
     title="BotOTRSPostes",
     description="Abertura e agendamento de chamados de troca de postes no OTRS.",
-    version="1.32.0",
+    version="1.33.0",
 )
 
 # Um front em React roda em outra origem (porta ou domínio diferentes), e sem
@@ -372,15 +372,23 @@ def atualizar_status_agora():
 
 
 @app.get("/historico", tags=["histórico"])
-def historico(limite: int = 50):
+def historico(limite: int = Query(200, ge=1, le=500),
+              deslocamento: int = Query(0, ge=0)):
     """Chamados abertos, com o resumo das notificações de cada um.
 
     O resumo traz só CONTAGENS (`{"ok": n, "falhas": n}`), nunca o número de
     telefone — é o que a coluna "Avisado?" precisa, e mantém esta rota livre de
     autenticação. O detalhe, com os números, continua em
     `GET /notificacoes/enviadas`, que exige a senha do painel.
+
+    **Paginação** (desde a v1.33.0): `limite` tem teto porque uma resposta
+    ilimitada cresce com o banco e ninguém percebe até ficar lenta; o resto se
+    alcança com `deslocamento`, então o teto não esconde registro nenhum. A
+    resposta segue sendo uma LISTA, e não um envelope com total — mudar o
+    formato quebraria o front sem necessidade, e quem pagina sabe que acabou
+    quando volta menos que o `limite` pedido.
     """
-    registros = listar_chamados_historico()[:limite]
+    registros = listar_chamados_historico(limite=limite, deslocamento=deslocamento)
     resumo = resumo_de_notificacoes(
         [(r.get("chamado_filho") or "").strip() for r in registros
          if (r.get("chamado_filho") or "").strip()]

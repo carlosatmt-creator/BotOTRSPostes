@@ -258,5 +258,6 @@
 - [ ] Se houver acesso admin ao OTRS: criar web service GenericInterface (`TicketGet`) e trocar a raspagem de tela por chamada de API na consulta de status
 - [ ] Deploy sem senha também no `sudo` (o SSH já usa chave; o `sudo` ainda recebe a senha por stdin)
 - [ ] Centralizar seletores CSS e contagens de setas (`num_setas`, regionais)
-- [ ] Retenção/limpeza automática do histórico (a de `temp_uploads` saiu na v1.8.0)
-- [ ] Paginação e filtro por período (data) na aba Histórico, se o volume crescer muito (filtro por status e busca por texto já existem nas duas interfaces desde sempre; healthcheck e alerta de disco saíram na v1.26.0 — ver seção própria)
+- [ ] Retenção/limpeza automática do histórico (a de `temp_uploads` saiu na v1.8.0) — a paginação da v1.33.0 resolveu a tela, não o banco crescendo
+- [x] **v1.33.0**: paginação na aba Histórico do React (25/50/100/Todos) e `limite`/`deslocamento` em `GET /historico`. A tela carrega tudo em lotes de 200 e pagina só na exibição, de propósito: os contadores e os filtros valem sobre o histórico inteiro. O Streamlit ficou como estava — está congelado como rollback.
+- [ ] Filtro por período (data) na aba Histórico. Não saiu com a paginação porque `data_criacao` é gravado em formato de EXIBIÇÃO (`%d/%m/%Y %H:%M:%S`), que não ordena nem compara como texto — filtrar por data exige converter linha a linha (como `verificacao_mais_recente()` já faz) ou acrescentar uma coluna ISO ao lado, e isso é decisão de schema, não de tela

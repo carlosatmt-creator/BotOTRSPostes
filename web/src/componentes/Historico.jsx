@@ -22,6 +22,39 @@ function faz(iso) {
   return `há ${Math.round(minutos / 1440)} dias`
 }
 
+// Quanto a API devolve por pedido. NÃO é teto de nada: a tela pede o lote
+// seguinte enquanto vier lote cheio.
+//
+// Por que a tela carrega o histórico INTEIRO e pagina só na exibição: os
+// contadores do topo e os dois filtros valem sobre tudo, não sobre a página
+// visível. Paginar na carga faria "🟢 Abertos" contar só o pedaço à vista —
+// dois painéis sobre o mesmo banco discordando é pior que qualquer um deles.
+const LOTE_API = 200
+// Trava de laço: se a API algum dia ignorasse o `deslocamento`, todo lote
+// voltaria cheio e o `for` não terminaria. 50 lotes = 10.000 solicitações.
+const MAXIMO_DE_LOTES = 50
+
+const OPCOES_POR_PAGINA = [25, 50, 100]
+
+async function carregarHistoricoInteiro() {
+  const registros = []
+  const vistos = new Set()
+  let truncado = true
+  for (let lote = 0; lote < MAXIMO_DE_LOTES; lote++) {
+    const pagina = await api.historico(LOTE_API, lote * LOTE_API)
+    for (const r of pagina) {
+      // A ordem é por id decrescente: um chamado criado no meio da leitura
+      // empurra a lista e faz o registro da fronteira aparecer duas vezes.
+      const chave = `${r.chamado_pai}|${r.chamado_filho}|${r.data_criacao}`
+      if (vistos.has(chave)) continue
+      vistos.add(chave)
+      registros.push(r)
+    }
+    if (pagina.length < LOTE_API) { truncado = false; break }
+  }
+  return { registros, truncado }
+}
+
 export default function Historico() {
   const [registros, definirRegistros] = useState([])
   const [status, definirStatus] = useState(null)
@@ -32,11 +65,15 @@ export default function Historico() {
   const [pedindo, definirPedindo] = useState(false)
   const [detalhado, definirDetalhado] = useState(false)
   const [envios, definirEnvios] = useState(null)
+  const [truncado, definirTruncado] = useState(false)
+  const [porPagina, definirPorPagina] = useState('25')
+  const [pagina, definirPagina] = useState(1)
   const tinhaPedido = useRef(false)
 
   const carregar = useCallback(async () => {
-    const [h, s] = await Promise.all([api.historico(200), api.status()])
-    definirRegistros(h)
+    const [h, s] = await Promise.all([carregarHistoricoInteiro(), api.status()])
+    definirRegistros(h.registros)
+    definirTruncado(h.truncado)
     definirStatus(s)
     return s
   }, [])
@@ -93,6 +130,24 @@ export default function Historico() {
     })
   }, [registros, busca, filtro])
 
+  // Filtrar ou buscar refaz a lista inteira: a página 3 do resultado anterior
+  // não quer dizer nada no novo, e voltar para a primeira é o que qualquer
+  // tabela faz. Trocar o tamanho da página também remexe as fronteiras.
+  useEffect(() => { definirPagina(1) }, [busca, filtro, porPagina])
+
+  const porPaginaNum = porPagina === 'todos' ? Infinity : Number(porPagina)
+  const totalPaginas = Math.max(1, Math.ceil(visiveis.length / porPaginaNum))
+  // Limita na renderização, não num efeito: se a lista encolher enquanto se
+  // olha a última página (o executor fechou chamados e a tela recarregou), um
+  // efeito só corrigiria depois de um quadro com a tabela vazia na tela.
+  const paginaAtual = Math.min(pagina, totalPaginas)
+  // Com "Todos" há uma página só, e `0 * Infinity` daria NaN — daí o guarda.
+  const primeiro = Number.isFinite(porPaginaNum) ? (paginaAtual - 1) * porPaginaNum : 0
+  const naPagina = useMemo(
+    () => visiveis.slice(primeiro, primeiro + porPaginaNum),
+    [visiveis, primeiro, porPaginaNum],
+  )
+
   // Conta CHAMADOS, não solicitações: cada solicitação gera um pai e um filho,
   // e é por isso que abertos + fechados dá o dobro das solicitações. Contar por
   // linha daria um número menor e diferente do que o Streamlit mostra — dois
@@ -137,6 +192,16 @@ export default function Historico() {
   return (
     <>
       {erro && <div className="aviso erro">{erro}</div>}
+
+      {/* Nunca deve acontecer: só chega aqui se a leitura bater na trava de
+          lotes. Melhor dizer que a lista está cortada do que exibir contadores
+          que parecem o total e não são. */}
+      {truncado && (
+        <div className="aviso info">
+          ⚠️ A leitura parou nos {registros.length} registros mais recentes (trava de
+          segurança da tela). Os contadores abaixo valem só para esses.
+        </div>
+      )}
 
       <div className="metricas">
         <div className="metrica"><span className="rotulo">🟢 Abertos</span><strong>{abertos}</strong></div>
@@ -208,8 +273,8 @@ export default function Historico() {
               </tr>
             </thead>
             <tbody>
-              {visiveis.map((r, i) => (
-                <tr key={`${r.chamado_pai}-${i}`}>
+              {naPagina.map((r, i) => (
+                <tr key={`${r.chamado_pai}-${primeiro + i}`}>
                   <td className="numero">{r.data_criacao}</td>
                   <td>{r.assunto}</td>
                   <td className="numero"><Chamado numero={r.chamado_pai} situacao={r.status_pai} /></td>
@@ -226,9 +291,26 @@ export default function Historico() {
             </tbody>
           </table>
         )}
-        {visiveis.length !== registros.length && (
-          <div className="dica" style={{ marginTop: '.5rem' }}>
-            Exibindo {visiveis.length} de {registros.length} solicitações.
+        {visiveis.length > 0 && (
+          <div className="paginacao">
+            <span className="dica">
+              Exibindo {primeiro + 1}–{primeiro + naPagina.length} de {visiveis.length}
+              {visiveis.length !== registros.length && ` (filtrado de ${registros.length})`}
+              {' '}solicitaç{visiveis.length === 1 ? 'ão' : 'ões'}.
+            </span>
+            <div className="controles">
+              <label htmlFor="por-pagina" className="dica">Por página:</label>
+              <select id="por-pagina" value={porPagina}
+                      onChange={(e) => definirPorPagina(e.target.value)}>
+                {OPCOES_POR_PAGINA.map((n) => <option key={n} value={String(n)}>{n}</option>)}
+                <option value="todos">Todos</option>
+              </select>
+              <button className="secundario" disabled={paginaAtual <= 1}
+                      onClick={() => definirPagina(paginaAtual - 1)}>‹ Anterior</button>
+              <span className="dica">Página {paginaAtual} de {totalPaginas}</span>
+              <button className="secundario" disabled={paginaAtual >= totalPaginas}
+                      onClick={() => definirPagina(paginaAtual + 1)}>Próxima ›</button>
+            </div>
           </div>
         )}
       </div>
