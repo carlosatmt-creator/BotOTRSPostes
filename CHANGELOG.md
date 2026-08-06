@@ -5,6 +5,21 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.37.0] — 2026-08-06 — o CI passa a enxergar o front
+
+### Adicionado
+- **Job `front` no GitHub Actions**: `npm ci`, `npm test` e `npm run build`. Desde a v1.27.0 metade do produto é React e nenhum portão o via — o único era alguém lembrar de rodar o build na mão. Os dois passos pegam coisas diferentes: o teste cobre lógica, o build pega import quebrado, sintaxe de JSX e dependência que sumiu do `package.json` — e é ele que produz o artefato que sobe para produção, já que não há build no servidor.
+- **Os primeiros 18 testes do front** (vitest), sobre a camada de dados do Histórico: planilha, carga em lotes, filtro, contadores e paginação. Rodam em Node puro, sem navegador e sem DOM.
+
+### Alterado
+- **`web/src/historico-dados.js`**: a lógica de dados saiu do `Historico.jsx`. Não é arrumação — é o que torna a coisa testável sem subir navegador. O componente ficou só com a tela.
+
+### Notas técnicas
+- Cada teste foi conferido **quebrando o código de propósito**, como manda a regra da suíte Python. As cinco proteções mutadas e todas pegas: o apóstrofo que desarma fórmula do Excel, o BOM do CSV, o dedupe da fronteira entre lotes, a trava do laço de lotes e o guarda de `NaN` da opção "Todos" — este último é um bug real que eu tinha encontrado na mão (`(1 - 1) * Infinity` é `NaN`, e o `slice` com `NaN` esvazia a tabela com 73 registros carregados).
+- `npm ci` em vez de `npm install` no CI: falha quando o `package-lock.json` está dessincronizado do `package.json`, em vez de "consertar" calado e passar a testar um conjunto de dependências que ninguém tem.
+- Node 24 no CI — a mesma major da máquina que gera o bundle enviado ao servidor. Não se testa "várias versões" aqui: testa-se a que constrói o artefato.
+- Nada muda para quem usa: o comportamento das cinco abas é idêntico.
+
 ## [1.36.0] — 2026-08-06 — backup automático do banco
 
 ### Adicionado

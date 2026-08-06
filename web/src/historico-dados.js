@@ -1,0 +1,145 @@
+// A camada de DADOS da aba Histórico: carga em lotes, filtro, contagem,
+// fatiamento por página e a planilha. Nada aqui desenha nada.
+//
+// Vive fora do componente por um motivo prático: é a parte que dá para provar
+// com teste automatizado sem subir navegador. `Historico.jsx` fica só com a
+// tela, e estas funções ganham `historico-dados.test.js`.
+import { api } from './api.js'
+
+// Quanto a API devolve por pedido. NÃO é teto de nada: a tela pede o lote
+// seguinte enquanto vier lote cheio.
+//
+// Por que a tela carrega o histórico INTEIRO e pagina só na exibição: os
+// contadores do topo e os dois filtros valem sobre tudo, não sobre a página
+// visível. Paginar na carga faria "🟢 Abertos" contar só o pedaço à vista —
+// dois painéis sobre o mesmo banco discordando é pior que qualquer um deles.
+export const LOTE_API = 200
+
+// Trava de laço: se a API algum dia ignorasse o `deslocamento`, todo lote
+// voltaria cheio e o `for` não terminaria. 50 lotes = 10.000 solicitações.
+export const MAXIMO_DE_LOTES = 50
+
+export const OPCOES_POR_PAGINA = [25, 50, 100]
+
+// Colunas da planilha, na ordem em que a tabela mostra.
+export const COLUNAS_PLANILHA = [
+  ['Criado em', (r) => r.data_criacao],
+  ['Assunto', (r) => r.assunto],
+  ['Chamado pai', (r) => r.chamado_pai],
+  ['Situação pai', (r) => r.status_pai],
+  ['Estado pai (OTRS)', (r) => r.estado_pai],
+  ['Chamado filho', (r) => r.chamado_filho],
+  ['Situação filho', (r) => r.status_filho],
+  ['Estado filho (OTRS)', (r) => r.estado_filho],
+  ['Avisos enviados', (r) => r.notificacoes?.ok ?? ''],
+  ['Avisos com falha', (r) => r.notificacoes?.falhas ?? ''],
+  ['Status verificado em', (r) => r.status_verificado_em],
+]
+
+/**
+ * Uma célula de CSV.
+ *
+ * O apóstrofo à frente de `= + - @` não é frescura: o Excel trata célula que
+ * começa com esses caracteres como FÓRMULA, e o assunto do chamado é texto
+ * livre digitado por quem abre a solicitação. Com o apóstrofo o Excel mostra o
+ * texto e não executa nada.
+ */
+export function celula(valor) {
+  let t = valor === null || valor === undefined ? '' : String(valor)
+  if (/^[=+\-@\t\r]/.test(t)) t = `'${t}`
+  return `"${t.replace(/"/g, '""')}"`
+}
+
+/**
+ * CSV que o Excel em português abre com um duplo clique, sem assistente:
+ * separador `;` (o `,` é separador DECIMAL aqui) e BOM no começo, sem o qual
+ * ele lê UTF-8 como Latin-1 e "Divinópolis" vira "DivinÃ³polis".
+ */
+export function montarCsv(registros) {
+  const linhas = [COLUNAS_PLANILHA.map(([titulo]) => celula(titulo)).join(';')]
+  for (const r of registros) {
+    linhas.push(COLUNAS_PLANILHA.map(([, ler]) => celula(ler(r))).join(';'))
+  }
+  // O BOM vai como escape, e não como o caractere invisível: assim ele
+  // sobrevive a qualquer editor ou ferramenta que "limpe" o começo do arquivo.
+  return `\uFEFF${linhas.join('\r\n')}\r\n`
+}
+
+/** Lê o histórico completo, lote a lote. Devolve `{registros, truncado}`. */
+export async function carregarHistoricoInteiro() {
+  const registros = []
+  const vistos = new Set()
+  let truncado = true
+  for (let lote = 0; lote < MAXIMO_DE_LOTES; lote++) {
+    const pagina = await api.historico(LOTE_API, lote * LOTE_API)
+    for (const r of pagina) {
+      // A ordem é por id decrescente: um chamado criado no meio da leitura
+      // empurra a lista e faz o registro da fronteira aparecer duas vezes.
+      const chave = `${r.chamado_pai}|${r.chamado_filho}|${r.data_criacao}`
+      if (vistos.has(chave)) continue
+      vistos.add(chave)
+      registros.push(r)
+    }
+    if (pagina.length < LOTE_API) { truncado = false; break }
+  }
+  return { registros, truncado }
+}
+
+/**
+ * Aplica os dois filtros da tela: situação e texto.
+ *
+ * "Só com chamado aberto" olha os DOIS chamados: basta um aberto para a
+ * solicitação ainda pedir atenção. "Só totalmente fechados" é o complemento
+ * exato disso — se algum dos dois estiver aberto, não entra.
+ */
+export function filtrar(registros, { busca = '', filtro = 'todos' } = {}) {
+  const termo = busca.trim().toLowerCase()
+  return registros.filter((r) => {
+    if (filtro === 'abertos' && r.status_pai !== 'Aberto' && r.status_filho !== 'Aberto') return false
+    if (filtro === 'fechados' && (r.status_pai === 'Aberto' || r.status_filho === 'Aberto')) return false
+    if (!termo) return true
+    return `${r.assunto} ${r.chamado_pai} ${r.chamado_filho}`.toLowerCase().includes(termo)
+  })
+}
+
+/**
+ * Conta CHAMADOS, não solicitações.
+ *
+ * Cada solicitação gera um pai e um filho, e é por isso que abertos + fechados
+ * dá o dobro das solicitações. Contar por linha daria um número menor do que o
+ * banco tem — e uma tela que discorda do banco é pior que nenhuma tela.
+ */
+export function contarChamados(registros) {
+  let abertos = 0
+  let fechados = 0
+  for (const r of registros) {
+    for (const campo of ['status_pai', 'status_filho']) {
+      if (r[campo] === 'Aberto') abertos += 1
+      else if (r[campo] === 'Fechado') fechados += 1
+    }
+  }
+  return { abertos, fechados }
+}
+
+/**
+ * A conta da paginação: quantas páginas há, qual é a válida e o que exibir.
+ *
+ * `porPagina` aceita `Infinity` (a opção "Todos"). Repare no guarda do
+ * `primeiro`: `(1 - 1) * Infinity` é **NaN**, e um NaN aqui faria o `slice`
+ * devolver lista vazia — tabela em branco com 73 registros carregados.
+ *
+ * A página é limitada aqui, e não num efeito de React: se a lista encolher
+ * enquanto se olha a última página, um efeito só corrigiria depois de um
+ * quadro com a tabela vazia na tela.
+ */
+export function fatiarPagina(visiveis, pagina, porPagina) {
+  const totalPaginas = Math.max(1, Math.ceil(visiveis.length / porPagina))
+  const paginaAtual = Math.min(Math.max(1, pagina), totalPaginas)
+  const primeiro = Number.isFinite(porPagina) ? (paginaAtual - 1) * porPagina : 0
+  return {
+    totalPaginas,
+    paginaAtual,
+    primeiro,
+    naPagina: visiveis.slice(primeiro, primeiro + porPagina),
+  }
+}

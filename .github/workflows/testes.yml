@@ -45,6 +45,43 @@ jobs:
       - name: Suíte de testes
         run: python -m pytest -q
 
+  # O front tem metade do produto desde a v1.27.0 e até a v1.37.0 nenhum portão
+  # o enxergava: o único era alguém lembrar de rodar `npm run build` na mão.
+  #
+  # São dois passos e cada um pega uma coisa diferente. Os testes cobrem a
+  # camada de dados do Histórico (planilha, carga em lotes, filtro, paginação),
+  # que é onde mora lógica de verdade. O build pega o que teste nenhum pega:
+  # import quebrado, sintaxe de JSX, dependência que sumiu do package.json — e
+  # é justamente o artefato que sobe para produção, já que não há build no
+  # servidor.
+  front:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v5
+
+      # A mesma major do Node da máquina que gera o bundle enviado ao servidor.
+      # Aqui não se testa "várias versões": testa-se a que constrói o artefato.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      # `npm ci`, não `npm install`: falha se o package-lock.json estiver
+      # dessincronizado do package.json, em vez de "consertar" calado e o CI
+      # passar a testar um conjunto de dependências que ninguém tem.
+      - name: Instalar dependências
+        run: npm ci
+
+      - name: Testes do front
+        run: npm test
+
+      - name: O bundle constrói?
+        run: npm run build
+
   # Job separado, em ambiente LIMPO, instalando exatamente o que os containers
   # instalam. Existe por causa de um incidente: ao encolher a cadeia de
   # dependências (v1.32.0), o `python-multipart` sumiu junto — vinha de carona

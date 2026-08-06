@@ -75,8 +75,11 @@ Dados de apoio:
 pip install -r requirements-dev.txt   # cadeia dos três serviços + pytest/pyflakes
 uvicorn api:app --port 4600           # a API, com o .env local
 npm run dev --prefix web              # o front em :5173, com proxy de /api para a 4600
-python -m pytest                      # suíte de testes
+python -m pytest                      # suíte do núcleo e dos pontos de entrada
+npm test --prefix web                 # suíte do front (vitest)
 ```
+
+**A lógica testável do front mora fora dos componentes.** `web/src/historico-dados.js` tem a camada de dados da aba Histórico (carga em lotes, filtro, contagem, fatiamento de página, planilha) e é o que `historico-dados.test.js` cobre, em Node puro, sem navegador. Lógica nova que valha um teste entra num módulo assim — dentro do `.jsx` ela só se prova clicando.
 
 O front em produção é o **bundle**: `npm run build` em `web/` gera `web/dist`, que sobe junto com o código. Não há build no servidor.
 
