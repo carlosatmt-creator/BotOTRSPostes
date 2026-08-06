@@ -9,8 +9,7 @@
 # v1.26.0 — `docker compose ps` mostra todos. Antes disso, `otrs_executor` e
 # `otrs_api` rodavam criados por `docker run`, sem existir em arquivo nenhum:
 # se sumissem, o comando para recriá-los só existia dentro do próprio
-# container em execução. É por isso que tudo aqui é declarado, inclusive o que
-# está desativado.
+# container em execução. É por isso que tudo aqui é declarado.
 #
 # Trocar dependência não basta reiniciar: o `pip install` roda no arranque e
 # grava na camada gravável do container, que o `docker restart` preserva. Para
@@ -20,44 +19,9 @@
 name: otrsbot
 
 services:
-    # ------------------------------------------------------------------
-    # A interface Streamlit foi REMOVIDA do servidor na v1.32.0. O container
-    # não existe mais e o `app.py` não está lá — o repositório é o backup.
-    #
-    # A receita fica aqui comentada porque perder o COMO recriar foi
-    # exatamente o problema que o `otrs_executor` e o `otrs_api` tiveram até a
-    # v1.26.0: rodavam sem existir em arquivo nenhum. Para voltar ao Streamlit:
-    #
-    #   1. copie o `app.py` e o `requirements.txt` do repositório para
-    #      /DATA/AppData/otrs-bot/ (o `requirements.txt` é quem traz o
-    #      Streamlit — o resto dos containers usa `requirements-core.txt`);
-    #   2. descomente o bloco abaixo;
-    #   3. `docker stop otrs_web && docker compose up -d main_app`.
-    #
-    # As duas não rodam juntas: disputariam a 4500.
-    #
-    # main_app:
-    #     image: cimg/python:3.11-browsers
-    #     pull_policy: never
-    #     container_name: otrs_streamlit_app
-    #     user: root
-    #     network_mode: host
-    #     working_dir: /app
-    #     volumes:
-    #         - /DATA/AppData/otrs-bot:/app
-    #     entrypoint:
-    #         - /docker-entrypoint.sh
-    #     command:
-    #         - sh
-    #         - -c
-    #         - " pip install --no-cache-dir -r requirements.txt && streamlit run app.py --server.port=4500 --server.address=0.0.0.0 --server.headless=true --browser.gatherUsageStats=false "
-    #     restart: unless-stopped
-    # ------------------------------------------------------------------
-
     # Quem realmente abre o navegador e cria os chamados. Roda em processo
     # próprio para subir junto com o container, sem depender de alguém abrir a
-    # página (ver convenção 16 no CLAUDE.md). Exige `OTRS_BOT_SEM_EXECUTOR=1`
-    # no .env, senão o Streamlit sobe um segundo executor à toa.
+    # página. É o ÚNICO lugar que executa: a API e o front só gravam pedidos.
     executor:
         image: cimg/python:3.11-browsers
         pull_policy: never

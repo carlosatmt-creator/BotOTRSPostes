@@ -262,13 +262,18 @@ def test_sem_pedido_nao_forca_nada(core, executor_mod):
 # A interface não abre navegador
 # --------------------------------------------------------------------------
 def test_a_interface_nao_instancia_mais_o_robo():
-    """Desde a v1.25.0 o `app.py` não tem uma única referência ao OTRSRobot.
+    """Nenhum ponto de entrada de interface pode citar o OTRSRobot.
 
-    Era o último ponto em que a tela dirigia o Selenium direto (a consulta de
-    status). Se alguém devolver essa chamada para lá, a aba volta a ficar presa
-    e a consulta volta a morrer quando o operador fecha o navegador.
+    A consulta de status foi o último ponto em que a tela dirigia o Selenium
+    direto. Devolver essa chamada para cá faz a requisição ficar presa por
+    minutos e o trabalho morrer se o operador fechar o navegador — quem abre
+    navegador é o executor, sempre.
+
+    Vale para os dois processos que servem HTTP hoje. Até a v1.33.0 o mesmo
+    teste mirava o `app.py`, que saiu do repositório na v1.34.0.
     """
     import os
     raiz = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    fonte = open(os.path.join(raiz, "app.py"), encoding="utf-8").read()
-    assert "OTRSRobot" not in fonte
+    for arquivo in ("api.py", "web_server.py"):
+        fonte = open(os.path.join(raiz, arquivo), encoding="utf-8").read()
+        assert "OTRSRobot" not in fonte, f"{arquivo} voltou a citar o robô"

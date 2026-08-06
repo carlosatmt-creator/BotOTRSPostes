@@ -1,11 +1,11 @@
-# O que o núcleo (`core/`) precisa — e SÓ isso.
+# O que o núcleo (`core/`) precisa — e SÓ isso. É a base das três cadeias:
+# `-api` e `-web` herdam daqui, e o executor instala este arquivo direto.
 #
-# Existe porque o `requirements.txt` carrega o Streamlit, e desde a v1.31.0 a
-# interface é o React: os containers do executor, da API e do front estavam
-# instalando Streamlit e sete pacotes que só vêm com ele (pandas, pyarrow,
-# altair, numpy…) a cada arranque, sem nunca importá-lo. Nenhum módulo do
-# núcleo importa Streamlit, e há teste que garante isso
-# (`test_ponto_de_entrada_nao_importa_streamlit`).
+# Existe porque até a v1.32.0 os três containers instalavam a lista da
+# interface antiga: sete pacotes (pandas, pyarrow, altair, numpy…) baixados a
+# cada arranque sem nunca serem importados. Nenhum módulo do núcleo conhece
+# interface, e há teste que garante isso
+# (`test_ponto_de_entrada_nao_importa_interface`).
 #
 # Versões travadas pelo mesmo motivo de sempre: uma atualização do Selenium
 # muda comportamento do robô sem aviso.

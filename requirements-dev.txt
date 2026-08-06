@@ -1,14 +1,14 @@
 # Dependências apenas de desenvolvimento/teste.
-# NÃO entram no requirements.txt: o container reinstala aquele arquivo a cada
-# restart, e não faz sentido baixar ferramenta de teste em produção.
 #
 #   pip install -r requirements-dev.txt
 #   python -m pytest
--r requirements.txt
+#
+# Herda o `requirements-web.txt`, que puxa `-api` e este puxa o `-core`: é a
+# cadeia mais completa dos três serviços, e a suíte testa os três. Nenhum
+# container instala este arquivo — não faz sentido baixar ferramenta de teste
+# em produção.
+-r requirements-web.txt
 pytest>=8.0,<9.0
-# TestClient do FastAPI (testes da api.py)
-fastapi>=0.115,<1.0
-httpx>=0.27
 # Analise estatica: acha nome indefinido em QUALQUER caminho do arquivo,
-# inclusive dentro do bloco protegido por senha, que nao da para clicar.
+# inclusive nos que nenhum teste exercita.
 pyflakes>=3.2

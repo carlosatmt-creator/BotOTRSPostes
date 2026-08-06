@@ -65,15 +65,16 @@ def painel_usa_senha_em_texto_puro(config):
     return not (config.get("SENHA_PAINEL_ADMIN_HASH") or "").strip() and bool(config.get("SENHA_PAINEL_ADMIN"))
 
 # --- BLOQUEIO DE TENTATIVAS DO PAINEL ADMIN (persistido em disco) ---
-# Usar apenas st.session_state não funciona como trava: um F5 no navegador
-# cria uma sessão nova e zera o contador. Persistindo em arquivo, o bloqueio
-# sobrevive a reloads da página e a reinícios do processo do Streamlit.
+# Contador em memória não funciona como trava: um F5 no navegador cria uma
+# sessão nova e o zera. Persistindo em arquivo, o bloqueio sobrevive a reloads
+# da página e a reinícios do processo — e vale para os dois processos que
+# atendem HTTP, porque a senha é a mesma.
 # --- TRAVA DE EXECUÇÃO ÚNICA DA AUTOMAÇÃO ---
 # Cada execução abre um Chrome inteiro. Dois operadores clicando "Iniciar" ao
 # mesmo tempo levantavam dois navegadores no servidor (que é compartilhado com
 # vários outros serviços) e ainda usavam a mesma sessão do OTRS em paralelo.
-# A trava é um arquivo porque precisa valer entre sessões diferentes do
-# Streamlit - `session_state` é por usuário e não serviria.
+# A trava é um arquivo porque precisa valer entre PROCESSOS - estado em
+# memória seria por processo e não serviria.
 AUTOMACAO_LOCK_FILE = os.path.join(LOG_DIR, ".automacao_em_andamento.json")
 # Uma execução normal leva ~2-4 min. Passou disso, presumimos que morreu (queda
 # do container, erro fatal) e liberamos - senão uma falha travaria o app para

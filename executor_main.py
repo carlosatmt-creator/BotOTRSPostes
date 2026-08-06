@@ -1,19 +1,16 @@
 """Executor de agendamentos como processo próprio.
 
-Ponto de entrada alternativo ao `app.py`: roda só o laço que dispara os
-chamados agendados, sem Streamlit nenhum.
+Roda só o laço que dispara os chamados agendados, sem servir tela nenhuma —
+e é o ÚNICO processo que abre navegador. A API e o front apenas gravam
+pedidos; quem executa é sempre este.
 
-Motivo de existir: o Streamlit só executa o `app.py` quando alguém **abre a
-página**. Depois de um restart do container, o executor embutido na interface
-fica parado até o primeiro acesso — um `curl` na porta devolve 200 sem rodar o
-script. Como processo próprio, o executor sobe junto com o container e dispara
-mesmo que ninguém entre no sistema.
+Motivo de existir: até a v1.20.0 o executor era uma thread dentro do processo
+da interface, que só rodava quando alguém **abria a página**. Depois de um
+restart do container ele ficava parado até o primeiro acesso — um `curl` na
+porta devolvia 200 sem nada disparar. Como processo próprio, sobe junto com o
+container e dispara mesmo que ninguém entre no sistema.
 
     python executor_main.py
-
-Quando este processo estiver no ar, ligue `OTRS_BOT_SEM_EXECUTOR=1` no `.env`
-para o `app.py` não subir um segundo executor. Não é perigoso ter os dois (a
-reivindicação atômica impede chamado duplicado), mas é desperdício.
 """
 import logging
 import signal

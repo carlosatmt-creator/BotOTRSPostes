@@ -294,7 +294,7 @@ def test_nao_cancela_pela_api_o_que_esta_executando(cliente, corpo_execucao, cor
 
 # ---------------------------------------------------------------- remarcar
 def test_remarcar_muda_a_data(cliente, corpo_valido, core):
-    """Paridade com a tela: remarcar era uma das três ações só do Streamlit."""
+    """Remarcar é uma das três ações que a tela precisa e a API tem de servir."""
     ag_id = cliente.post("/agendamentos", json=corpo_valido).json()["id"]
     novo = (core.agora_br() + timedelta(days=9)).replace(microsecond=0)
 

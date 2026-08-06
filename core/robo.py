@@ -44,9 +44,9 @@ def _primeiro_executavel(caminhos):
 @lru_cache(maxsize=1)
 def obter_caminho_chromedriver():
     # Cacheado por processo para não checar/baixar o driver de novo a cada
-    # clique em "Iniciar Automação" - importante em ambientes Docker/ZimaOS
-    # onde a saída de rede pode ser restrita ou lenta. Era `st.cache_resource`;
-    # `lru_cache` faz o mesmo aqui e não amarra o núcleo ao Streamlit.
+    # execução - importante em ambientes Docker/ZimaOS onde a saída de rede
+    # pode ser restrita ou lenta. O `lru_cache` faz isso sem amarrar o núcleo
+    # a nenhuma interface.
     #
     # O driver do sistema tem prioridade porque, quando existe, veio do mesmo
     # pacote do navegador e as versões batem por construção. O webdriver_manager

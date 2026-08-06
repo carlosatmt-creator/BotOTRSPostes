@@ -68,8 +68,8 @@ def salvar_notificacoes(dados):
 def validar_notificacoes(dados):
     """Confere a configuração antes de gravar. Devolve lista de erros.
 
-    Mora aqui, e não em quem chama, porque agora são dois pontos de entrada
-    gravando o mesmo arquivo (a aba do Streamlit e a API) — e a regra que mais
+    Mora aqui, e não em quem chama, porque a validação tem de valer para
+    qualquer ponto de entrada que grave o arquivo — e a regra que mais
     importa não é de formulário: uma atribuição apontando para supervisor que
     não existe mais faz a cidade deixar de notificar em silêncio.
     """

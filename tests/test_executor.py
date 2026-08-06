@@ -159,20 +159,3 @@ def test_valida_de_novo_na_hora_de_executar(core, executor_mod, agendar, robo):
     assert robo.chamadas == []
     assert core.obter_agendamento(ag_id)["status"] == core.AG_ERRO
     assert "Valida" in core.obter_agendamento(ag_id)["ultimo_erro"]
-
-
-# --------------------------------------------------------------------------
-# A thread
-# --------------------------------------------------------------------------
-def test_thread_sobe_uma_vez_so_e_e_daemon(core):
-    """Duas threads dobrariam as execuções; daemon evita segurar o processo."""
-    vivas = lambda: [t for t in threading.enumerate()
-                     if t.name == core.EXECUTOR_NOME_THREAD and t.is_alive()]
-    subir = core.iniciar_executor_agendamentos
-
-    primeira = subir(None)
-    assert len(vivas()) == 1
-    assert primeira.daemon
-
-    assert subir(None) is None, "a segunda chamada não pode subir outra thread"
-    assert len(vivas()) == 1

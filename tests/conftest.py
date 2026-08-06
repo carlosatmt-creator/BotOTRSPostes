@@ -6,8 +6,8 @@ criados e destruídos por teste, e o robô Selenium é sempre substituído por u
 dublê nos testes que precisam dele.
 
 Desde a extração do `core/`, os testes importam a lógica diretamente — sem
-passar pelo `app.py` nem pelo Streamlit. Importar `core` não tem efeito
-colateral: não cria log, não sobe thread, não escreve em disco.
+passar por nenhuma interface. Importar `core` não tem efeito colateral: não
+cria log, não sobe thread, não escreve em disco.
 """
 import os
 import sys

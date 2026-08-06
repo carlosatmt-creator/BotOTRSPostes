@@ -74,8 +74,13 @@ def test_erro_no_ciclo_nao_derruba_o_laco(core, executor_mod, monkeypatch):
     assert chamadas["n"] > 1, "o laço tem que continuar depois do erro"
 
 
-def test_ponto_de_entrada_nao_importa_streamlit():
-    """`executor_main` existe justamente para rodar sem interface."""
+def test_ponto_de_entrada_nao_importa_interface():
+    """`executor_main` existe justamente para rodar sem interface nenhuma.
+
+    Ele sobe com o container e não pode depender de servidor web de espécie
+    alguma: se um import desses aparecer aqui, o executor volta a herdar as
+    falhas da camada que só serve tela.
+    """
     import ast
     import os
 
@@ -88,7 +93,7 @@ def test_ponto_de_entrada_nao_importa_streamlit():
         elif isinstance(no, ast.ImportFrom) and no.module:
             importados.add(no.module.split(".")[0])
 
-    assert "streamlit" not in importados
+    assert not importados & {"streamlit", "fastapi", "uvicorn", "httpx"}
     assert "core" in importados
 
 
@@ -121,7 +126,7 @@ def test_logging_com_console_manda_para_stdout(tmp_path, monkeypatch, capsys):
 
 
 def test_logging_sem_console_nao_polui_a_saida(tmp_path, monkeypatch):
-    """O Streamlit já tem a própria saída; duplicar ali não ajuda ninguém."""
+    """Sem `console=True`, o log fica só no arquivo — nada de eco na saída."""
     import logging
 
     from core import config

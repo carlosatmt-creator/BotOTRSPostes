@@ -4,25 +4,26 @@
 
 ## 1. Visão geral
 
-Monólito Python (`app.py`) que combina:
-- **Frontend/servidor**: Streamlit (porta 4500 em produção).
+Núcleo Python (`core/`) servido por três processos:
+- **Interface**: React (`web/`), servido por `web_server.py` na porta 4500, que faz proxy para a API.
+- **API**: FastAPI (`api.py`) em `127.0.0.1:4600` — só grava pedidos, nunca aciona o robô.
+- **Executor**: `executor_main.py`, o único processo que abre navegador.
 - **Automação**: Selenium WebDriver dirigindo Chrome headless contra a UI do OTRS/Znuny.
 - **Persistência local**: SQLite (`logs/historico.db`) e arquivo `.env`.
 
 ```
-┌─────────────────────────────────────────────┐
-│                Streamlit UI                  │
-│  [Formulário]  [Histórico]  [Params .env]    │
-└───────────────┬─────────────────────────────┘
-                │ dados_input (dict)
-                ▼
+┌──────────────┐  /api   ┌──────────────┐
+│  React (4500)│ ──────► │ web_server   │ ──► API (127.0.0.1:4600)
+└──────────────┘         └──────────────┘          │ grava agendamento
+                                                   ▼
+                                       logs/historico.db (SQLite)
+                                                   │ reivindica
+                                                   ▼
         ┌───────────────┐   Selenium    ┌──────────────┐
         │  OTRSRobot     │ ────────────► │  OTRS/Znuny  │
         │  .executar()   │ ◄──────────── │   (web UI)   │
-        └───────┬────────┘   nº pai/filho└──────────────┘
-                │
-                ▼
-     logs/historico.db (SQLite)
+        └────────────────┘   nº pai/filho└──────────────┘
+              (executor_main.py)
 ```
 
 ## 2. Componentes
@@ -84,15 +85,14 @@ Lê e grava o `.env` preservando comentários/linhas. Chaves: `USUARIO`, `SENHA`
 
 ## 4. Configuração de execução
 
-- **Local**: `streamlit run app.py`, Chrome baixado pelo `webdriver-manager`.
+- **Local**: `uvicorn api:app --port 4600` + `npm run dev --prefix web`; Chrome baixado pelo `webdriver-manager`.
 - **Servidor**: Chrome headless (`--headless=new --no-sandbox --disable-dev-shm-usage --disable-gpu`).
 
 ## 5. Deploy / Infra
 
 - **Servidor**: ZimaOS (CasaOS) em `10.10.10.10`, pasta `/DATA/AppData/otrs-bot/` montada como `/app` no container.
-- **Container**: `otrs_streamlit_app`, imagem `cimg/python:3.11-browsers`, `network_mode: host`, porta **4500**. O `command` roda `pip install -r requirements.txt` a cada start e sobe o Streamlit.
-- **Drift conhecido**: o `Dockerfile` versionado (`python:3.11-slim`, porta 4000) **não** corresponde ao container real (criado via `docker-compose.yml`/CasaOS). O Dockerfile é legado; a fonte de verdade do deploy é o `docker-compose.yml`.
-- **Fluxo de atualização**: backup do `app.py` → `docker cp` dos arquivos → `docker restart` (sem rebuild).
+- **Containers**: `otrs_web` (4500), `otrs_api` (127.0.0.1:4600) e `otrs_executor`, todos da imagem `cimg/python:3.11-browsers`, `network_mode: host`. Cada `command` roda `pip install -r <requisitos>` a cada start — não há build.
+- **Fluxo de atualização**: backup do banco e dos arquivos → cópia para o bind mount → `docker restart`. O detalhe está no `CLAUDE.md`, que é a fonte de verdade.
 
 ## 6. Riscos e mitigações
 

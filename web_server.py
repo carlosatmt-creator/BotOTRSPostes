@@ -16,13 +16,11 @@ Por que existe, em vez de o navegador falar direto com a API:
 quando ele vem, para a aba Configurações do front funcionar. Duas coisas que
 isso implica, e que são decisão consciente:
 
-- a senha do painel passa a trafegar do navegador até aqui. É o mesmo que já
-  acontece no Streamlit, cujo campo de senha também viaja em HTTP na LAN — não
-  é exposição nova, mas continua sendo motivo para não publicar estas portas
-  fora da rede local sem TLS;
-- o bloqueio por tentativas do painel vale igual, e é **compartilhado** com o
-  Streamlit: cinco erros aqui trancam os dois. É o comportamento certo — é a
-  mesma senha, e a proteção não pode depender da porta usada.
+- a senha do painel trafega do navegador até aqui em HTTP na LAN. É motivo
+  para não publicar estas portas fora da rede local sem TLS;
+- o bloqueio por tentativas do painel é **compartilhado** com a API, porque
+  mora em disco: cinco erros trancam os dois processos. É o comportamento
+  certo — é a mesma senha, e a proteção não pode depender da porta usada.
 
 O token da API continua sendo injetado aqui e nunca chega ao navegador; os dois
 segredos têm ciclos de vida diferentes de propósito.
@@ -46,7 +44,7 @@ DIST = os.path.join(BASE_DIR, "web", "dist")
 app = FastAPI(
     title="BotOTRSPostes — front",
     description="Serve o React e faz proxy para a API interna.",
-    version="1.33.0",
+    version="1.34.0",
 )
 
 

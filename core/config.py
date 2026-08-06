@@ -1,6 +1,6 @@
 """Configuração, fuso, logging e leitura do .env.
 
-Nada aqui importa Streamlit: é o módulo que todo o resto do `core` pode usar.
+Nada aqui conhece interface: é o módulo que todo o resto do `core` pode usar.
 """
 import logging
 import os
@@ -13,7 +13,7 @@ from dotenv import load_dotenv
 logger = logging.getLogger(__name__)
 
 # Raiz do PROJETO, não da pasta `core/`: os arquivos de apoio (.env, cidades.json,
-# notificacoes.json, logs/) continuam ao lado do app.py, como sempre estiveram.
+# notificacoes.json, logs/) ficam na raiz, como sempre estiveram.
 # Sem o `dirname` a mais, tudo passaria a apontar para dentro de core/.
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOG_DIR = os.path.join(BASE_DIR, "logs")
@@ -52,17 +52,15 @@ def configurar_logging(console=False):
     """Prepara o logging do processo. Chamada pelo ponto de entrada, nunca no import.
 
     `console=True` também manda tudo para o stdout. É o que os pontos de entrada
-    que rodam como serviço (executor, API) usam: sem isso, `docker logs` mostra
-    só a saída do pip e quem opera fica sem enxergar o que o processo faz. O
-    Streamlit não precisa — ele já tem a própria saída.
+    que rodam como serviço (executor, API, front) usam: sem isso, `docker logs`
+    mostra só a saída do pip e quem opera fica sem enxergar o que o processo faz.
 
     Antes isso rodava no corpo do módulo, o que fazia qualquer `import` (teste,
     script) criar arquivo de log e apagar logs/uploads antigos como efeito
     colateral. Sendo função explícita, importar o núcleo não mexe em disco.
 
-    Continua sendo idempotente pela checagem de handlers: o Streamlit reexecuta
-    o script a cada interação, e sem isso cada rerun criava um log novo (vazio)
-    e vazava o handler anterior, nunca fechado.
+    É idempotente pela checagem de handlers: chamar duas vezes no mesmo processo
+    criaria um log novo (vazio) e vazaria o handler anterior, nunca fechado.
     """
     from core.arquivos import limpar_uploads_antigos
 
@@ -106,7 +104,7 @@ def configurar_logging(console=False):
 # FECHADA de propósito: quem escreve pela API não pode alcançar `OTRS_API_TOKEN`
 # (poderia fixar um valor conhecido e se autorizar sozinho) nem
 # `SENHA_PAINEL_ADMIN`, que gravaria a senha em texto puro e desfaria o hash.
-# Espelha exatamente o que a aba Configurações do Streamlit edita.
+# Espelha exatamente o que a aba Configurações edita.
 CHAVES_EDITAVEIS_PAINEL = {
     "USUARIO": "texto",
     "SENHA": "segredo",          # nunca é devolvido na leitura

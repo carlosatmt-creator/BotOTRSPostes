@@ -18,7 +18,7 @@ class CidadesIndisponiveis(Exception):
 # --- CARREGAMENTO DE CIDADES (arquivo externo cidades.json) ---
 # As listas de cidades por empresa ficam em cidades.json, na mesma pasta deste
 # script. Isso facilita adicionar/remover cidades sem precisar mexer no código
-# (antes eram ~100 linhas de dicionário direto no app.py).
+# (antes eram ~100 linhas de dicionário direto no código da tela).
 CIDADES_JSON_PATH = os.path.join(BASE_DIR, "cidades.json")
 
 def carregar_cidades_por_empresa():
@@ -28,8 +28,8 @@ def carregar_cidades_por_empresa():
     except FileNotFoundError:
         logger.error(f"❌ Arquivo cidades.json não encontrado em {CIDADES_JSON_PATH}")
         raise CidadesIndisponiveis(
-            "Arquivo `cidades.json` não encontrado. Ele precisa estar na mesma pasta "
-            "do `app.py`. O app não pode continuar sem essa lista de cidades."
+            "Arquivo `cidades.json` não encontrado. Ele precisa estar na raiz do "
+            "projeto. O sistema não pode continuar sem essa lista de cidades."
         )
     except json.JSONDecodeError as e:
         logger.error(f"❌ cidades.json inválido: {e}")

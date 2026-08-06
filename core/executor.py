@@ -1,8 +1,7 @@
-"""Execução dos chamados agendados: a primitiva e o laço em segundo plano."""
+"""Execução dos chamados agendados: a primitiva e o laço do executor."""
 import json
 import logging
 import os
-import threading
 import time
 from datetime import datetime, timedelta
 
@@ -27,10 +26,9 @@ logger = logging.getLogger(__name__)
 def executar_agendamento(config, ag, status_cb=None):
     """Roda o robô para um agendamento já gravado. Devolve (sucesso, pai, filho).
 
-    Deliberadamente SEM nenhum `st.*`: além do botão "criar agora", quem vai
-    chamar isto é o executor em segundo plano (etapa 3), que roda numa thread
-    sem contexto de sessão do Streamlit - qualquer chamada de UI aqui quebraria.
-    Erros são capturados e viram status no banco, nunca exceção para quem chama.
+    Deliberadamente sem nenhuma chamada de interface: quem executa isto é um
+    processo que não tem tela nenhuma. Erros são capturados e viram status no
+    banco, nunca exceção para quem chama.
     """
     def avisar(msg):
         logger.info(f"[agendamento #{ag['id']}] {msg}")
@@ -112,13 +110,10 @@ def executar_agendamento(config, ag, status_cb=None):
     finally:
         liberar_lock_automacao()
 
-# --- EXECUTOR EM SEGUNDO PLANO ---
-# Thread daemon dentro do próprio processo do Streamlit. Escolhida em vez de
-# cron/systemd porque importar este arquivo de fora dispara a UI inteira
-# (st.set_page_config, construção das abas) já no import: um agendador externo
-# exigiria antes quebrar o monólito em módulos, refatoração grande e arriscada.
-# O processo do Streamlit fica de pé continuamente (é o comando principal do
-# container), então a thread vive junto.
+# --- EXECUTOR ---
+# O laço roda como PROCESSO PRÓPRIO (`executor_main.py`, container
+# `otrs_executor`), e não como cron/systemd: assim ele sobe junto com o
+# container e não depende de ninguém abrir página nenhuma.
 #
 # O preço é depender do container estar rodando: se ele cair, nada dispara até
 # subir de novo - por isso a recuperação de vencidos no arranque. Vale conferir
@@ -128,7 +123,6 @@ def executar_agendamento(config, ag, status_cb=None):
 # irrelevante; para alguém esperando na tela o chamado começar, é uma
 # eternidade. Havendo fila, o executor não dorme entre um item e outro.
 EXECUTOR_INTERVALO_S = int(os.getenv("OTRS_EXECUTOR_INTERVALO_S", "15"))
-EXECUTOR_NOME_THREAD = "executor-agendamentos"
 
 def _ciclo_executor(config):
     """Um passo: manda para revisão o que expirou e executa o que está na hora."""
@@ -314,34 +308,13 @@ def _loop_executor(config, parar=None):
     logger.info("Executor de agendamentos encerrado.")
 
 def rodar_executor(config, parar=None):
-    """Roda o executor em PRIMEIRO PLANO — para quem é um processo próprio.
+    """Roda o executor em PRIMEIRO PLANO — o laço é o trabalho do processo.
 
-    Diferente de `iniciar_executor_agendamentos()`, que sobe uma thread dentro
-    do processo do Streamlit, aqui o laço é o trabalho principal. É o que
-    permite o executor viver fora da interface e disparar mesmo que ninguém
-    tenha aberto a página (ver convenção 16 no CLAUDE.md).
+    É a única forma de subir o executor desde a v1.34.0. Até lá existia também
+    `iniciar_executor_agendamentos()`, que o punha numa thread dentro do
+    processo da interface antiga; saiu junto com ela, porque quem dispara
+    chamado não pode depender de alguém ter aberto uma página.
     """
     destravar_execucoes_interrompidas()
     _loop_executor(config, parar=parar)
-
-def iniciar_executor_agendamentos(config):
-    """Sobe a thread do executor uma única vez por processo.
-
-    A checagem por nome de thread é o que garante o "uma vez", e vale para
-    qualquer chamador: o Streamlit reexecuta o script a cada interação, então
-    uma flag de módulo seria zerada a cada rerun. Antes isso dependia de
-    `st.cache_resource`; agora não depende de Streamlit nenhum, o que permite
-    subir o executor também de um processo próprio.
-    """
-    if any(t.name == EXECUTOR_NOME_THREAD and t.is_alive() for t in threading.enumerate()):
-        logger.info("Executor de agendamentos já estava rodando; não subi outro.")
-        return None
-
-    destravar_execucoes_interrompidas()
-
-    t = threading.Thread(
-        target=_loop_executor, args=(config,), name=EXECUTOR_NOME_THREAD, daemon=True
-    )
-    t.start()
-    return t
 

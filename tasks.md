@@ -243,7 +243,7 @@
 - [x] Rollback testado nos dois sentidos antes de confiar nele
 - [x] v1.32.0: container removido do servidor; o repositório é o backup
 - [x] `requirements-core.txt` separado — executor, API e front paravam de instalar Streamlit e 7 pacotes que nunca usaram
-- [ ] Decidir se o `app.py` sai do repositório também (hoje é o caminho de volta, e há testes que o leem)
+- [x] **v1.34.0**: o `app.py` saiu do repositório, junto com o `requirements.txt`, a thread embutida do executor e o `OTRS_BOT_SEM_EXECUTOR`. Não era mais rollback de nada — o container já não existia desde a v1.32.0 — e cada leitura do projeto pagava por 1.212 linhas mortas. Recuperável em `git show v1.33.0:app.py`
 
 ## 🔜 Backlog
 
@@ -259,5 +259,5 @@
 - [ ] Deploy sem senha também no `sudo` (o SSH já usa chave; o `sudo` ainda recebe a senha por stdin)
 - [ ] Centralizar seletores CSS e contagens de setas (`num_setas`, regionais)
 - [ ] Retenção/limpeza automática do histórico (a de `temp_uploads` saiu na v1.8.0) — a paginação da v1.33.0 resolveu a tela, não o banco crescendo
-- [x] **v1.33.0**: paginação na aba Histórico do React (25/50/100/Todos) e `limite`/`deslocamento` em `GET /historico`. A tela carrega tudo em lotes de 200 e pagina só na exibição, de propósito: os contadores e os filtros valem sobre o histórico inteiro. O Streamlit ficou como estava — está congelado como rollback.
+- [x] **v1.33.0**: paginação na aba Histórico do React (25/50/100/Todos) e `limite`/`deslocamento` em `GET /historico`. A tela carrega tudo em lotes de 200 e pagina só na exibição, de propósito: os contadores e os filtros valem sobre o histórico inteiro. O Streamlit ficou como estava (e saiu do repositório na v1.34.0).
 - [ ] Filtro por período (data) na aba Histórico. Não saiu com a paginação porque `data_criacao` é gravado em formato de EXIBIÇÃO (`%d/%m/%Y %H:%M:%S`), que não ordena nem compara como texto — filtrar por data exige converter linha a linha (como `verificacao_mais_recente()` já faz) ou acrescentar uma coluna ISO ao lado, e isso é decisão de schema, não de tela

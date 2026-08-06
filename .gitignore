@@ -18,9 +18,6 @@ __pycache__/
 .venv/
 venv/
 
-# === Streamlit ===
-.streamlit/
-
 # === Config local de máquina (Claude Code) ===
 .claude/settings.local.json
 

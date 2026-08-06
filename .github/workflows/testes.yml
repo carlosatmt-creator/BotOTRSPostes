@@ -29,7 +29,7 @@ jobs:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: |
-            requirements.txt
+            requirements-core.txt
             requirements-dev.txt
 
       - name: Instalar dependências
@@ -40,17 +40,17 @@ jobs:
       # Roda antes dos testes: nome indefinido quebra em execução, não na
       # coleta do pytest, então é o tipo de erro que passa despercebido.
       - name: Análise estática (pyflakes)
-        run: python -m pyflakes app.py api.py executor_main.py core/*.py tests/*.py
+        run: python -m pyflakes api.py executor_main.py web_server.py core/*.py tests/*.py
 
       - name: Suíte de testes
         run: python -m pytest -q
 
   # Job separado, em ambiente LIMPO, instalando exatamente o que os containers
-  # instalam. Existe por causa de um incidente: ao tirar o Streamlit da cadeia
-  # de dependências (v1.32.0), o `python-multipart` sumiu junto — ele vinha de
-  # carona — e a API entrou em loop de reinício, porque `POST /anexos` precisa
-  # dele. O job acima não pegaria: o `requirements-dev.txt` traz o Streamlit e,
-  # com ele, tudo que vinha de carona.
+  # instalam. Existe por causa de um incidente: ao encolher a cadeia de
+  # dependências (v1.32.0), o `python-multipart` sumiu junto — vinha de carona
+  # com um pacote maior — e a API entrou em loop de reinício, porque
+  # `POST /anexos` precisa dele. O job acima não pegaria: o
+  # `requirements-dev.txt` instala a cadeia inteira dos três serviços.
   #
   # A checagem é importar os pontos de entrada. Import é o que o container faz
   # ao arrancar, e é onde o FastAPI valida as dependências das rotas.
@@ -82,10 +82,15 @@ jobs:
       - name: O ponto de entrada importa sem nada faltando?
         run: python -c "import ${{ matrix.modulo }}"
 
-      - name: E o Streamlit ficou mesmo de fora?
+      # A cadeia de produção não pode ganhar peso de interface. O Streamlit
+      # está citado por nome porque foi ele que arrastou sete pacotes nunca
+      # usados até a v1.32.0 — o teste é contra a reincidência, não contra ele.
+      - name: Nenhum pacote de interface entrou de carona?
         run: |
-          if pip show streamlit > /dev/null 2>&1; then
-            echo "Streamlit voltou para ${{ matrix.requisitos }} — era o que a v1.32.0 tirou."
-            exit 1
-          fi
-          echo "ok: sem Streamlit"
+          for pacote in streamlit pandas numpy altair pyarrow; do
+            if pip show "$pacote" > /dev/null 2>&1; then
+              echo "$pacote entrou em ${{ matrix.requisitos }} — nenhum serviço usa."
+              exit 1
+            fi
+          done
+          echo "ok: só o necessário"

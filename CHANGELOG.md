@@ -5,6 +5,24 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.34.0] — 2026-08-06 — o Streamlit sai do repositório
+
+### Removido
+- **`app.py`** (1.212 linhas) e **`requirements.txt`** (a lista que só existia para instalá-lo). O container do Streamlit já não existia desde a v1.32.0, então o arquivo não era rollback de nada — era código morto que toda leitura do projeto pagava, humana ou automática. Recuperável a qualquer momento: `git show v1.33.0:app.py`.
+- **`iniciar_executor_agendamentos()`** e a constante `EXECUTOR_NOME_THREAD`. Era o executor como thread daemon **dentro do processo da interface**, desenho que existia porque o Streamlit era o único processo de pé. Desde a v1.20.0 quem roda é `executor_main.py`, em processo próprio; a função ficou sem nenhum chamador de produção, viva só por um teste.
+- **`OTRS_BOT_SEM_EXECUTOR`**, do `env.example` e da documentação. Só o `app.py` lia essa variável — ela existia para o Streamlit **não** subir um segundo executor. Deixá-la no `.env` de produção não faz mal nenhum: ninguém mais a lê.
+
+### Alterado
+- `requirements-dev.txt` herda o `requirements-web.txt` (que puxa `-api`, que puxa `-core`): é a cadeia dos três serviços, que é o que a suíte testa. Antes herdava a lista do Streamlit.
+- O teste que garantia "a interface não instancia o robô" mudou de alvo: mirava o `app.py`, agora mira `api.py` e `web_server.py` — os dois processos que servem HTTP hoje. O invariante é o mesmo: quem abre navegador é o executor, sempre.
+- O guarda de dependências no CI deixou de olhar só o Streamlit e passa a recusar `pandas`, `numpy`, `altair` e `pyarrow` também. O problema nunca foi o nome do pacote, e sim peso de interface entrando na cadeia de produção sem ninguém notar.
+- `CLAUDE.md`, `README.md` e `spec.md` reescritos onde descreviam o sistema como "monólito Streamlit". O `spec.md` ainda dizia que o `Dockerfile` versionado era o drift conhecido — ele foi removido na v1.26.0.
+
+### Notas técnicas
+- **O `CHANGELOG.md` e o `discovery-notes.md` não foram reescritos.** São registro histórico: a v1.19.0 aconteceu num sistema que tinha Streamlit, e apagar isso das entradas antigas seria falsificar o registro — inclusive o do bug de `key` de widget, que é o motivo de várias decisões atuais.
+- Suíte: 230 testes passando (o teste da thread saiu junto com a thread). `pyflakes` limpo nos três pontos de entrada, `core/` e `tests/`.
+- Nada disso muda o que roda em produção: os três containers instalam `requirements-core/-api/-web` e nenhum deles jamais importou o `app.py`.
+
 ## [1.33.0] — 2026-08-05 — paginação no Histórico
 
 ### Adicionado

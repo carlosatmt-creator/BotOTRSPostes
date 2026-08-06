@@ -2,14 +2,13 @@
 
 Importar `core` (ou qualquer submódulo) **não** deve ter efeito colateral: nada
 de escrever em disco, subir thread ou desenhar tela. Quem faz isso é o ponto de
-entrada, chamando `configurar_logging()` e `iniciar_executor_agendamentos()`
-explicitamente.
+entrada, chamando `configurar_logging()` e `rodar_executor()` explicitamente.
 
-É essa separação que permite a mesma lógica servir a interfaces diferentes: hoje
-o `app.py` (Streamlit), amanhã um executor em processo próprio ou uma API HTTP.
+É essa separação que permite a mesma lógica servir a pontos de entrada
+diferentes: o executor em processo próprio, a API HTTP e o servidor do front.
 
-O `import` abaixo é a API pública. `app.py` importa daqui, então acrescentar algo
-ao núcleo exige apenas expor o nome nesta lista.
+O `import` abaixo é a API pública. Os pontos de entrada importam daqui, então
+acrescentar algo ao núcleo exige apenas expor o nome nesta lista.
 """
 from core.arquivos import (EXTENSOES_ACEITAS, EXTENSOES_IMAGEM,
                            TAMANHO_MAXIMO_ANEXO_BYTES, TEMP_UPLOADS_DIR,
@@ -47,11 +46,11 @@ from core.config import (BASE_DIR, CHANGELOG_PATH, CHAVES_EDITAVEIS_PAINEL,
                          ConfigManager, agora_br, carregar_changelog,
                          configurar_logging, limpar_logs_antigos,
                          validar_config_painel)
-from core.executor import (EXECUTOR_INTERVALO_S, EXECUTOR_NOME_THREAD,
+from core.executor import (EXECUTOR_INTERVALO_S,
                            STATUS_INTERVALO_H, executar_agendamento,
                            pedido_de_status_pendente,
                            pedir_atualizacao_de_status,
-                           iniciar_executor_agendamentos, rodar_executor)
+                           rodar_executor)
 from core.horario import (HORARIO_AGENDAMENTO_PADRAO,
                           descrever_distancia_da_obra,
                           extrair_primeiro_horario, sugerir_agendamento)
@@ -92,7 +91,7 @@ __all__ = [
     "AnexoInvalido", "BASE_DIR", "CHANGELOG_PATH", "CHAVES_EDITAVEIS_PAINEL",
     "CIDADES_JSON_PATH", "CIDADES_POR_EMPRESA", "CLIENTE_ESPERADO",
     "CidadesIndisponiveis", "ConfigManager", "EXECUTOR_INTERVALO_S",
-    "EXECUTOR_NOME_THREAD", "EXTENSOES_ACEITAS", "EXTENSOES_IMAGEM",
+    "EXTENSOES_ACEITAS", "EXTENSOES_IMAGEM",
     "EvolutionWhatsApp", "FILA_POR_EMPRESA", "FILA_ROT_POR_REGIONAL",
     "FUSO_BRASIL", "HEARTBEAT_MAX_S", "HISTORICO_DB_PATH",
     "HORARIO_AGENDAMENTO_PADRAO", "ItemNaoEncontrado", "LIMIAR_DISCO_ALERTA",
@@ -114,7 +113,7 @@ __all__ = [
     "diagnostico", "eh_imagem", "enfileirar_execucao",
     "escolher_artigo_para_dividir", "executar_agendamento",
     "extrair_primeiro_horario", "gerar_hash_senha", "gravar_upload",
-    "iniciar_executor_agendamentos", "liberar_lock_automacao",
+    "liberar_lock_automacao",
     "limpar_anexos_agendamentos_orfaos", "limpar_logs_antigos",
     "limpar_uploads_antigos", "listar_agendamentos",
     "listar_chamados_historico", "listar_notificacoes", "marcar_para_revisao",

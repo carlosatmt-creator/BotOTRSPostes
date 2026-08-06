@@ -1,13 +1,13 @@
 # Dependências do ponto de entrada HTTP (api.py).
 #
-# Herda o `requirements-core.txt`, não o `requirements.txt`: a API importa
-# `core`, mas nunca o Streamlit. Apontar para o arquivo do Streamlit fazia o
-# container instalar sete pacotes que jamais usaria a cada arranque.
+# Herda o `requirements-core.txt`: a API importa `core` e mais nada de
+# interface. Até a v1.32.0 apontava para uma lista maior e o container
+# instalava sete pacotes que jamais usaria, a cada arranque.
 -r requirements-core.txt
 fastapi>=0.115,<1.0
 uvicorn[standard]>=0.30,<1.0
 # Exigido pelo FastAPI para ler multipart — é o que `POST /anexos` usa.
-# Vinha de carona com o Streamlit e sumiu quando ele saiu da cadeia, derrubando
+# Vinha de carona num pacote maior e sumiu quando a cadeia encolheu, derrubando
 # a API na v1.32.0. É o caso exato do aviso escrito no requirements-web.txt:
 # depender de dependência transitiva é como uma mudança alheia quebra o build.
 python-multipart>=0.0.9

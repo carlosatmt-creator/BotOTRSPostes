@@ -1,7 +1,7 @@
 """API HTTP do BotOTRSPostes (FastAPI).
 
-Terceiro ponto de entrada do sistema, ao lado do `app.py` (Streamlit) e do
-`executor_main.py`. Todos consomem o mesmo `core/`, então não existe lógica
+Um dos três pontos de entrada, ao lado do `executor_main.py` e do
+`web_server.py`. Todos consomem o mesmo `core/`, então não existe lógica
 duplicada aqui — esta camada só traduz HTTP para chamadas do núcleo.
 
     uvicorn api:app --host 127.0.0.1 --port 4600
@@ -56,7 +56,7 @@ logger = logging.getLogger(__name__)
 app = FastAPI(
     title="BotOTRSPostes",
     description="Abertura e agendamento de chamados de troca de postes no OTRS.",
-    version="1.33.0",
+    version="1.34.0",
 )
 
 # Um front em React roda em outra origem (porta ou domínio diferentes), e sem
@@ -450,8 +450,7 @@ class RemarcarAgendamento(BaseModel):
 def remarcar(ag_id: int, novo: RemarcarAgendamento):
     """Muda a data/hora de um agendamento que ainda não começou.
 
-    Existia só na interface Streamlit; sem isto um front não teria como
-    remarcar, que é uma das três ações da tela de agendados.
+    Uma das três ações da tela de agendados, junto com cancelar e antecipar.
     """
     ag = obter_agendamento(ag_id)
     if not ag:
@@ -655,7 +654,7 @@ def executar_agora(ag_id: int):
 
 
 # ============================================================== configurações
-# Espelham a aba "Configurações" do Streamlit. Exigem DOIS segredos: o
+# Servem a aba "Configurações". Exigem DOIS segredos: o
 # `X-API-Key` de sempre e o `X-Painel-Senha` — ver `exigir_senha_do_painel`.
 #
 # Fica de fora, de propósito, a atualização de status do Histórico: ela roda o
@@ -787,9 +786,9 @@ def gravar_config(novo: ConfigPainel, config: ConfigManager = Depends(exigir_sen
         "ok": True,
         "alteradas": alteradas,
         # O robô lê a configuração ao instanciar, então a próxima execução já
-        # pega o valor novo — mas o Streamlit guarda o ConfigManager na sessão.
-        "aviso": "As execuções seguintes já usam os valores novos. A aba "
-                 "Configurações do Streamlit só reflete a mudança depois de recarregar a página.",
+        # pega o valor novo — mas cada processo guarda o seu ConfigManager.
+        "aviso": "As execuções seguintes já usam os valores novos. Uma tela "
+                 "aberta antes disso só reflete a mudança depois de recarregar.",
     }
 
 
