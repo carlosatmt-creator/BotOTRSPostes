@@ -5,6 +5,18 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.41.3] — 2026-08-07 — um agendamento com erro ficava travado para sempre
+
+### Corrigido
+- **Não havia NENHUMA ação disponível para um agendamento com `erro`.** `cancelar_agendamento()` só aceitava `pendente`/`revisao`; a tela de Agendados nem desenha os botões de ação para quem já está na seção "encerrados" — é uma tabela só de leitura. Bug real em produção, encontrado logo depois da v1.41.2: o operador cadastra a cidade certinho, o agendamento antigo continua marcado como erro, e não existe botão nenhum para cancelar, tentar de novo ou dispensar — a única saída visível era esperar 24h o alarme se apagar sozinho, com o agendamento morto no banco para sempre.
+- **`AG_STATUS_CANCELAVEIS`**, guard novo e mais permissivo que `AG_STATUS_EDITAVEIS`, usado só em `cancelar_agendamento()`. Um agendamento com erro já **terminou** — `executar_agendamento()` só marca `AG_ERRO` depois que a tentativa acabou, nunca durante — então não existe execução em voo para duplicar.
+- **"🗑️ Dispensar"** na tabela de encerrados, visível só nas linhas com erro. Cancela o item (limpa anexos órfãos) e ele some da contagem de `agendamentos_com_erro` na hora — sem esperar a janela de 24h.
+
+### Notas técnicas
+- **`AG_STATUS_EDITAVEIS` (remarcar, antecipar) continua EXATAMENTE como estava — de propósito.** Um erro que aconteceu depois de criar o chamado pai deixa `chamado_pai` preenchido mesmo com `status=erro`; devolver isso para `pendente` faria o executor reivindicar de novo e abrir um **segundo** pai para a mesma solicitação. Por isso o guard de cancelar é um tipo novo (`AG_STATUS_CANCELAVEIS = AG_STATUS_EDITAVEIS + (AG_ERRO,)`), não uma ampliação do existente — cancelar nunca reivindica, então nunca tem esse risco. Há teste específico provando que remarcar/antecipar continuam recusando `erro`, com o `chamado_pai` intacto depois do cancelamento.
+- Cinco testes novos, dois deles conferidos quebrando o código de propósito nas duas direções: cancelar tem que aceitar `erro`, e remarcar/antecipar têm que continuar recusando. As duas mutações pegas.
+- Verificado visualmente: o botão aparece só nas linhas com erro, mostra o motivo da falha, e o clique dispara `DELETE /agendamentos/{id}` de verdade (confirmado pela rede, numa instância local).
+
 ## [1.41.2] — 2026-08-07 — cidade cadastrada não chegava ao executor
 
 ### Corrigido

@@ -193,7 +193,7 @@ export default function Agendados({ aoMudar }) {
               <thead>
                 <tr>
                   <th>#</th><th>Previsto para</th><th>Executado em</th><th>Cidade</th>
-                  <th>Status</th><th>Pai</th><th>Filho</th><th>Erro</th>
+                  <th>Status</th><th>Pai</th><th>Filho</th><th>Erro</th><th></th>
                 </tr>
               </thead>
               <tbody>
@@ -207,6 +207,18 @@ export default function Agendados({ aoMudar }) {
                     <td className="numero">{a.chamado_pai || '—'}</td>
                     <td className="numero">{a.chamado_filho || '—'}</td>
                     <td title={a.ultimo_erro || ''}>{(a.ultimo_erro || '').slice(0, 80) || '—'}</td>
+                    <td>
+                      {/* Um agendamento com erro TERMINOU — nada em voo, nada
+                          para duplicar. Sem isto ele ficava travado para
+                          sempre: nenhuma ação disponível na tela, contando
+                          para o alerta de "chamado não aberto" até a janela
+                          de 24h expirar sozinha. Dispensar (= cancelar) some
+                          com ele da contagem na hora, sem esperar. */}
+                      {a.status === 'erro' && (
+                        <button className="secundario perigo"
+                                onClick={() => agir(api.cancelar, a.id)}>🗑️ Dispensar</button>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>

@@ -283,6 +283,65 @@ def test_cancela_normalmente_o_que_ainda_nao_comecou(core, dados_validos):
 
 
 # --------------------------------------------------------------------------
+# Dispensar um agendamento com erro (v1.41.3)
+# --------------------------------------------------------------------------
+def test_cancela_agendamento_com_erro(core, dados_validos, anexo, anexos_dir):
+    """Erro é TERMINAL — nada em voo, nada para duplicar.
+
+    Sem isto, um agendamento que falhasse (cidade não cadastrada, por
+    exemplo) ficava travado para sempre: nenhuma ação disponível na tela.
+    """
+    ag_id, _ = _cria(core, dados_validos, anexos=[anexo])
+    guardado = os.path.join(anexos_dir, "foto_local.png")
+    core._finalizar_agendamento(ag_id, core.AG_ERRO, erro="Validação: cidade inexistente")
+
+    assert core.cancelar_agendamento(ag_id) is True
+    assert core.obter_agendamento(ag_id)["status"] == core.AG_CANCELADO
+    assert not os.path.exists(guardado), "dispensar também limpa o anexo órfão"
+
+
+def test_cancelar_erro_com_pai_ja_criado_nao_mexe_no_chamado(core, dados_validos):
+    """Falha DEPOIS de criar o pai: `chamado_pai` fica preenchido mesmo com
+    status=erro (é o caso de 'Falhou após criar o chamado pai'). Cancelar não
+    pode fingir que o pai não existe nem tentar desfazê-lo — só marca a
+    TAREFA como resolvida, o chamado no OTRS segue como está.
+    """
+    ag_id, _ = _cria(core, dados_validos)
+    core._finalizar_agendamento(ag_id, core.AG_ERRO, chamado_pai="2026080100099",
+                                erro="Falhou após criar o chamado pai (sem filho)")
+
+    assert core.cancelar_agendamento(ag_id) is True
+    ag = core.obter_agendamento(ag_id)
+    assert ag["status"] == core.AG_CANCELADO
+    assert ag["chamado_pai"] == "2026080100099",         "cancelar não pode apagar o rastro de um chamado que já existe no OTRS"
+
+
+def test_erro_nao_e_editavel_so_cancelavel(core, dados_validos):
+    """A distinção que existe de propósito: cancelar é seguro (não reivindica
+    de novo); remarcar/antecipar devolveriam para `pendente` e, com o
+    `chamado_pai` já criado no caso acima, o executor abriria um SEGUNDO pai
+    para a mesma solicitação. Por isso usam guards DIFERENTES.
+    """
+    ag_id, _ = _cria(core, dados_validos)
+    core._finalizar_agendamento(ag_id, core.AG_ERRO, erro="falhou")
+
+    assert core.atualizar_datahora_agendamento(ag_id, core.agora_br() + timedelta(days=3)) is False
+    assert core.antecipar_agendamento(ag_id) is False
+    assert core.obter_agendamento(ag_id)["status"] == core.AG_ERRO,         "nenhuma das duas pode ter mexido no status"
+
+
+def test_dispensar_tira_da_contagem_de_erro_na_hora(core, dados_validos):
+    """É o que apaga o alerta de '/saude' sem esperar a janela de 24h."""
+    ag_id, _ = _cria(core, dados_validos)
+    core._finalizar_agendamento(ag_id, core.AG_ERRO, erro="falhou")
+    assert len(core.agendamentos_com_erro(core.agora_br() - timedelta(hours=24))) == 1
+
+    core.cancelar_agendamento(ag_id)
+
+    assert core.agendamentos_com_erro(core.agora_br() - timedelta(hours=24)) == []
+
+
+# --------------------------------------------------------------------------
 # "Criar agora": antecipar em vez de executar na sessão
 # --------------------------------------------------------------------------
 def test_antecipar_traz_para_a_frente_da_fila(core, dados_validos):

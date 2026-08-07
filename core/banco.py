@@ -430,12 +430,30 @@ def atualizar_datahora_agendamento(ag_id, novo_dt):
 # do outro lado.
 AG_STATUS_EDITAVEIS = (AG_PENDENTE, AG_REVISAO)
 
+# Cancelar é mais permissivo que remarcar/antecipar, e por isso tem guard
+# PRÓPRIO em vez de reusar AG_STATUS_EDITAVEIS: um agendamento com `erro` já
+# TERMINOU — `executar_agendamento()` só marca AG_ERRO depois que a tentativa
+# acabou, nunca durante. Não existe execução em voo para duplicar.
+#
+# O que teria sido perigoso era alcançar isso por AG_STATUS_EDITAVEIS: aquele
+# guard também protege `atualizar_datahora_agendamento()` e
+# `antecipar_agendamento()`, que devolvem o status para `pendente` — e um erro
+# que aconteceu DEPOIS de criar o chamado pai (`chamado_pai` preenchido mesmo
+# com status=erro) reivindicado de novo abriria um SEGUNDO pai para a mesma
+# solicitação. Cancelar não tem esse risco: só marca `cancelado`, nunca
+# devolve para a fila.
+#
+# Sem isto, um agendamento que falhasse (cidade não cadastrada, por exemplo)
+# ficava travado para sempre: sem ação nenhuma disponível na tela, e contando
+# para o alerta de "chamado não aberto" até a janela de 24h expirar sozinha.
+AG_STATUS_CANCELAVEIS = AG_STATUS_EDITAVEIS + (AG_ERRO,)
+
 def cancelar_agendamento(ag_id):
-    marcadores = ",".join("?" * len(AG_STATUS_EDITAVEIS))
+    marcadores = ",".join("?" * len(AG_STATUS_CANCELAVEIS))
     with _conexao_agendamentos() as conn:
         cur = conn.execute(
             f"UPDATE agendamentos SET status = ? WHERE id = ? AND status IN ({marcadores})",
-            (AG_CANCELADO, ag_id, *AG_STATUS_EDITAVEIS),
+            (AG_CANCELADO, ag_id, *AG_STATUS_CANCELAVEIS),
         )
         cancelou = cur.rowcount > 0
     if cancelou:
