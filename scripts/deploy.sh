@@ -214,8 +214,17 @@ AGENDAMENTOS_DEPOIS="$(remoto "curl -s localhost:4500/api/agendamentos" | grep -
 [ "$AGENDAMENTOS_DEPOIS" = "$AGENDAMENTOS_ANTES" ] || aviso "agendamentos abertos: $AGENDAMENTOS_ANTES → $AGENDAMENTOS_DEPOIS"
 ok "agendamentos abertos: $AGENDAMENTOS_DEPOIS"
 
-JS_SERVIDO="$(remoto "curl -s localhost:4500/ | grep -o 'assets/[a-zA-Z0-9.-]*\.js' | head -1")"
-BUNDLE_SERVIDO="$(remoto "curl -s localhost:4500/$JS_SERVIDO | grep -c $VERSAO" || echo 0)"
+# O hash do Vite usa o alfabeto base64url, que inclui `_` — sem ele na classe
+# de caracteres, um bundle como `index-sU_hWmFl.js` não batia com a regex e o
+# script abortava um deploy que, na verdade, tinha subido certo (aconteceu de
+# verdade na v1.41.3: instalação e restart corretos, só a verificação falhou).
+JS_SERVIDO="$(remoto "curl -s localhost:4500/ | grep -o 'assets/[a-zA-Z0-9._-]*\.js' | head -1")"
+# `grep -c` sai com código 1 quando a contagem é 0 — mesmo IMPRIMINDO "0". Sem
+# o `head -1`, o `|| echo 0` duplicava a linha ("0\n0", duas linhas), e o teste
+# numérico logo abaixo quebrava com "integer expression expected" em vez de
+# simplesmente abortar com contagem zero.
+BUNDLE_SERVIDO="$(remoto "curl -s localhost:4500/$JS_SERVIDO | grep -c $VERSAO" 2>/dev/null | head -1)"
+BUNDLE_SERVIDO="${BUNDLE_SERVIDO:-0}"
 [ "$BUNDLE_SERVIDO" -ge 1 ] || morrer "o bundle servido ($JS_SERVIDO) não carrega a v$VERSAO — a tela vai acusar 'bundle desatualizado'"
 ok "bundle servido é o da v$VERSAO"
 
