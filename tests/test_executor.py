@@ -159,3 +159,93 @@ def test_valida_de_novo_na_hora_de_executar(core, executor_mod, agendar, robo):
     assert robo.chamadas == []
     assert core.obter_agendamento(ag_id)["status"] == core.AG_ERRO
     assert "Valida" in core.obter_agendamento(ag_id)["ultimo_erro"]
+
+
+# --------------------------------------------------------------------------
+# cidades.json editado por OUTRO processo (bug real de produção, v1.41.2)
+# --------------------------------------------------------------------------
+# `CIDADES_POR_EMPRESA` é carregado uma vez, no import de `core.cidades` — e
+# cada container (API, front, executor) é um processo Python separado, cada um
+# com a própria cópia em memória. Quem grava uma cidade pela aba Configurações
+# é sempre o processo da API; o comentário em `salvar_cidades_por_empresa()` já
+# avisava que isso "vale só para o processo que gravou" — mas até aqui não
+# havia nenhuma correção, só o aviso. Na prática: cadastrar uma cidade não
+# chegava ao executor, que continuava recusando um cadastro que já existia no
+# arquivo, sem o operador ter como corrigir sem reiniciar o container à mão.
+def test_cidade_cadastrada_por_outro_processo_e_aceita_na_execucao(core, executor_mod, agendar, robo):
+    """Reproduz os DOIS processos: um grava o arquivo, o outro executa.
+
+    `core.salvar_cidades_por_empresa()` NÃO serve para simular o "outro
+    processo" aqui: ela atualiza `CIDADES_POR_EMPRESA` no mesmo dicionário em
+    memória que este teste (e o executor) já compartilham, o que mascararia o
+    próprio bug que este teste existe para pegar. A simulação real é escrever
+    o arquivo por fora — com `json.dump` puro — sem tocar na cópia em memória
+    deste processo, exatamente como a API grava o arquivo e o executor, sendo
+    outro processo, só vê pelo `mtime`.
+    """
+    import json
+
+    import core.cidades as cidades_mod
+
+    ag_id = agendar(dias_para_executar=-1, dias_ate_a_obra=3, cidade="Cidade Nova do Painel")
+
+    # Ainda não existe: falha exatamente como falharia em produção.
+    sucesso, _, _ = core.executar_agendamento(None, core.obter_agendamento(ag_id))
+    assert sucesso is False
+    assert core.obter_agendamento(ag_id)["status"] == core.AG_ERRO
+
+    # "Outro processo" grava o arquivo — sem passar pela atualização em memória.
+    mapa = json.loads(json.dumps(core.CIDADES_POR_EMPRESA))  # cópia funda
+    mapa["OnNet"]["Cidade Nova do Painel"] = "Alto Paranaíba"
+    with open(cidades_mod.CIDADES_JSON_PATH, "w", encoding="utf-8") as f:
+        json.dump(mapa, f, ensure_ascii=False)
+    assert "Cidade Nova do Painel" not in core.CIDADES_POR_EMPRESA["OnNet"], \
+        "a escrita não pode ter tocado a memória deste processo — senão não simula nada"
+
+    # Reagenda a mesma cidade e executa de novo — sem reiniciar processo nenhum.
+    ag_id_2 = agendar(dias_para_executar=-1, dias_ate_a_obra=3, cidade="Cidade Nova do Painel")
+    sucesso, _, _ = core.executar_agendamento(None, core.obter_agendamento(ag_id_2))
+
+    assert sucesso is True, core.obter_agendamento(ag_id_2)["ultimo_erro"]
+    assert robo.chamadas == ["Cidade Nova do Painel"]
+
+
+def test_nao_recarrega_se_o_arquivo_nao_mudou(core, monkeypatch):
+    """`mtime` igual não deve reler o arquivo — o `stat()` é barato, mas ler
+    o JSON de novo sem necessidade é trabalho à toa a cada execução.
+
+    Precisa do arquivo existindo e do `_MTIME_LIDO` sincronizado com ele ANTES
+    do teste — senão a chamada real cai no ramo "arquivo não existe ainda"
+    (`OSError`, também devolve `False`) e a asserção passaria mesmo sem a
+    checagem de `mtime` existir, sem provar nada.
+    """
+    import json
+    import os
+
+    import core.cidades as cidades_mod
+
+    with open(cidades_mod.CIDADES_JSON_PATH, "w", encoding="utf-8") as f:
+        json.dump({"OnNet": {}, "Sempre": {}}, f)
+    cidades_mod._MTIME_LIDO = os.path.getmtime(cidades_mod.CIDADES_JSON_PATH)
+
+    chamadas = []
+    original = cidades_mod.carregar_cidades_por_empresa
+    monkeypatch.setattr(cidades_mod, "carregar_cidades_por_empresa",
+                        lambda: (chamadas.append(1), original())[1])
+
+    assert core.recarregar_cidades_se_mudou() is False
+    assert chamadas == []
+
+
+def test_arquivo_invalido_mantem_o_mapa_anterior(core, monkeypatch):
+    """cidades.json quebrado no meio de uma escrita não pode esvaziar o mapa
+    — continuar validando contra o que já se sabia é mais seguro que recusar
+    tudo por um arquivo temporariamente inválido."""
+    import core.cidades as cidades_mod
+
+    antes = dict(core.CIDADES_POR_EMPRESA)
+    with open(cidades_mod.CIDADES_JSON_PATH, "w", encoding="utf-8") as f:
+        f.write("{ isto não é json")
+
+    assert core.recarregar_cidades_se_mudou() is False
+    assert core.CIDADES_POR_EMPRESA == antes

@@ -39,6 +39,51 @@ def carregar_cidades_por_empresa():
 
 CIDADES_POR_EMPRESA = carregar_cidades_por_empresa()
 
+# `mtime` do `cidades.json` no momento em que ESTE processo o leu por último —
+# seja no import acima, seja na última chamada de `recarregar_cidades_se_mudou()`.
+_MTIME_LIDO = None
+try:
+    _MTIME_LIDO = os.path.getmtime(CIDADES_JSON_PATH)
+except OSError:
+    pass
+
+def recarregar_cidades_se_mudou():
+    """Relê `cidades.json` se outro PROCESSO o alterou desde a última leitura.
+
+    O comentário em `salvar_cidades_por_empresa()` já avisava: a atualização em
+    memória vale só para quem gravou, e "os outros dois containers seguem com
+    a versão que leram no arranque até serem reiniciados" — mas isso ficou como
+    aviso, sem correção. Na prática: cadastrar cidade pela aba Configurações
+    (processo da API) não chegava ao `otrs_executor`, que validava contra o
+    mapa velho e recusava um cadastro que já existia no arquivo — sem qualquer
+    jeito de o operador corrigir isso a não ser reiniciar o container à mão.
+
+    Comparar `mtime` é o suficiente e é barato (um `stat()`, chamado uma vez
+    por execução): edição de cidade é rara, e um `stat()` a cada agendamento
+    não pesa perto dos 2-4 minutos que a automação já leva.
+    """
+    global _MTIME_LIDO
+    try:
+        atual = os.path.getmtime(CIDADES_JSON_PATH)
+    except OSError:
+        return False
+    if atual == _MTIME_LIDO:
+        return False
+    try:
+        novo = carregar_cidades_por_empresa()
+    except CidadesIndisponiveis:
+        # Arquivo temporariamente inválido (troca não terminou de propagar,
+        # por exemplo). Mantém o mapa velho em memória em vez de esvaziar —
+        # continuar validando contra o que já se sabia é mais seguro que
+        # recusar tudo por um arquivo que só está sendo escrito agora.
+        logger.exception("[cidades] cidades.json mudou mas está inválido; mantendo o mapa anterior.")
+        return False
+    CIDADES_POR_EMPRESA.clear()
+    CIDADES_POR_EMPRESA.update(novo)
+    _MTIME_LIDO = atual
+    logger.info("[cidades] cidades.json recarregado — outro processo o alterou.")
+    return True
+
 def salvar_cidades_por_empresa(dados):
     """Grava o cidades.json com segurança: backup antes, escrita atômica depois.
 
@@ -73,6 +118,14 @@ def salvar_cidades_por_empresa(dados):
     # com a versão que leram no arranque até serem reiniciados.
     CIDADES_POR_EMPRESA.clear()
     CIDADES_POR_EMPRESA.update(dados)
+    # Sincroniza o `mtime` conhecido também aqui: sem isto, o PRÓPRIO processo
+    # que gravou acharia, na próxima checagem, que "outro processo mudou o
+    # arquivo" e recarregaria à toa o que já tem fresco em memória.
+    global _MTIME_LIDO
+    try:
+        _MTIME_LIDO = os.path.getmtime(CIDADES_JSON_PATH)
+    except OSError:
+        pass
     logger.info(f"cidades.json atualizado ({sum(len(v) for v in dados.values())} cidades).")
 
 def validar_mapa_cidades(mapa):

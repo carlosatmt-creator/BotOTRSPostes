@@ -14,6 +14,7 @@ from core.banco import (AG_ERRO, AG_EXECUTADO, _finalizar_agendamento,
                         obter_agendamento, reivindicar_agendamento,
                         salvar_chamado_historico, verificacao_mais_recente,
                         destravar_execucoes_interrompidas)
+from core.cidades import recarregar_cidades_se_mudou
 from core.config import LOG_DIR, agora_br
 from core.robo import OTRSRobot
 from core.saude import (alertar_execucoes_que_falharam, alertar_se_preciso,
@@ -60,6 +61,12 @@ def executar_agendamento(config, ag, status_cb=None):
     # Revalida AGORA, não só na hora de agendar: entre o cadastro e a execução
     # a cidade pode ter sido removida do cidades.json pela aba Configurações, e
     # aí o chamado iria para a fila errada (ou falharia no meio do caminho).
+    #
+    # E antes de validar, relê o cidades.json se OUTRO processo o alterou: quem
+    # grava pela aba Configurações é o container da API, e sem isto o executor
+    # continuaria com o mapa do próprio arranque — recusando uma cidade que já
+    # tinha sido cadastrada, sem qualquer jeito de o operador corrigir sozinho.
+    recarregar_cidades_se_mudou()
     erros = validar_dados(dados)
     if erros:
         msg = "; ".join(erros)

@@ -5,6 +5,17 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.41.2] — 2026-08-07 — cidade cadastrada não chegava ao executor
+
+### Corrigido
+- **Cadastrar cidade pela aba Configurações não tinha efeito no executor.** `CIDADES_POR_EMPRESA` é carregado uma vez no import de `core.cidades`, e cada container (API, front, executor) é um processo separado com a própria cópia em memória. Quem grava pela aba é sempre o processo da API; `salvar_cidades_por_empresa()` já atualizava a própria cópia **no lugar**, mas isso nunca alcançava o executor — que é quem valida a cidade na hora de abrir o chamado. Bug real em produção: cidade cadastrada, agendamento continuava recusado com "não é válida para a empresa", e a única saída era reiniciar o container à mão.
+- **`recarregar_cidades_se_mudou()`**: compara o `mtime` de `cidades.json` com o que o processo leu por último, e relê se mudou. Chamado em `executar_agendamento()`, logo antes da revalidação que já existia ali (a que cobre cidade removida entre agendar e executar) — mesmo hook, mesmo motivo: garantir que a validação use o estado mais recente do arquivo.
+
+### Notas técnicas
+- **Arquivo inválido no meio de uma troca não esvazia o mapa.** Se o `mtime` mudou mas o JSON está temporariamente quebrado (troca não terminou de propagar), o processo mantém o mapa anterior em memória — continuar validando contra o que já se sabia é mais seguro que recusar tudo.
+- **O teste de reprodução precisou de cuidado extra.** A primeira versão chamava `core.salvar_cidades_por_empresa()` para simular "outro processo cadastrando" — mas isso atualiza o MESMO dicionário em memória que o teste (e o executor, no mesmo processo pytest) já compartilham, mascarando o próprio bug. A reprodução real escreve o arquivo por fora (`json.dump` puro), sem tocar a cópia em memória — só assim o teste falha sem a correção.
+- Três proteções novas, cada uma confirmada quebrando o código de propósito: a chamada de recarga em si, o `mtime` igual não relendo à toa, e o JSON inválido não esvaziando o mapa.
+
 ## [1.41.1] — 2026-08-07 — o alerta que virou spam
 
 ### Corrigido
