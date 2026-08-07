@@ -396,3 +396,44 @@ def test_cooldown_do_disco_nao_cala_o_de_execucao(core, disco_em, backup_recente
 def test_sem_erro_nenhum_o_alerta_de_execucao_fica_calado(core, backup_recente, enviados):
     assert core.alertar_execucoes_que_falharam(None, enviar=enviados) is None
     assert len(enviados) == 0
+
+
+def test_disco_normal_nao_apaga_o_cooldown_da_execucao(core, disco_em, backup_recente, enviados):
+    """O bug real da v1.39.0: 57 mensagens de WhatsApp em 15 minutos.
+
+    `alertar_se_preciso()` roda ANTES no laço do executor e, com disco normal,
+    "esquecia o cooldown" removendo o arquivo de estado — que até a v1.39.0 era
+    exclusivo do disco e passou a guardar TODOS os motivos. Resultado: a cada
+    ciclo de 15s o cooldown da execução era apagado e o aviso de "chamado não
+    aberto" saía de novo, para sempre.
+
+    Reproduz a ordem exata do laço, duas voltas.
+    """
+    disco_em(50)                       # normal: é o caminho que apagava o arquivo
+    _agendamento_que_falhou(core, ha_horas=0)
+
+    for _ in range(2):
+        core.alertar_se_preciso(None, enviar=enviados)
+        core.alertar_execucoes_que_falharam(None, enviar=enviados)
+
+    assert len(enviados) == 1, \
+        f"a execução tinha que alertar UMA vez; saíram {len(enviados)}"
+
+
+def test_disco_normalizado_ainda_esquece_o_cooldown_do_disco(core, disco_em, enviados):
+    """A limpeza continua existindo — só deixou de ser um `rm` no arquivo todo.
+
+    Sem isto, um disco que enche, normaliza e enche de novo esperaria as seis
+    horas do primeiro aviso para reclamar do segundo.
+    """
+    core.registrar_heartbeat()
+    disco_em(95)
+    core.alertar_se_preciso(None, enviar=enviados)
+    assert len(enviados) == 1
+
+    disco_em(50)                       # normalizou: esquece o cooldown do disco
+    core.alertar_se_preciso(None, enviar=enviados)
+
+    disco_em(95)                       # encheu de novo: avisa na hora
+    core.alertar_se_preciso(None, enviar=enviados)
+    assert len(enviados) == 2, "o segundo enchimento tinha que avisar na hora"

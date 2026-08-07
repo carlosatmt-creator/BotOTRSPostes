@@ -5,6 +5,17 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.41.1] — 2026-08-07 — o alerta que virou spam
+
+### Corrigido
+- **`alertar_se_preciso()` apagava o cooldown de TODOS os motivos.** Quando o disco está normal — o caso comum — ele "esquecia o cooldown do disco" com `os.remove()` no arquivo de estado. Esse arquivo era exclusivo do disco até a v1.39.0, e passou a guardar o carimbo de todos os motivos. Como ele roda **antes** de `alertar_execucoes_que_falharam()` no laço do executor, a sequência a cada 15s era: apaga o estado → o alerta de execução se vê fora do cooldown → envia de novo. Um agendamento que falhou virou **57 mensagens de WhatsApp em 15 minutos**, e continuava.
+- A limpeza agora é por motivo (`_limpar_motivo()`), preservando os demais carimbos. O comportamento que ela existia para dar continua: disco que enche, normaliza e enche de novo avisa na hora, sem esperar as seis horas do primeiro aviso.
+
+### Notas técnicas
+- **Como passou pelos testes da v1.39.0**: eles exercitavam `alertar_execucoes_que_falharam()` isolado, e o cooldown funcionava. O defeito só aparece na ORDEM do laço real — `alertar_se_preciso()` primeiro. O teste novo reproduz as duas chamadas em sequência, duas voltas, e exige exatamente um envio.
+- Confirmado reintroduzindo o `os.remove()` original: a suíte quebra.
+- Diagnóstico: `_no_cooldown()` devolvia `True` quando chamado à mão no container, mas o executor seguia enviando — foi essa contradição que apontou para algo apagando o arquivo entre um ciclo e outro.
+
 ## [1.41.0] — 2026-08-06 — contraste, landmark e cache do front
 
 ### Corrigido

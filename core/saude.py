@@ -276,6 +276,27 @@ def _marcar_alertado(chave, extra=None):
         json.dump(estado, f, ensure_ascii=False)
 
 
+def _limpar_motivo(chave):
+    """Esquece o cooldown de UM motivo, preservando os outros.
+
+    Devolve True se havia algo para limpar. Nunca apaga o arquivo: ele é
+    compartilhado desde a v1.39.0, e removê-lo zerava o cooldown de todos os
+    motivos de uma vez — foi assim que o alerta de execução virou spam.
+    """
+    estado = _estado_do_alerta()
+    tinha = chave in estado or (chave == "disco" and "alertado_em" in estado)
+    if not tinha:
+        return False
+    estado.pop(chave, None)
+    estado.pop("alertado_em", None)   # formato antigo, só do disco
+    try:
+        with open(ALERTA_DISCO_FILE, "w", encoding="utf-8") as f:
+            json.dump(estado, f, ensure_ascii=False)
+    except OSError:
+        return False
+    return True
+
+
 def alertar_execucoes_que_falharam(config, enviar=None):
     """Avisa por WhatsApp que uma execução falhou e o chamado NÃO foi aberto.
 
@@ -290,8 +311,9 @@ def alertar_execucoes_que_falharam(config, enviar=None):
         erros = agendamentos_com_erro(agora_br() - timedelta(hours=AG_ERRO_JANELA_H))
         estado = _estado_do_alerta()
         if not erros:
-            if isinstance(estado.get("execucao"), dict):
-                _marcar_alertado("execucao", {"alertado_em": None})
+            # Sem erro na janela: esquece o cooldown para que a PRÓXIMA falha
+            # avise na hora, em vez de esperar as seis horas de uma anterior.
+            _limpar_motivo("execucao")
             return None
         if _no_cooldown(estado, "execucao"):
             return None
@@ -351,13 +373,16 @@ def alertar_se_preciso(config, enviar=None):
         estado = _estado_do_alerta()
 
         if disco["percentual"] < LIMIAR_DISCO_ALERTA:
-            # Voltou ao normal: esquece o cooldown, para a próxima subida
-            # avisar na hora em vez de esperar seis horas.
-            if estado:
-                try:
-                    os.remove(ALERTA_DISCO_FILE)
-                except OSError:
-                    pass
+            # Voltou ao normal: esquece o cooldown DO DISCO, para a próxima
+            # subida avisar na hora em vez de esperar seis horas.
+            #
+            # Apaga só a chave, NUNCA o arquivo. Ele era exclusivo do disco até
+            # a v1.39.0; hoje guarda o cooldown de todos os motivos, e o
+            # `os.remove()` que estava aqui limpava junto o carimbo da execução
+            # que falhou. Com disco normal — o caso comum — isso rodava a cada
+            # 15s e transformava o aviso de "chamado não aberto" numa mensagem
+            # de WhatsApp a cada ciclo: 57 no primeiro episódio real.
+            if _limpar_motivo("disco"):
                 logger.info(f"[saude] disco normalizou ({disco['percentual']}%).")
             return None
 
