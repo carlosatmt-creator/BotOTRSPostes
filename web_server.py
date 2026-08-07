@@ -100,8 +100,41 @@ def saude_front():
     return {"ok": True, "dist_presente": os.path.isdir(DIST), "api_interna": API_INTERNA}
 
 
+class AssetsComCache(StaticFiles):
+    """`/assets` com cache longo — os nomes têm hash, então é seguro.
+
+    O Vite gera `index-<hash>.js`: mudou o conteúdo, mudou o nome. Isso torna
+    `immutable` correto, e não otimista — o navegador nunca precisa revalidar,
+    porque um arquivo com aquele nome jamais muda. Sem isto, cada visita
+    revalida o bundle inteiro à toa.
+
+    NÃO vale para o `index.html`, que mantém o nome entre versões: ele fica de
+    fora deste mount e continua sem cache longo, senão um deploy novo não
+    chegaria ao navegador de ninguém.
+    """
+
+    def file_response(self, *args, **kwargs):
+        resposta = super().file_response(*args, **kwargs)
+        resposta.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return resposta
+
+
+ROBOTS = "User-agent: *\nDisallow: /\n"
+
+
 if os.path.isdir(DIST):
-    app.mount("/assets", StaticFiles(directory=os.path.join(DIST, "assets")), name="assets")
+    app.mount("/assets", AssetsComCache(directory=os.path.join(DIST, "assets")), name="assets")
+
+    @app.get("/robots.txt", include_in_schema=False)
+    def robots():
+        """Ferramenta interna: nada aqui deve ser indexado.
+
+        Sem esta rota o SPA respondia o `index.html` para `/robots.txt` — um
+        HTML onde o rastreador espera texto, que é o que o Lighthouse acusava
+        como "robots.txt inválido, 13 erros". O `Disallow` é a intenção real:
+        a nota de SEO baixa aqui é o comportamento CERTO.
+        """
+        return Response(content=ROBOTS, media_type="text/plain")
 
     @app.get("/{caminho:path}")
     def spa(caminho: str):
@@ -113,6 +146,11 @@ if os.path.isdir(DIST):
         arquivo = os.path.join(DIST, caminho)
         if caminho and os.path.isfile(arquivo):
             return FileResponse(arquivo)
-        return FileResponse(os.path.join(DIST, "index.html"))
+        # `no-cache` no index: ele guarda os nomes com hash dos assets, então um
+        # index velho em cache apontaria para o bundle antigo e o deploy não
+        # chegaria ao navegador — exatamente o problema que a v1.38.0 passou a
+        # denunciar na tela.
+        return FileResponse(os.path.join(DIST, "index.html"),
+                            headers={"Cache-Control": "no-cache"})
 else:
     logger.warning(f"[web] {DIST} não existe — rode `npm run build` em web/ e envie o dist/.")

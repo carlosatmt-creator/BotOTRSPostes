@@ -9,9 +9,16 @@
   --ok: #21c45d;
   --alerta: #f0b429;
   --erro: #f4553c;
+  --link: #79c0ff;
   font-family: "Source Sans Pro", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
+/* O tema claro precisa das cores SEMÂNTICAS próprias, não só de fundo e texto.
+   Herdando as do escuro, o azul de link ficava em 1,95:1 sobre branco (o mínimo
+   da WCAG AA é 4,5:1) — ilegível, e era isso que o Lighthouse acusava: ele roda
+   em tema claro por padrão, então o problema não aparecia para quem usa o
+   sistema no escuro. Todas as substitutas abaixo passam de 4,5:1 sobre `--fundo`
+   E sobre `--superficie`, e mantêm branco legível por cima (botão primário). */
 @media (prefers-color-scheme: light) {
   :root {
     --fundo: #ffffff;
@@ -19,6 +26,11 @@
     --borda: #dfe3ea;
     --texto: #1b1f27;
     --texto-fraco: #5c6675;
+    --acento: #c62222;   /* 5,36:1 */
+    --ok: #137a38;       /* 5,06:1 */
+    --alerta: #7c5800;   /* 6,02:1 */
+    --erro: #b02a15;     /* 6,15:1 */
+    --link: #0a58ca;     /* 6,01:1 */
   }
 }
 
@@ -150,7 +162,7 @@ td.numero { font-variant-numeric: tabular-nums; }
 
 /* O resumo do agendamento: informativo, distinto do alerta amarelo. */
 .aviso.azul {
-  background: rgba(56,139,253,.12); border: 1px solid #388bfd; color: #79c0ff;
+  background: rgba(56,139,253,.12); border: 1px solid #388bfd; color: var(--link);
 }
 
 /* Changelog: o markdown renderizado como elementos React. */
@@ -165,7 +177,7 @@ td.numero { font-variant-numeric: tabular-nums; }
                  padding: .05rem .3rem; border-radius: .25rem; font-size: .85em; }
 .markdown blockquote { margin: .6rem 0; padding: .5rem .8rem;
                        border-left: 3px solid var(--alerta); background: rgba(240,180,41,.08); }
-.markdown a { color: #79c0ff; }
+.markdown a { color: var(--link); }
 
 /* Grades de configuração: input ocupa a célula inteira. */
 table input, table select { width: 100%; padding: .35rem .45rem; font-size: .85rem;
@@ -192,7 +204,7 @@ table input, table select { width: 100%; padding: .35rem .45rem; font-size: .85r
                 gap: .8rem; flex-wrap: wrap; margin-top: .3rem; }
 .barra-status .dica { margin: 0; flex: 1; min-width: 15rem; }
 .barra-status .acoes { display: flex; gap: .4rem; flex-wrap: wrap; }
-table a { color: #79c0ff; }
+table a { color: var(--link); }
 
 /* Rodapé da tabela do Histórico: quanto se vê, de quanto, e a navegação.
    O `select` é estilizado à parte porque está fora de um `.campo` — lá a

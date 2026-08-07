@@ -99,12 +99,16 @@ export default function App() {
                 onClick={() => definirAba('changelog')}>🗒️ Changelog</button>
       </nav>
 
-      {aba === 'formulario' && <Formulario aoMudarAgendamentos={atualizarCabecalho} />}
-      {aba === 'agendados' && <Agendados aoMudar={atualizarCabecalho} />}
-      {aba === 'historico' && <Historico />}
-      {aba === 'config' && <Configuracoes />}
-      {aba === 'changelog' && <Changelog />}
-
+      {/* `<main>` não é enfeite semântico: é o ponto de referência que leitor de
+          tela usa para pular direto ao conteúdo, sem reler cabeçalho e abas a
+          cada troca. Era a segunda falha de acessibilidade apontada. */}
+      <main>
+        {aba === 'formulario' && <Formulario aoMudarAgendamentos={atualizarCabecalho} />}
+        {aba === 'agendados' && <Agendados aoMudar={atualizarCabecalho} />}
+        {aba === 'historico' && <Historico />}
+        {aba === 'config' && <Configuracoes />}
+        {aba === 'changelog' && <Changelog />}
+      </main>
     </div>
   )
 }

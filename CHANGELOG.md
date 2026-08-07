@@ -5,6 +5,24 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.41.0] — 2026-08-06 — contraste, landmark e cache do front
+
+### Corrigido
+- **O tema CLARO herdava as cores semânticas do escuro**, e por isso falhava em contraste: link em **1,95:1** sobre branco (o mínimo da WCAG AA é 4,5:1) — praticamente ilegível. `--acento`, `--ok`, `--alerta`, `--erro` e `--link` agora têm variante própria no `@media (prefers-color-scheme: light)`, todas medidas: o pior par ficou em **5,06:1**. O tema escuro não mudou (mínimo continua 5,59:1).
+- **O azul de link estava fixo em três lugares do CSS** (`table a`, `.markdown a`, `.aviso.azul`). Virou `var(--link)` — era o que impedia o tema claro de corrigi-lo.
+- **`/robots.txt` devolvia o `index.html`**: o fallback do SPA respondia HTML onde o rastreador espera texto, e era isso que o Lighthouse acusava como "robots.txt inválido, 13 erros". Agora há rota própria com `Disallow: /`.
+
+### Adicionado
+- **`<main>` em volta do conteúdo das abas** — o ponto de referência que leitor de tela usa para pular direto ao conteúdo. Era a segunda falha de acessibilidade apontada.
+- **`Cache-Control: public, max-age=31536000, immutable` nos assets.** O Vite gera nomes com hash, então `immutable` é correto e não otimista: mudou o conteúdo, mudou o nome. O `index.html` fica de fora e ganha `no-cache` — ele guarda os nomes com hash, e em cache longo apontaria para o bundle antigo, fazendo o deploy não chegar ao navegador.
+- `<meta name="robots" content="noindex, nofollow">` no `index.html`.
+
+### Notas técnicas
+- **A nota de SEO baixa é o comportamento certo aqui, não um defeito.** Os relatórios cobram metadescrição e `robots.txt` permissivo porque assumem site público querendo tráfego; isto é ferramenta interna de operação e o objetivo é o oposto — não ser indexada.
+- O Lighthouse roda em **tema claro** por padrão, e é por isso que o problema de contraste nunca apareceu para quem usa o sistema no escuro. A verificação foi feita medindo o contraste computado no navegador, nos dois temas, antes e depois.
+- O "Compress with gzip" do Pingdom já estava resolvido: o Cloudflare entrega **Brotli** (`content-encoding: br`), melhor que gzip. O relatório estava medindo o que a origem não precisa fazer.
+- Três testes novos em `tests/test_web_server.py` (robots, `no-cache` no index, `immutable` nos assets), conferidos quebrando o código de propósito: os três pegos.
+
 ## [1.40.0] — 2026-08-06 — teto no protocolo do Selenium
 
 ### Adicionado

@@ -3,6 +3,13 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- Ferramenta interna de operação: NÃO deve aparecer em busca. O relatório
+         do Lighthouse cobra metadescrição e robots.txt porque assume site
+         público querendo tráfego — aqui o objetivo é o contrário, e é por isso
+         que a nota de SEO fica baixa DE PROPÓSITO. O `robots.txt` de verdade
+         (Disallow) é servido pelo `web_server.py`. -->
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="description" content="Sistema interno de abertura de chamados de troca de postes no OTRS." />
     <title>Automação OTRS - Chamados</title>
   </head>
   <body>

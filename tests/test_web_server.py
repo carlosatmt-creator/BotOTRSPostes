@@ -126,3 +126,61 @@ def test_saude_do_front_e_separada_da_do_sistema(cliente):
     corpo = cliente.get("/saude-front").json()
     assert corpo["ok"] is True
     assert "dist_presente" in corpo
+
+
+# ------------------------------------------------- estático: cache e robôs
+def test_robots_recusa_indexacao(cliente):
+    """Ferramenta interna não deve aparecer em busca.
+
+    Sem esta rota o SPA devolvia `index.html` para `/robots.txt` — HTML onde o
+    rastreador espera texto, o "robots.txt inválido" que o Lighthouse acusava.
+    A nota de SEO baixa é o comportamento CERTO aqui, não um defeito.
+    """
+    r = cliente.get("/robots.txt")
+
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/plain"), "HTML aqui é o bug de origem"
+    assert "Disallow: /" in r.text
+    assert "<html" not in r.text.lower()
+
+
+def test_index_nao_pode_ter_cache_longo(cliente, monkeypatch, tmp_path):
+    """O index guarda os nomes com hash dos assets.
+
+    Em cache longo, ele apontaria para o bundle antigo e o deploy simplesmente
+    não chegaria ao navegador — o mesmo esquecimento que a v1.38.0 passou a
+    denunciar na tela, só que agora causado pelo próprio servidor.
+    """
+    import web_server
+
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text("<html><body>oi</body></html>", encoding="utf-8")
+    monkeypatch.setattr(web_server, "DIST", str(dist))
+
+    r = cliente.get("/qualquer/rota")
+
+    assert r.status_code == 200
+    assert "no-cache" in r.headers.get("cache-control", "")
+
+
+def test_assets_ganham_cache_imutavel(core, monkeypatch, tmp_path):
+    """Nome com hash torna `immutable` correto, não otimista.
+
+    Mudou o conteúdo, muda o nome — então o navegador nunca precisa revalidar.
+    """
+    import web_server
+
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text("<html></html>", encoding="utf-8")
+    (dist / "assets" / "index-abc123.js").write_text("console.log(1)", encoding="utf-8")
+
+    app = fastapi_testclient.TestClient(
+        web_server.FastAPI())  # app limpo só para montar o estático do teste
+    app.app.mount("/assets", web_server.AssetsComCache(directory=str(dist / "assets")))
+
+    r = app.get("/assets/index-abc123.js")
+    assert r.status_code == 200
+    assert "immutable" in r.headers.get("cache-control", "")
+    assert "max-age=31536000" in r.headers.get("cache-control", "")
