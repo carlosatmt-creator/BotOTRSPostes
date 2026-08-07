@@ -187,6 +187,12 @@ class ConfigManager:
             "URL_SISTEMA": "https://atende.sempre.net.br/",
             "SENHA_PAINEL_ADMIN": "",  # legado, em texto puro; prefira o _HASH abaixo
             "SENHA_PAINEL_ADMIN_HASH": "",  # PBKDF2 gerado pelo próprio painel
+            # Segredo de MÁQUINA que o `web_server.py` injeta como
+            # `X-Painel-Token` depois de conferir que a sessão é de admin. Fica
+            # FORA de CHAVES_EDITAVEIS_PAINEL pelo mesmo motivo do
+            # OTRS_API_TOKEN: quem gravasse pela API poderia fixar um valor
+            # conhecido e se autorizar sozinho nas rotas de configuração.
+            "OTRS_PAINEL_TOKEN": "",
             # Notificação via WhatsApp (Evolution GO) - opcional, ver README/CLAUDE.md
             "EVOLUTION_API_URL": "http://127.0.0.1:4100",
             "EVOLUTION_API_KEY": "",  # token da instância; nunca versionar

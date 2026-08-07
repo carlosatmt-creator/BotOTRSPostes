@@ -47,6 +47,18 @@ body {
 header h1 { margin: 0 0 .2rem; font-size: 1.7rem; }
 header .versao { color: var(--texto-fraco); font-size: .85rem; }
 
+/* "sair" é um botão de verdade, não um `<a href="#">`: precisa ser alcançável
+   pelo teclado e anunciado como ação, não como link que não leva a lugar
+   nenhum. O visual de link é só aparência. */
+.link-sair {
+  background: none; border: none; padding: 0; font: inherit; cursor: pointer;
+  color: var(--link); text-decoration: underline;
+}
+
+/* O login é a única tela sem nada em volta — centralizar evita um cartão
+   solto no canto de um monitor largo. */
+.cartao-login { max-width: 26rem; margin-left: auto; margin-right: auto; }
+
 /* Saúde do sistema — o mesmo /saude que o Uptime Kuma consome. */
 .saude {
   display: flex; gap: .5rem 1rem; align-items: center; flex-wrap: wrap;

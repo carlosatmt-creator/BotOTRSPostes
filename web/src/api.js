@@ -14,27 +14,23 @@ const BASE = '/api'
 // fato é a API, que aplica o mesmo padrão ao criar sem `executar_em`.
 export const HORARIO_PADRAO = '07:00'
 
-// A senha do painel vive em `sessionStorage`: some ao fechar a aba, ao
-// contrário do localStorage, que a deixaria no disco até alguém limpar. Ela é
-// mandada em toda requisição de configuração porque a API não tem sessão —
-// cada chamada se autentica sozinha.
-const CHAVE_SENHA = 'otrs_painel_senha'
-
-export const senhaPainel = {
-  ler: () => sessionStorage.getItem(CHAVE_SENHA) || '',
-  guardar: (v) => sessionStorage.setItem(CHAVE_SENHA, v),
-  esquecer: () => sessionStorage.removeItem(CHAVE_SENHA),
-}
-
-function comSenha(opcoes = {}) {
-  return {
-    ...opcoes,
-    headers: { ...(opcoes.headers || {}), 'X-Painel-Senha': senhaPainel.ler() },
-  }
-}
+// Quem avisar a aplicação de que a sessão caiu. `App.jsx` registra aqui no
+// arranque; sem isso, uma sessão expirada viraria "HTTP 401" solto no meio da
+// tela, sem dizer que basta entrar de novo.
+let aoPerderSessao = () => {}
+export const registrarPerdaDeSessao = (fn) => { aoPerderSessao = fn }
 
 async function pedir(rota, opcoes = {}) {
-  const resp = await fetch(`${BASE}${rota}`, opcoes)
+  // O cookie de sessão é HttpOnly — o JS nem o lê. Ele só viaja porque o fetch
+  // o inclui, e sem `same-origin` explícito não iria.
+  const resp = await fetch(`${BASE}${rota}`, { credentials: 'same-origin', ...opcoes })
+  if (resp.status === 401) {
+    // Sessão expirada ou derrubada (logout em outra aba, usuário excluído).
+    // Voltar para o login é a única ação útil — repetir a chamada daria 401 de
+    // novo, e mostrar o erro cru deixaria a pessoa sem saber o que fazer.
+    aoPerderSessao()
+    throw new Error('Sua sessão expirou. Entre novamente.')
+  }
   if (!resp.ok) {
     // A API devolve o motivo em `detail`; mostrá-lo é a diferença entre
     // "deu erro" e "a cidade não é dessa empresa".
@@ -66,7 +62,7 @@ export const api = {
    * tentando avisar que o executor morreu ou o disco encheu.
    */
   async saude() {
-    const resp = await fetch(`${BASE}/saude`)
+    const resp = await fetch(`${BASE}/saude`, { credentials: 'same-origin' })
     try {
       return await resp.json()
     } catch {
@@ -107,19 +103,20 @@ export const api = {
 
   changelog: () => pedir('/changelog'),
 
-  // --- configuração: exigem a senha do painel além do token ---
-  verificarSenha: (senha) => pedir('/config/acesso', {
-    method: 'POST', headers: { 'X-Painel-Senha': senha },
-  }),
-  lerConfig: () => pedir('/config', comSenha()),
-  gravarConfig: (valores) => pedir('/config', comSenha(comJson('PUT', valores))),
-  protegerSenha: () => pedir('/config/senha/proteger', comSenha({ method: 'POST' })),
+  // --- configuração ---
+  //
+  // Não mandam mais `X-Painel-Senha`: desde a v1.42.0 quem autoriza é a SESSÃO,
+  // e o segundo segredo que a API exige é injetado pelo `web_server.py` depois
+  // de ele conferir o papel. O front não conhece nenhum dos dois.
+  lerConfig: () => pedir('/config'),
+  gravarConfig: (valores) => pedir('/config', comJson('PUT', valores)),
+  protegerSenha: () => pedir('/config/senha/proteger', { method: 'POST' }),
   gravarCidades: (empresa, mapa) =>
-    pedir(`/cidades/${encodeURIComponent(empresa)}`, comSenha(comJson('PUT', mapa))),
-  lerNotificacoes: () => pedir('/notificacoes', comSenha()),
-  gravarNotificacoes: (dados) => pedir('/notificacoes', comSenha(comJson('PUT', dados))),
+    pedir(`/cidades/${encodeURIComponent(empresa)}`, comJson('PUT', mapa)),
+  lerNotificacoes: () => pedir('/notificacoes'),
+  gravarNotificacoes: (dados) => pedir('/notificacoes', comJson('PUT', dados)),
   simularNotificacao: (cidade) =>
-    pedir(`/notificacoes/simular?cidade=${encodeURIComponent(cidade)}`, comSenha()),
+    pedir(`/notificacoes/simular?cidade=${encodeURIComponent(cidade)}`),
   notificacoesEnviadas: (limite = 100) =>
-    pedir(`/notificacoes/enviadas?limite=${limite}`, comSenha()),
+    pedir(`/notificacoes/enviadas?limite=${limite}`),
 }

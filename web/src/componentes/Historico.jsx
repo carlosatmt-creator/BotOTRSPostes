@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, senhaPainel } from '../api.js'
+import { api } from '../api.js'
 import {
   OPCOES_POR_PAGINA,
   carregarHistoricoInteiro,
@@ -57,11 +57,12 @@ export default function Historico() {
     carregar().catch((e) => definirErro(e.message)).finally(() => definirCarregando(false))
   }, [carregar])
 
-  // O detalhe dos envios traz número de telefone, então a rota exige a senha
-  // do painel. Só busca quando o operador já entrou em Configurações nesta
-  // sessão — sem isso a aba mostra apenas o resumo por chamado.
+  // O detalhe dos envios traz número de telefone. Até a v1.42.0 a tela só o
+  // buscava depois que o operador digitava a senha do painel em Configurações;
+  // agora quem entrou já está autenticado, e o próprio servidor recusa a rota
+  // para quem não deveria vê-la. Falha continua virando `null`, que a tela
+  // trata como "não disponível" em vez de quebrar.
   useEffect(() => {
-    if (!senhaPainel.ler()) { definirEnvios(null); return }
     api.notificacoesEnviadas(200).then(definirEnvios).catch(() => definirEnvios(null))
   }, [])
 
@@ -282,8 +283,7 @@ export default function Historico() {
 
       {envios === null ? (
         <div className="dica" style={{ textAlign: 'center' }}>
-          O detalhe dos envios de WhatsApp traz número de telefone — entre em
-          <strong> Configurações</strong> para vê-lo aqui.
+          O detalhe dos envios de WhatsApp não pôde ser carregado.
         </div>
       ) : envios.length > 0 && (
         <details className="cartao">

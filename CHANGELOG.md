@@ -5,6 +5,34 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.42.0] — 2026-08-07 — login com usuário, senha e dois papéis
+
+### Segurança
+- **O sistema estava publicado na internet sem autenticação nenhuma.** Confirmado de fora nesta sessão, contra `https://bototrs.mapfiber.com.br`: `GET /api/historico` devolvia o histórico inteiro e `POST /api/agendamentos` respondeu **201** — qualquer pessoa com a URL abria chamado real no OTRS da OnNet e da Sempre. A causa não era um defeito de código: o proxy **injeta** o `X-API-Key` em toda requisição justamente para o token não chegar ao navegador, o que estava certo enquanto o sistema era de rede local. Publicado, esse mesmo proxy virou um injetor de token universal, para qualquer visitante.
+- **O portão fica no PROXY, não na tela.** Uma tela de login que só escondesse componentes seria teatro — o `curl` continuaria abrindo chamado. Em `web_server.py`, sem sessão válida o proxy **não injeta o token e responde 401**, antes de a requisição chegar à API. É por isso que o item de fechar essa exposição vale mais que a conveniência de não digitar senha.
+- **`GET /api/saude` continua livre, de propósito**: é o que o Uptime Kuma monitora (monitor #4, a cada 120s). Exigir sessão ali transformaria todo o monitoramento em alarme falso permanente.
+
+### Adicionado
+- **Login com usuário e senha**, dois papéis: **👑 Administrador** (tudo) e **👤 Usuário normal** (tudo, menos os `/api/config*` — a sub-aba *Parâmetros do .env* e a gestão de usuários).
+- **"Lembrar-me neste computador"**: 7 dias. Sem marcar, 12 horas. O sistema é usado todo dia, e uma sessão curta demais vira senha digitada de manhã, o que empurra para senha fraca.
+- **Gestão de usuários pela tela** (Configurações → 👥 Usuários, só admin): criar, excluir e trocar a senha de qualquer um.
+- **`core/usuarios.py`** — tabelas `usuarios` e `sessoes`, no mesmo `historico.db`, pelo padrão `ALTER TABLE` condicional que o resto do banco já usa. Reaproveita o PBKDF2 de `core/seguranca.py` (200 mil iterações), sem hash novo.
+- **`scripts/usuarios.py`** — CLI de bootstrap: `listar`, `criar <nome> [--admin]`, `senha <nome>`, `excluir <nome>`.
+- **`web/src/sessao.js`** — a lógica de papéis (quais sub-abas cada um vê) fora do componente, testável em Node puro, como `historico-dados.js`.
+
+### Alterado
+- **A aba Configurações não pede mais uma segunda senha.** Quem entrou como admin já provou quem é; digitar outro segredo em seguida era pedir a mesma prova duas vezes. O `SENHA_PAINEL_ADMIN` continua funcionando para chamadas diretas à API (integração, `curl`), só saiu do caminho da tela.
+- **`POST /config/senha/proteger` passou a hashear o valor do `.env`, não o do cabeçalho.** Ela lia a senha que o usuário tinha acabado de digitar; sem digitação nenhuma, o botão "Proteger a senha atual com hash" ficaria morto justo para o admin — ou, pior, gravaria o hash de um cabeçalho vazio e trancaria todo mundo para fora com a senha certa. Só se chega a essa linha com a senha ainda em texto puro no `.env`, e aí ela **é** a senha válida — a mesma contra a qual o cabeçalho seria conferido. Não afrouxa nada: `SENHA_PAINEL_ADMIN` segue fora de `CHAVES_EDITAVEIS_PAINEL`, então ninguém escolhe o valor por aqui, só troca o formato dele.
+
+### Notas técnicas
+- **Sessão por token opaco, não JWT.** `secrets.token_urlsafe(32)` em cookie **HttpOnly** (JavaScript não lê, então XSS não rouba), `SameSite=Lax`, `Secure` por padrão. No banco guarda-se só o **sha256** do token: vazamento do banco não permite forjar cookie. E dá **revogação real** — logout, exclusão de usuário e troca de senha derrubam a sessão na hora, que é exatamente o que um JWT autocontido não faz. Zero dependência nova, deliberadamente: o `itsdangerous` está no ambiente por carona, não declarado, e a v1.32.0 já caiu uma vez por confiar num pacote transitivo (`python-multipart`).
+- **O segundo segredo virou segredo de máquina.** `OTRS_PAINEL_TOKEN` no `.env`, injetado pelo proxy como `X-Painel-Token` — a mesma assimetria do `X-API-Key`, que já morava ali. `exigir_senha_do_painel` aceita **token válido OU a senha digitada**, então nada que funcionava parou. O token **não** entra em `CHAVES_EDITAVEIS_PAINEL`: quem gravasse pela API poderia fixar um valor conhecido e se autopromover a admin.
+- **Bloqueio por tentativas é POR USUÁRIO** (5 erros, 15 min), nunca global: um bloqueio global deixaria qualquer pessoa trancar a equipe inteira de fora, errando a senha de propósito. Senha errada e usuário inexistente devolvem **a mesma resposta e o mesmo código** — a diferença diria quem existe.
+- **Não é possível excluir o último administrador.** Sem esse guard o sistema fica sem admin e sem caminho de volta pela tela — só pelo CLI, dentro do container.
+- **`core/usuarios.py` usa `_banco.HISTORICO_DB_PATH`, não `from core.banco import HISTORICO_DB_PATH`.** A segunda forma congela o valor no import e faz os testes escreverem no banco **real** — a fixture que redireciona os caminhos deixa de alcançar o módulo. Foi um bug de verdade durante esta mudança, pego pela suíte.
+- **39 testes novos** (20 no núcleo e nas rotas, 19 no proxy) e 11 no front. **12 mutações confirmadas**, conforme a regra do `CLAUDE.md`: quebrar o portão do proxy, a checagem de papel, o guard do último admin e a conversão de senha, confirmando que a suíte fica vermelha em cada caso. A primeira versão do teste da conversão **passou com o código quebrado nos dois sentidos** — o fixture põe `X-Painel-Senha` em toda requisição, então o caminho do token nunca era exercitado sozinho. Só a mutação denunciou isso; o teste agora apaga o cabeçalho, como o front real faz.
+- Verificado ponta a ponta numa instância local: sem cookie, `/api/agendamentos`, `/api/historico` e `/api/config` respondem **401** e só `/api/saude` passa; o operador alcança Cidades e Notificações mas leva **403** em `/api/config` e em `/auth/usuarios`, tanto pela tela quanto por `curl`; o cookie do "lembrar-me" expira em 7,0 dias e o normal em 12,0 horas; criar e excluir usuário pela tela funciona.
+
 ## [1.41.3] — 2026-08-07 — um agendamento com erro ficava travado para sempre
 
 ### Corrigido

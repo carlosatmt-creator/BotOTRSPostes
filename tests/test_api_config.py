@@ -236,6 +236,35 @@ def test_converter_exige_a_senha_atual(cliente, tmp_path):
     assert _env(tmp_path) == antes
 
 
+def test_converter_funciona_pelo_token_do_painel(cliente, tmp_path, core,
+                                                 monkeypatch):
+    """Quem entra pela tela desde a v1.42.0 é um admin autenticado por SESSÃO e
+    não digita senha nenhuma — o proxy injeta o `X-Painel-Token`.
+
+    Enquanto a rota hasheava o valor do CABEÇALHO, este caminho gravava o hash
+    de `None` e o admin ficava trancado para fora com a senha certa. Por isso a
+    conversão lê o texto puro do `.env`: é a mesma senha que o cabeçalho teria
+    de casar, e é a única que o admin da tela consegue provar.
+    """
+    monkeypatch.setenv("OTRS_PAINEL_TOKEN", "token-de-maquina-bem-longo")
+    # Sem isto o teste seria teatro: o fixture põe `X-Painel-Senha` em TODA
+    # requisição, então a rota acharia a senha no cabeçalho e passaria mesmo
+    # com o caminho do token quebrado. O front de verdade não manda esse
+    # cabeçalho — ninguém digitou senha nenhuma.
+    del cliente.headers["X-Painel-Senha"]
+
+    r = cliente.post("/config/senha/proteger",
+                     headers={"X-Painel-Token": "token-de-maquina-bem-longo"})
+    assert r.status_code == 200 and r.json()["convertida"] is True
+
+    env = _env(tmp_path)
+    assert f"SENHA_PAINEL_ADMIN={SENHA}" not in env
+    assert "SENHA_PAINEL_ADMIN_HASH=pbkdf2_sha256:" in env
+    # O que prova que hasheou a senha CERTA, e não o cabeçalho ausente.
+    assert cliente.post("/config/acesso",
+                        headers={"X-Painel-Senha": SENHA}).json()["ok"] is True
+
+
 # --------------------------------------------------------------------------
 # Cidades
 # --------------------------------------------------------------------------

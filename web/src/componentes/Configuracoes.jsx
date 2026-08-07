@@ -1,91 +1,65 @@
-import { useState } from 'react'
-import { api, senhaPainel } from '../api.js'
+import { useEffect, useState } from 'react'
+import { api } from '../api.js'
+import { subAbaInicial, subAbasVisiveis } from '../sessao.js'
 import ConfigParametros from './ConfigParametros.jsx'
 import ConfigCidades from './ConfigCidades.jsx'
 import ConfigNotificacoes from './ConfigNotificacoes.jsx'
+import ConfigUsuarios from './ConfigUsuarios.jsx'
 
 /**
- * Aba protegida pela senha do painel.
+ * Aba de configurações, recortada pelo PAPEL de quem entrou.
  *
- * A senha vai em toda requisição de configuração, porque a API não tem sessão:
- * cada chamada se autentica sozinha. Fica em `sessionStorage`, então some ao
- * fechar a aba.
+ * Até a v1.42.0 esta tela pedia uma senha própria, digitada a cada sessão de
+ * navegador, além de qualquer outra coisa — a API não tinha sessão, então cada
+ * requisição se autenticava sozinha. Com login por papel isso saiu: quem
+ * decide agora é o usuário autenticado, e o segundo segredo virou um token de
+ * máquina que o `web_server.py` injeta.
  *
- * O bloqueio de cinco tentativas é do SERVIDOR e mora em disco: vale para os
- * dois processos que atendem HTTP, porque a senha é a mesma.
+ * As sub-abas visíveis vêm de `sessao.js`, que é testado. Esconder aqui é só
+ * cortesia: o servidor recusa `/api/config` para quem não é admin de qualquer
+ * jeito, e é ele que protege.
  */
-export default function Configuracoes() {
-  const [liberado, definirLiberado] = useState(false)
+export default function Configuracoes({ sessao }) {
+  const [sub, definirSub] = useState(() => subAbaInicial(sessao))
   const [senhaEmTextoPuro, definirSenhaEmTextoPuro] = useState(false)
-  const [senha, definirSenha] = useState('')
-  const [erro, definirErro] = useState(null)
-  const [entrando, definirEntrando] = useState(false)
-  const [sub, definirSub] = useState('parametros')
 
-  async function entrar(evento) {
-    evento?.preventDefault()
-    definirErro(null); definirEntrando(true)
-    try {
-      const r = await api.verificarSenha(senha)
-      senhaPainel.guardar(senha)
-      definirSenhaEmTextoPuro(!!r.senha_em_texto_puro)
-      definirLiberado(true)
-      definirSenha('')
-    } catch (e) {
-      definirErro(e.message)
-    } finally {
-      definirEntrando(false)
-    }
-  }
+  const abas = subAbasVisiveis(sessao)
 
-  function sair() {
-    senhaPainel.esquecer()
-    definirLiberado(false)
-    definirSub('parametros')
-  }
+  // Um papel que mudou (ou sessão que caiu) pode deixar `sub` apontando para
+  // uma aba que não existe mais nesta lista — a tela ficaria em branco sem
+  // nenhum aviso. Cair na primeira válida é o que evita isso.
+  const atual = abas.some((a) => a.id === sub) ? sub : abas[0]?.id
 
-  if (!liberado) {
-    return (
-      <div className="cartao">
-        <h2>🔒 Acesso restrito</h2>
-        {erro && <div className="aviso erro">{erro}</div>}
-        <form onSubmit={entrar}>
-          <div className="campo">
-            <label htmlFor="senha-painel">Senha de administrador:</label>
-            <input id="senha-painel" type="password" value={senha} autoComplete="current-password"
-                   onChange={(e) => definirSenha(e.target.value)} />
-          </div>
-          <button className="primario" type="submit" disabled={entrando || !senha}>
-            {entrando ? 'Verificando…' : '🔓 Entrar'}
-          </button>
-        </form>
-      </div>
-    )
-  }
+  // Só o admin chega às rotas de `/config`, então só ele pode descobrir se a
+  // senha do painel ainda está em texto puro no `.env`.
+  //
+  // Dentro de um efeito, e não no corpo do componente: ali a chamada rodaria a
+  // CADA render, e como a resposta muda o estado, o render seguinte chamaria de
+  // novo — um laço de requisições que só para quando alguém fecha a aba.
+  const ehAdministrador = sessao?.papel === 'admin'
+  useEffect(() => {
+    if (!ehAdministrador) return
+    api.lerConfig()
+      .then((c) => definirSenhaEmTextoPuro(!!c?.senha_em_texto_puro))
+      .catch(() => { /* a própria aba mostra o erro quando for aberta */ })
+  }, [ehAdministrador])
 
   return (
     <>
-      <div className="cartao" style={{ display: 'flex', justifyContent: 'space-between',
-                                       alignItems: 'center', gap: '.8rem' }}>
-        <span>🔓 Acesso liberado</span>
-        <button className="secundario" onClick={sair}>Sair das configurações</button>
-      </div>
-
       <nav className="abas">
-        <button className={sub === 'parametros' ? 'ativa' : ''}
-                onClick={() => definirSub('parametros')}>🔧 Parâmetros do .env</button>
-        <button className={sub === 'cidades' ? 'ativa' : ''}
-                onClick={() => definirSub('cidades')}>🏙️ Cidades</button>
-        <button className={sub === 'notificacoes' ? 'ativa' : ''}
-                onClick={() => definirSub('notificacoes')}>📱 Notificações</button>
+        {abas.map((a) => (
+          <button key={a.id} className={atual === a.id ? 'ativa' : ''}
+                  onClick={() => definirSub(a.id)}>{a.rotulo}</button>
+        ))}
       </nav>
 
-      {sub === 'parametros' && (
+      {atual === 'parametros' && (
         <ConfigParametros senhaEmTextoPuro={senhaEmTextoPuro}
                           aoProteger={() => definirSenhaEmTextoPuro(false)} />
       )}
-      {sub === 'cidades' && <ConfigCidades />}
-      {sub === 'notificacoes' && <ConfigNotificacoes />}
+      {atual === 'cidades' && <ConfigCidades />}
+      {atual === 'notificacoes' && <ConfigNotificacoes />}
+      {atual === 'usuarios' && <ConfigUsuarios eu={sessao} />}
     </>
   )
 }

@@ -96,17 +96,39 @@ def exigir_permissao_de_escrita(x_api_key: Optional[str] = Header(default=None))
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "X-API-Key ausente ou inválido.")
 
 
-def exigir_senha_do_painel(x_painel_senha: Optional[str] = Header(default=None)):
+def exigir_senha_do_painel(x_painel_senha: Optional[str] = Header(default=None),
+                           x_painel_token: Optional[str] = Header(default=None)):
     """Segundo nível, exigido pelas rotas de configuração ALÉM do X-API-Key.
 
     Não são o mesmo privilégio: o token autoriza abrir chamado, enquanto estas
     rotas alcançam o `.env`, onde mora a **senha do OTRS**. Com um segredo só,
     qualquer front que guardasse o token para criar chamados poderia reescrever
-    as credenciais do robô.
+    as credenciais do robô. A convenção de nunca juntar os dois níveis continua
+    valendo — o que mudou na v1.42.0 é que o segundo segredo pode ser de
+    MÁQUINA, não humano.
 
-    Usa o mesmo bloqueio por tentativas da aba Configurações — é a mesma senha,
-    e a proteção não pode depender de por qual porta a pessoa entrou.
+    Duas formas de passar, e a ordem importa:
+
+    1. `X-Painel-Token` — injetado pelo `web_server.py` só depois de conferir
+       que a sessão é de um administrador. É o caminho normal do front desde
+       que existe login: o admin não digita uma segunda senha.
+    2. `X-Painel-Senha` — a senha digitada, do jeito antigo. Continua valendo
+       de propósito: é o que mantém `curl` e integrações funcionando, e o que
+       destrava o sistema se o token do `.env` se perder.
+
+    O bloqueio por tentativas só se aplica ao caminho da SENHA. O token não é
+    adivinhável (256 bits) e errar nele não é sinal de ataque de força bruta —
+    é sinal de `.env` desalinhado, e travar o painel por isso deixaria o admin
+    de fora sem motivo.
     """
+    config = ConfigManager()
+
+    token_esperado = (config.get("OTRS_PAINEL_TOKEN") or "").strip()
+    if x_painel_token and token_esperado:
+        if hmac.compare_digest(x_painel_token, token_esperado):
+            return config
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "X-Painel-Token inválido.")
+
     bloqueado, ate = _painel_esta_bloqueado()
     if bloqueado:
         raise HTTPException(
@@ -114,7 +136,6 @@ def exigir_senha_do_painel(x_painel_senha: Optional[str] = Header(default=None))
             f"Muitas tentativas incorretas. Painel bloqueado até "
             f"{ate.strftime('%d/%m/%Y %H:%M:%S')}.",
         )
-    config = ConfigManager()
     if not senha_painel_confere(x_painel_senha or "", config):
         if x_painel_senha:
             _registrar_tentativa_falha_painel()
@@ -799,19 +820,30 @@ def gravar_config(novo: ConfigPainel, config: ConfigManager = Depends(exigir_sen
 
 @app.post("/config/senha/proteger", tags=["configurações"],
           dependencies=[Depends(exigir_permissao_de_escrita)])
-def proteger_senha_do_painel(x_painel_senha: Optional[str] = Header(default=None)):
+def proteger_senha_do_painel(x_painel_senha: Optional[str] = Header(default=None),
+                             x_painel_token: Optional[str] = Header(default=None)):
     """Converte a senha do painel de texto puro para hash PBKDF2.
 
     A senha de acesso continua a mesma; o que muda é que o `.env` deixa de
-    guardá-la legível. Usa a senha do próprio cabeçalho, que acabou de ser
-    validada — nenhuma senha nova é aceita por aqui, para esta rota não virar
-    um jeito de trocar a senha do painel sem saber a atual.
+    guardá-la legível. Nenhuma senha NOVA é aceita por aqui — esta rota não
+    pode virar um jeito de trocar a senha do painel.
+
+    Hasheia o valor que está no `.env`, não o do cabeçalho. A diferença passou
+    a importar na v1.42.0: quem entra pela tela é um admin autenticado por
+    sessão e não digita mais senha alguma, então ler do cabeçalho deixaria o
+    botão "Proteger a senha atual" morto justo para quem deveria usá-lo. Só se
+    chega aqui com `painel_usa_senha_em_texto_puro()` verdadeiro, e aí o texto
+    puro do `.env` É a senha válida — é contra ele que o cabeçalho seria
+    conferido de qualquer forma. Não afrouxa nada: `SENHA_PAINEL_ADMIN` está
+    fora de `CHAVES_EDITAVEIS_PAINEL`, então nem por esta rota nem por
+    `POST /config` um admin escolhe o valor; ele só troca de formato.
     """
-    config = exigir_senha_do_painel(x_painel_senha)
+    config = exigir_senha_do_painel(x_painel_senha, x_painel_token)
     if not painel_usa_senha_em_texto_puro(config):
         return {"ok": True, "convertida": False,
                 "mensagem": "A senha do painel já está protegida com hash."}
-    config.set("SENHA_PAINEL_ADMIN_HASH", gerar_hash_senha(x_painel_senha))
+    config.set("SENHA_PAINEL_ADMIN_HASH",
+               gerar_hash_senha(config.get("SENHA_PAINEL_ADMIN")))
     config.set("SENHA_PAINEL_ADMIN", "")
     config.save()
     logger.info("[api] senha do painel convertida para hash")

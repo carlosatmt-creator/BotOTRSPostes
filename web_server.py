@@ -29,11 +29,13 @@ import logging
 import os
 
 import httpx
-from fastapi import FastAPI, Request, Response
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request, Response, status
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
-from core import BASE_DIR, VERSAO, configurar_logging
+from core import BASE_DIR, ConfigManager, VERSAO, configurar_logging
+from core import usuarios as u
 
 configurar_logging(console=True)
 logger = logging.getLogger(__name__)
@@ -41,9 +43,27 @@ logger = logging.getLogger(__name__)
 API_INTERNA = os.getenv("OTRS_API_INTERNA", "http://127.0.0.1:4600")
 DIST = os.path.join(BASE_DIR, "web", "dist")
 
+COOKIE = "otrs_sessao"
+# `Secure` manda o cookie só por HTTPS. Em produção o site é HTTPS (Cloudflare),
+# mas o desenvolvimento roda em `http://localhost` — e com `Secure` ligado o
+# navegador simplesmente não guardaria o cookie ali, quebrando o login local sem
+# mensagem de erro. Daí a variável, com o padrão SEGURO.
+COOKIE_SECURE = (os.getenv("OTRS_COOKIE_SECURE", "true").strip().lower()
+                 not in ("0", "false", "nao", "não"))
+
+# Rotas da API que dispensam sessão. Só o healthcheck: é o que o Uptime Kuma
+# consome de fora, sem cookie nenhum, e exigir sessão aqui derrubaria o monitor
+# — que passaria a alarmar justamente quando o sistema está bem.
+ROTAS_LIVRES = ("saude",)
+
+# Rotas que exigem ADMINISTRADOR. É a tradução literal do pedido: o usuário
+# normal não alcança os Parâmetros do .env — onde mora a senha do OTRS. Cidades
+# e Notificações seguem liberadas para todo mundo que entrou.
+PREFIXOS_ADMIN = ("config",)
+
 app = FastAPI(
     title="BotOTRSPostes — front",
-    description="Serve o React e faz proxy para a API interna.",
+    description="Serve o React, autentica a sessão e faz proxy para a API interna.",
     version=VERSAO,
 )
 
@@ -52,26 +72,83 @@ def _token():
     return (os.getenv("OTRS_API_TOKEN") or "").strip()
 
 
+def _painel_token():
+    """Segredo de máquina que o proxy injeta no lugar da senha digitada.
+
+    Até a v1.42.0 as rotas de configuração exigiam a senha do painel DIGITADA a
+    cada sessão de navegador — uma segunda senha, além do login. Com papéis, quem
+    decide se pode configurar é o papel do usuário autenticado, verificado aqui;
+    o segundo segredo continua existindo (a convenção do `CLAUDE.md` de nunca
+    juntar os dois níveis segue valendo), só deixou de ser humano.
+
+    Mesma assimetria do `X-API-Key`: injetado aqui, nunca sai do servidor.
+    """
+    return (ConfigManager().get("OTRS_PAINEL_TOKEN") or "").strip()
+
+
+def sessao_atual(request: Request):
+    """Usuário da sessão, ou None. Lê o cookie e valida no BANCO.
+
+    Validar no banco a cada requisição é o que dá revogação real: excluir um
+    usuário ou fazer logout derruba o acesso na hora, sem esperar o cookie
+    vencer.
+    """
+    return u.validar_sessao(request.cookies.get(COOKIE))
+
+
+def exigir_sessao(request: Request):
+    usuario = sessao_atual(request)
+    if not usuario:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Faça login para continuar.")
+    return usuario
+
+
+def exigir_admin(request: Request):
+    usuario = exigir_sessao(request)
+    if usuario["papel"] != u.PAPEL_ADMIN:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Só um administrador pode fazer isso.",
+        )
+    return usuario
+
+
 @app.api_route("/api/{caminho:path}",
                methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
 async def proxy(caminho: str, request: Request):
-    """Repassa para a API interna, injetando o token nas escritas."""
+    """Repassa para a API interna, injetando o token — SE houver sessão válida.
+
+    Este `if` é a proteção inteira do sistema, e o motivo de o login ficar aqui
+    em vez de só na tela do React. O proxy injeta o `X-API-Key`; enquanto isso
+    era feito para qualquer requisição que chegasse, ele funcionava como um
+    injetor de token universal — e depois que o sistema foi publicado na
+    internet, isso significava que qualquer pessoa abria chamado real no OTRS.
+    Verificado de fora antes desta mudança: `POST /api/agendamentos` respondia
+    201. Esconder botões no front não resolveria nada: `curl` não vê botão.
+    """
+    raiz = caminho.split("/")[0]
+    if raiz not in ROTAS_LIVRES:
+        usuario = exigir_sessao(request)
+        if raiz in PREFIXOS_ADMIN and usuario["papel"] != u.PAPEL_ADMIN:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "Só um administrador pode alterar os parâmetros do sistema.",
+            )
+
     destino = f"/{caminho}"
 
     # Só o essencial é repassado: `host` quebraria o roteamento e
     # `content-length` fica errado se o corpo for reconstruído.
-    #
-    # `x-painel-senha` entra na lista porque a aba Configurações do front
-    # precisa dele. Note a assimetria com o token: aquele é INJETADO aqui e
-    # nunca sai do servidor; este é REPASSADO, porque só o usuário sabe a
-    # senha. Guardá-la aqui transformaria o front num segundo lugar de onde
-    # alguém poderia configurar sem saber a senha.
     cabecalhos = {
         k: v for k, v in request.headers.items()
-        if k.lower() in ("content-type", "accept", "x-painel-senha")
+        if k.lower() in ("content-type", "accept")
     }
     if _token():
         cabecalhos["X-API-Key"] = _token()
+    # O segundo segredo das rotas de configuração, injetado como o token: só
+    # chega aqui quem já passou pelo portão acima.
+    if _painel_token():
+        cabecalhos["X-Painel-Token"] = _painel_token()
 
     corpo = await request.body()
     async with httpx.AsyncClient(base_url=API_INTERNA, timeout=60) as cliente:
@@ -92,6 +169,145 @@ async def proxy(caminho: str, request: Request):
         status_code=resposta.status_code,
         media_type=resposta.headers.get("content-type"),
     )
+
+
+# ============================================================ sessão e login
+#
+# Estas rotas vivem AQUI, e não na `api.py`, de propósito: a API escuta em
+# 127.0.0.1 e se autentica por token, para integrações; sessão de navegador é
+# assunto do front. É a mesma separação que já existia — API = token, front =
+# sessão — só que agora a sessão existe de verdade.
+class Credenciais(BaseModel):
+    usuario: str
+    senha: str
+    lembrar: bool = False
+
+
+class NovoUsuario(BaseModel):
+    usuario: str
+    senha: str
+    papel: str = u.PAPEL_OPERADOR
+
+
+class NovaSenha(BaseModel):
+    senha: str = Field(min_length=8)
+
+
+def _por_cookie(resposta, token, expira):
+    """Grava o cookie de sessão com as três proteções que importam.
+
+    `httponly` é a que mais vale: sem ela, um XSS leria o token com uma linha de
+    JavaScript. `samesite=lax` corta CSRF de outros sites. `secure` restringe a
+    HTTPS — ver `COOKIE_SECURE` para o porquê de ser configurável.
+    """
+    resposta.set_cookie(
+        COOKIE, token, httponly=True, samesite="lax", secure=COOKIE_SECURE,
+        max_age=int((expira - u.agora_br()).total_seconds()), path="/",
+    )
+    return resposta
+
+
+@app.post("/auth/login", tags=["sessão"])
+def login(dados: Credenciais):
+    try:
+        usuario = u.autenticar(dados.usuario, dados.senha)
+    except u.UsuarioBloqueado as e:
+        # 429 e não 401: a tela precisa saber que é bloqueio, senão a pessoa
+        # fica tentando às cegas com a senha certa.
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS,
+                            f"Tentativas demais. Tente de novo após {e.ate[11:16]}.")
+    if not usuario:
+        # Mensagem única para senha errada E usuário inexistente: dizer qual dos
+        # dois falhou entrega metade da credencial a quem está tentando.
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Usuário ou senha incorretos.")
+
+    token, expira = u.criar_sessao(usuario["id"], lembrar=dados.lembrar)
+    logger.info(f"[auth] '{usuario['usuario']}' entrou (lembrar={dados.lembrar}).")
+    return _por_cookie(
+        JSONResponse({"usuario": usuario["usuario"], "papel": usuario["papel"]}),
+        token, expira,
+    )
+
+
+@app.post("/auth/logout", tags=["sessão"])
+def logout(request: Request):
+    """Encerra no SERVIDOR, não só apaga o cookie — senão o token copiado
+    continuaria valendo até vencer."""
+    u.encerrar_sessao(request.cookies.get(COOKIE))
+    resposta = JSONResponse({"ok": True})
+    resposta.delete_cookie(COOKIE, path="/")
+    return resposta
+
+
+@app.get("/auth/eu", tags=["sessão"])
+def quem_sou(request: Request):
+    """Quem está logado. É o que a tela chama no arranque para decidir entre
+    mostrar o login ou o sistema — e o que faz o "lembrar-me" funcionar."""
+    usuario = sessao_atual(request)
+    if not usuario:
+        # 200 com `autenticado: false` em vez de 401: esta rota é a PERGUNTA
+        # "estou logado?", e um 401 aqui viraria erro no console a cada carga
+        # de página de quem ainda não entrou.
+        return {"autenticado": False, "ha_usuarios": u.contar_usuarios() > 0}
+    return {
+        "autenticado": True, "usuario": usuario["usuario"], "papel": usuario["papel"],
+        "admin": usuario["papel"] == u.PAPEL_ADMIN, "ha_usuarios": True,
+    }
+
+
+@app.post("/auth/senha", tags=["sessão"])
+def trocar_minha_senha(dados: NovaSenha, request: Request):
+    """Qualquer um troca a PRÓPRIA senha. Derruba as sessões, inclusive esta."""
+    usuario = exigir_sessao(request)
+    try:
+        u.trocar_senha(usuario["id"], dados.senha)
+    except ValueError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e))
+    resposta = JSONResponse({"ok": True, "reentrar": True})
+    resposta.delete_cookie(COOKIE, path="/")
+    return resposta
+
+
+@app.get("/auth/usuarios", tags=["sessão"])
+def listar_usuarios(request: Request):
+    exigir_admin(request)
+    return u.listar_usuarios()
+
+
+@app.post("/auth/usuarios", status_code=status.HTTP_201_CREATED, tags=["sessão"])
+def criar_usuario(dados: NovoUsuario, request: Request):
+    quem = exigir_admin(request)
+    try:
+        ident = u.criar_usuario(dados.usuario, dados.senha, dados.papel)
+    except ValueError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e))
+    logger.info(f"[auth] '{quem['usuario']}' criou o usuário '{dados.usuario}'.")
+    return u.obter_usuario(ident)
+
+
+@app.delete("/auth/usuarios/{usuario_id}", tags=["sessão"])
+def excluir_usuario(usuario_id: int, request: Request):
+    quem = exigir_admin(request)
+    try:
+        u.excluir_usuario(usuario_id)
+    except ValueError as e:
+        # 409: não é erro de digitação do cliente, é uma regra do sistema
+        # ("é o último administrador") que a tela precisa mostrar como está.
+        raise HTTPException(status.HTTP_409_CONFLICT, str(e))
+    logger.info(f"[auth] '{quem['usuario']}' excluiu o usuário #{usuario_id}.")
+    return {"ok": True}
+
+
+@app.post("/auth/usuarios/{usuario_id}/senha", tags=["sessão"])
+def redefinir_senha(usuario_id: int, dados: NovaSenha, request: Request):
+    """Admin redefine a senha de outro — o caminho para quem esqueceu a sua."""
+    quem = exigir_admin(request)
+    try:
+        u.trocar_senha(usuario_id, dados.senha)
+    except ValueError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e))
+    logger.info(f"[auth] '{quem['usuario']}' redefiniu a senha do usuário #{usuario_id}.")
+    return {"ok": True}
 
 
 @app.get("/saude-front")

@@ -46,11 +46,26 @@ class ClienteFalso:
 
 @pytest.fixture
 def cliente(core, monkeypatch):
+    """Cliente JÁ AUTENTICADO como admin.
+
+    Desde a v1.42.0 o proxy exige sessão — é o portão que fechou a exposição do
+    sistema na internet. Estes testes são sobre o REPASSE de cabeçalhos, que só
+    acontece depois do portão; quem testa o portão em si é o
+    `test_login_proxy.py`.
+    """
+    from core import usuarios as u
+
     monkeypatch.setenv("OTRS_API_TOKEN", "token-de-teste")
+    monkeypatch.setenv("OTRS_COOKIE_SECURE", "false")
     import web_server
+    monkeypatch.setattr(web_server, "COOKIE_SECURE", False)
     monkeypatch.setattr(web_server.httpx, "AsyncClient", ClienteFalso)
+
+    u.criar_usuario("chefe", "senha-forte-123", u.PAPEL_ADMIN)
+    c = fastapi_testclient.TestClient(web_server.app)
+    c.post("/auth/login", json={"usuario": "chefe", "senha": "senha-forte-123"})
     ClienteFalso.ultima = {}
-    return fastapi_testclient.TestClient(web_server.app)
+    return c
 
 
 def test_injeta_o_token_da_api(cliente):
@@ -59,10 +74,20 @@ def test_injeta_o_token_da_api(cliente):
     assert ClienteFalso.ultima["headers"]["X-API-Key"] == "token-de-teste"
 
 
-def test_repassa_a_senha_do_painel(cliente):
-    """Sem isto a aba Configurações do front não teria como se autenticar."""
+def test_nao_repassa_mais_a_senha_do_painel(cliente):
+    """Inverteu na v1.42.0, e o teste antigo virou este de propósito.
+
+    Até então o proxy REPASSAVA o `X-Painel-Senha` que vinha do navegador,
+    porque a aba Configurações se autenticava com ele. Com login por papel,
+    quem decide é a SESSÃO — e o segundo segredo passou a ser injetado aqui
+    (`X-Painel-Token`), como o `X-API-Key` sempre foi. Continuar repassando um
+    cabeçalho vindo do navegador daria a quem o forjasse um caminho paralelo
+    ao papel do usuário.
+    """
     cliente.get("/api/config", headers={"X-Painel-Senha": "segredo"})
-    assert ClienteFalso.ultima["headers"]["x-painel-senha"] == "segredo"
+
+    enviados = {k.lower() for k in ClienteFalso.ultima["headers"]}
+    assert "x-painel-senha" not in enviados
 
 
 def test_nao_repassa_cabecalhos_alheios(cliente):
