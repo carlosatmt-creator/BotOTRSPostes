@@ -114,6 +114,33 @@ Só o tempo de abrir o navegador (0,5s × 0,2s) é sinal limpo de CPU; login e f
 
 ### O que ficou pendente para uma migração de fato
 
-1. **Evolution GO (WhatsApp) vive no ZimaOS**, em `127.0.0.1:4100`. Mover o bot para a VPS quebra essa chamada. Ou a Evolution migra junto (e o número precisa ser repareado), ou é preciso um túnel — que traz de volta a dependência da rede local.
+1. **Evolution GO (WhatsApp) vive no ZimaOS**, em `127.0.0.1:4100`. Mover o bot para a VPS quebra essa chamada. Ou a Evolution migra junto (e o número precisa ser repareado), ou é preciso um túnel — que traz de volta a dependência da rede local. **Se a Evolution migrar, reaplicar o `ALTER SYSTEM SET idle_session_timeout` no Postgres dela** — a correção do vazamento vive no volume, não no repositório, e sem ela o WhatsApp para sozinho em ~9 dias (§10).
 2. **A VPS não está ociosa**: já roda 7 containers (portão/MQTT, sistema financeiro, PocketBase, Uptime Kuma, Portainer), com load ~1,8 de 4 núcleos. Um Chrome headless é guloso e vai concorrer.
 3. A favor: 23GB de RAM (20GB livres), IP público (dispensa o túnel Cloudflare), e já tem Docker/Portainer/CasaOS.
+
+## 10. Incidente: WhatsApp parou de enviar — vazamento de conexões da Evolution GO (11/08/2026)
+
+**Sintoma**: chamado criado normalmente no OTRS, mas `📲 WhatsApp: 0 de 2 destinatário(s) notificado(s)`, com `ReadTimeout` em `127.0.0.1:4100` depois de 20s por destinatário. O supervisor da obra não foi avisado. Último envio bem-sucedido: 08/08.
+
+**Causa raiz**: **não é deste projeto** — é a Evolution GO vazando pools do Postgres. Cada tentativa de (re)conexão cria um `sqlstore` novo e o `sql.DB` abandonado nunca recebe `Close()`; as conexões ficam `idle` para sempre. Em 9 dias de uptime acumulou **99 ociosas** (a mais antiga com 8 dias e meio) e estourou o `max_connections=100` do Postgres. Sem banco, a Evolution não carrega a sessão do WhatsApp e todo envio falha com `pq: sorry, too many clients already` → `no active session found`.
+
+Diagnóstico que separou as camadas: o HTTP dela respondia em **1 ms** (404 nas rotas inexistentes), então servidor web e rede (`network_mode: host`) estavam sãos — só o envio travava.
+
+**Upstream não corrigiu**: [issue #106](https://github.com/evolution-foundation/evolution-go/issues/106) (aberta em 07/07) descreve exatamente este caso, [issue #109](https://github.com/evolution-foundation/evolution-go/issues/109) o sintoma, e há **cinco PRs abertas** com a mesma correção (#102, #117, #131, #142, #168), nenhuma mergeada. **Não adianta atualizar a imagem** (`evoapicloud/evolution-go:latest`).
+
+**Correção** — em duas partes, porque uma não substitui a outra:
+
+1. *Limpeza* das 99 já vazadas, com `pg_terminate_backend` sobre `client backend` ocioso há mais de 1h. Preferível a `docker restart evolution-go`: não mexe na sessão do WhatsApp, então não arrisca pedir QR.
+2. *Prevenção*, que é o que impede a recorrência:
+
+```sql
+ALTER SYSTEM SET idle_session_timeout = '10min';  SELECT pg_reload_conf();
+```
+
+O vazamento continua existindo no código da Evolution, mas um pool abandonado fica ocioso **por definição** — então sempre cai nessa rede, e morre em 10 minutos em vez de acumular por 9 dias.
+
+**Armadilha que custou tempo**: `idle_session_timeout` **não limpa o passado**. Ele arma o cronômetro quando a sessão *entra* em ocioso; as 99 já estavam paradas, bloqueadas esperando um comando que nunca viria, e nunca reexecutariam esse trecho. Ficaram intactas 13 minutos depois de a opção estar valendo. Por isso o passo 1 é obrigatório, não opcional.
+
+**Onde a correção mora, e por que isso é um risco**: em `postgresql.auto.conf`, dentro do bind mount `/DATA/AppData/evolution-go/postgres_data` — **fora deste repositório**. Sobrevive a restart do container, mas **não** a recriar o volume nem à migração para a VPS (§9). Ao migrar, reaplicar o `ALTER SYSTEM` é passo obrigatório, senão o WhatsApp para de novo depois de ~9 dias, com o sintoma mais confuso possível: tudo parece certo.
+
+**Lição para este projeto**: o `notificar_supervisor_whatsapp()` é best-effort e segurou como devia — o chamado foi criado, `ultimo_erro` ficou `None`, nada foi revertido (convenção 11 do `CLAUDE.md`). Mas a falha ficou **só no log**: cada destinatário já é gravado em `notificacoes_enviadas` com `sucesso=0` e o erro, e ninguém lê essa tabela. "Chamado criado e ninguém avisado" é um desfecho ruim que hoje não dispara alarme nenhum — candidato natural a virar problema de saúde em `core/saude.py`, como falha de execução e backup atrasado viraram na v1.39.0.
