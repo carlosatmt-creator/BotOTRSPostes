@@ -138,3 +138,28 @@ def test_whatsapp_omite_os_campos_que_o_tipo_nao_tem():
     antigo = montar_mensagem_whatsapp(dict(DADOS), "2026", "http://x")
     assert "Quantidade de Postes: 3" in antigo, "o fluxo antigo não pode mudar"
     assert "Horario: 07:00 as 17:00" in antigo
+
+
+def test_whatsapp_qualifica_a_data_conforme_o_tipo():
+    """"Data: 25/08" sozinha numa notificação seria lida como data de OBRA.
+
+    O supervisor mobilizaria equipe para um dia que é, na verdade, o limite
+    para responder. No corpo do chamado o rótulo já era explícito; a mensagem
+    é que ficava ambígua.
+    """
+    from core.whatsapp import montar_mensagem_whatsapp
+
+    notif = montar_mensagem_whatsapp(dict(DADOS, tipo_servico=TIPO_NOTIFICACAO),
+                                     "2026", "http://x")
+    assert "Prazo para responder: 20/08/2026" in notif
+    assert "\nData: " not in notif
+
+    mutirao = montar_mensagem_whatsapp(dict(DADOS, tipo_servico=TIPO_MUTIRAO),
+                                       "2026", "http://x")
+    assert "Data do mutirão: 20/08/2026" in mutirao
+
+    # A da troca de postes NÃO muda: é a que os supervisores leem desde sempre,
+    # e mexer nela sem motivo é ruído para quem já sabe o que esperar.
+    antigo = montar_mensagem_whatsapp(dict(DADOS, tipo_servico=TIPO_TROCA_POSTES),
+                                      "2026", "http://x")
+    assert "Data: 20/08/2026" in antigo

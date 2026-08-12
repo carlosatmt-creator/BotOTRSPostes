@@ -174,14 +174,24 @@ PERFIL_POR_TIPO = {
         "servico_filho": SERVICO_FILHO,
         "sla_filho": SLA_CHAMADO,
         "rotulo_data": "Data da troca de Postes",
+        # Rótulo CURTO, para o WhatsApp. Separado do de cima porque o corpo do
+        # chamado tem espaço para ser formal e a mensagem não — e porque este
+        # da troca de postes precisa continuar sendo exatamente "Data", que é
+        # o que os supervisores leem desde sempre.
+        "rotulo_data_whats": "Data",
         "tem_horario": True,
         "tem_qtd_postes": True,
     },
     TIPO_NOTIFICACAO: dict(_REGULARIZACAO,
                            rotulo_data="Data máxima para responder a notificação",
+                           # Sozinha na mensagem, "Data" seria lida como data
+                           # de obra — o supervisor mobilizaria equipe para um
+                           # dia que é, na verdade, o limite para responder.
+                           rotulo_data_whats="Prazo para responder",
                            tem_horario=False, tem_qtd_postes=False),
     TIPO_MUTIRAO: dict(_REGULARIZACAO,
                        rotulo_data="Data do mutirão",
+                       rotulo_data_whats="Data do mutirão",
                        tem_horario=True, tem_qtd_postes=False),
 }
 

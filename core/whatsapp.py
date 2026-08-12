@@ -43,7 +43,7 @@ def montar_mensagem_whatsapp(dados, chamado_filho, url_chamado, agora=None):
         # assunto dizendo 04/08 - duas datas diferentes para a mesma obra.
         # Vale sempre que a criação não é no mesmo dia da obra, o que passou a
         # ser a regra com o agendamento em D-1.
-        f"Data: {dados['data']}",
+        f"{perfil['rotulo_data_whats']}: {dados['data']}",
     ]
     if perfil["tem_horario"]:
         # O horário aceita texto livre (ex. "7:00 as 16:00", "manhã"), então vai

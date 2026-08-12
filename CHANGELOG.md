@@ -5,6 +5,15 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.45.1] — 2026-08-12 — a data no WhatsApp agora diz QUE data é
+
+### Corrigido
+- **Na notificação, a mensagem do WhatsApp dizia só `Data: 25/08/2026`** — e sozinha, sem o contexto do formulário, essa linha se lê como data de obra. O supervisor podia mobilizar equipe para um dia que é, na verdade, o **limite para responder**. No corpo do chamado o rótulo já era explícito; era a mensagem que ficava ambígua.
+- Cada tipo passa a ter rótulo próprio: **`Prazo para responder:`** na notificação, **`Data do mutirão:`** no mutirão. A troca de postes **continua com `Data:`**, exatamente como sempre — é o que os supervisores leem há meses, e mexer nela sem motivo é ruído para quem já sabe o que esperar. Há teste garantindo justamente isso.
+
+### Notas técnicas
+- Rótulo do WhatsApp é campo SEPARADO do rótulo do corpo do chamado (`rotulo_data_whats` × `rotulo_data`): o corpo tem espaço para ser formal ("Data máxima para responder a notificação"), a mensagem não.
+
 ## [1.45.0] — 2026-08-12 — aba Notificações e Mutirões
 
 ### Adicionado
