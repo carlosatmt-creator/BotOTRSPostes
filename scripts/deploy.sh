@@ -95,10 +95,17 @@ fi
 azul "1. Estado ANTES (é o que transforma 'parece que subiu' em verificação)"
 
 remoto "df -h /DATA | tail -1"
-VERSAO_ANTES="$(remoto "curl -s localhost:4500/api/openapi.json" | grep -o '"version":"[0-9.]*"' | head -1 | cut -d'"' -f4)"
-HISTORICO_ANTES="$(remoto "curl -s 'localhost:4500/api/historico?limite=500'" | grep -o chamado_pai | wc -l | tr -d ' ')"
-AGENDAMENTOS_ANTES="$(remoto "curl -s localhost:4500/api/agendamentos" | grep -o '"id":' | wc -l | tr -d ' ')"
-FILA="$(remoto "curl -s localhost:4500/api/execucoes")"
+
+# As medicoes vao na API DIRETA (4600), nao na 4500: desde a v1.42.0 o proxy
+# exige sessao e um curl sem cookie leva 401 -- o histórico viria com 0
+# registros e o script abortaria dizendo que "a API não respondeu direito".
+# Foi exatamente o que aconteceu no primeiro deploy da v1.43.0. A API em si
+# nao mudou: leitura e livre, e isto roda no proprio servidor. A 4500 segue
+# sendo usada onde o objetivo E testar front+proxy juntos (saude e bundle).
+VERSAO_ANTES="$(remoto "curl -s localhost:4600/openapi.json" | grep -o '"version":"[0-9.]*"' | head -1 | cut -d'"' -f4)"
+HISTORICO_ANTES="$(remoto "curl -s 'localhost:4600/historico?limite=500'" | grep -o chamado_pai | wc -l | tr -d ' ')"
+AGENDAMENTOS_ANTES="$(remoto "curl -s localhost:4600/agendamentos" | grep -o '"id":' | wc -l | tr -d ' ')"
+FILA="$(remoto "curl -s localhost:4600/execucoes")"
 ok "versão $VERSAO_ANTES · histórico $HISTORICO_ANTES · agendamentos $AGENDAMENTOS_ANTES · fila $FILA"
 
 [ "$HISTORICO_ANTES" -gt 0 ] || morrer "o histórico veio com 0 registros — a API não respondeu direito"
@@ -198,7 +205,7 @@ if [ "$DRY_RUN" = "1" ]; then
   exit 0
 fi
 
-VERSAO_DEPOIS="$(remoto "curl -s localhost:4500/api/openapi.json" | grep -o '"version":"[0-9.]*"' | head -1 | cut -d'"' -f4)"
+VERSAO_DEPOIS="$(remoto "curl -s localhost:4600/openapi.json" | grep -o '"version":"[0-9.]*"' | head -1 | cut -d'"' -f4)"
 [ "$VERSAO_DEPOIS" = "$VERSAO" ] || morrer "a API responde v$VERSAO_DEPOIS, esperado v$VERSAO"
 ok "versão $VERSAO_DEPOIS"
 
@@ -206,11 +213,19 @@ SAUDE="$(remoto "curl -s -o /dev/null -w '%{http_code}' localhost:4500/api/saude
 [ "$SAUDE" = "200" ] || aviso "/api/saude respondeu $SAUDE — veja os problemas em /api/saude"
 [ "$SAUDE" = "200" ] && ok "/api/saude 200"
 
-HISTORICO_DEPOIS="$(remoto "curl -s 'localhost:4500/api/historico?limite=500'" | grep -o chamado_pai | wc -l | tr -d ' ')"
+# O portão do login, pela porta PUBLICADA. Sem isto, um deploy que quebrasse a
+# autenticação subiria calado — e foi assim que o sistema ficou meses na
+# internet aceitando POST /api/agendamentos de qualquer visitante. É `morrer`,
+# não `aviso`: publicar o sistema aberto é pior que não publicar.
+PORTAO="$(remoto "curl -s -o /dev/null -w '%{http_code}' 'localhost:4500/api/historico?limite=1'")"
+[ "$PORTAO" = "401" ] || morrer "/api/historico sem sessão respondeu $PORTAO, esperado 401 — O LOGIN NÃO ESTÁ PROTEGENDO"
+ok "portão do login: 401 sem sessão"
+
+HISTORICO_DEPOIS="$(remoto "curl -s 'localhost:4600/historico?limite=500'" | grep -o chamado_pai | wc -l | tr -d ' ')"
 [ "$HISTORICO_DEPOIS" = "$HISTORICO_ANTES" ] || morrer "histórico foi de $HISTORICO_ANTES para $HISTORICO_DEPOIS — RESTAURE o backup logs/historico.db.bak-v$VERSAO-$CARIMBO"
 ok "histórico intacto: $HISTORICO_DEPOIS registros"
 
-AGENDAMENTOS_DEPOIS="$(remoto "curl -s localhost:4500/api/agendamentos" | grep -o '"id":' | wc -l | tr -d ' ')"
+AGENDAMENTOS_DEPOIS="$(remoto "curl -s localhost:4600/agendamentos" | grep -o '"id":' | wc -l | tr -d ' ')"
 [ "$AGENDAMENTOS_DEPOIS" = "$AGENDAMENTOS_ANTES" ] || aviso "agendamentos abertos: $AGENDAMENTOS_ANTES → $AGENDAMENTOS_DEPOIS"
 ok "agendamentos abertos: $AGENDAMENTOS_DEPOIS"
 
