@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url'
 
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import tailwindcss from '@tailwindcss/vite'
 
 // A versão sai do arquivo `VERSION` da raiz — o MESMO que a API lê. Carimbá-la
 // no bundle é o que permite a tela comparar as duas e perceber que um deploy
@@ -28,7 +29,12 @@ function versaoDoProjeto() {
 // /api vai para a API real. Assim o código do front é o mesmo nos dois modos e
 // nunca precisa saber o endereço da API.
 export default defineConfig({
-  plugins: [react()],
+  // O Tailwind v4 se configura no PRÓPRIO CSS (`@theme` em estilos.css), não
+  // num tailwind.config.js. O plugin abaixo é o que varre o JSX e gera só as
+  // classes usadas — por isso nada de `cdn.tailwindcss.com`, que serve para
+  // protótipo: ele baixa o Tailwind inteiro em tempo de execução e depende de
+  // internet, coisa que um sistema self-hosted não pode assumir.
+  plugins: [tailwindcss(), react()],
   base: '',
   define: {
     __VERSAO_BUILD__: JSON.stringify(versaoDoProjeto()),

@@ -1,5 +1,71 @@
+@import "tailwindcss";
+
+/* A interface é dark-only, por decisão de design (v1.47.0). Antes havia tema
+   claro e escuro por `prefers-color-scheme`; o claro exigia um segundo jogo de
+   cores semânticas e vivia atrás em contraste. Um sistema de operação usado
+   sempre no mesmo lugar não ganha nada com dois temas — ganha uma superfície a
+   mais para errar. `color-scheme: dark` faz os controles nativos (date picker,
+   scrollbar, autofill) virem escuros junto. */
+@theme {
+  --color-scheme: dark;
+}
+
 :root {
-  color-scheme: light dark;
+  color-scheme: dark;
+}
+
+/* O fundo mora aqui, e não só numa classe do <body>, porque o `html` é o que
+   pinta a área além do conteúdo (o "overscroll" no celular). Sem isto, puxar
+   a página para baixo mostra uma faixa branca. */
+html {
+  background-color: var(--color-zinc-950);
+}
+
+body {
+  margin: 0;
+  background-color: var(--color-zinc-950);
+  color: var(--color-zinc-100);
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+    "Helvetica Neue", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Foco visível em tudo que recebe teclado. O Tailwind zera o outline padrão do
+   navegador, e sem isto quem navega por Tab fica sem saber onde está — era uma
+   das falhas de acessibilidade já corrigidas nesta interface, e reintroduzi-la
+   junto com o redesign seria um retrocesso silencioso. */
+:focus-visible {
+  outline: 2px solid var(--color-indigo-500);
+  outline-offset: 2px;
+  border-radius: 0.25rem;
+}
+
+/* Campos de data/hora nativos vêm com o ícone do calendário quase invisível
+   sobre fundo escuro em navegadores Chromium. */
+input[type="date"]::-webkit-calendar-picker-indicator,
+input[type="time"]::-webkit-calendar-picker-indicator {
+  filter: invert(0.7);
+  cursor: pointer;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ==========================================================================
+   CAMADA LEGADA — sai quando o último componente virar Tailwind (v1.47.0).
+   Os componentes ainda não convertidos dependem destas classes; apagá-las
+   antes da hora deixaria metade da interface sem estilo nenhum, o que é bem
+   pior que "metade com o visual antigo".
+   ========================================================================== */
+:root {
+  color-scheme: dark;
   --fundo: #0e1117;
   --superficie: #161b25;
   --borda: #2a323f;
@@ -19,20 +85,10 @@
    em tema claro por padrão, então o problema não aparecia para quem usa o
    sistema no escuro. Todas as substitutas abaixo passam de 4,5:1 sobre `--fundo`
    E sobre `--superficie`, e mantêm branco legível por cima (botão primário). */
-@media (prefers-color-scheme: light) {
-  :root {
-    --fundo: #ffffff;
-    --superficie: #f6f7f9;
-    --borda: #dfe3ea;
-    --texto: #1b1f27;
-    --texto-fraco: #5c6675;
-    --acento: #c62222;   /* 5,36:1 */
-    --ok: #137a38;       /* 5,06:1 */
-    --alerta: #7c5800;   /* 6,02:1 */
-    --erro: #b02a15;     /* 6,15:1 */
-    --link: #0a58ca;     /* 6,01:1 */
-  }
-}
+/* O bloco do tema claro do legado saiu na v1.47.0: a interface é
+   dark-only agora, e mantê-lo deixaria o fundo branco em máquina
+   configurada em claro, com os componentes Tailwind escuros por
+   cima. */
 
 * { box-sizing: border-box; }
 

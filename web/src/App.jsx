@@ -3,6 +3,41 @@ import { api, registrarPerdaDeSessao } from './api.js'
 import { auth } from './sessao.js'
 import { VERSAO_BUNDLE, bundleDesatualizado } from './versao.js'
 import { TIPOS_DA_ABA_NOTIFICACOES } from './tipos-servico.js'
+import { Aviso } from './ui.jsx'
+import {
+  Activity, AlertTriangle, Bell, Calendar, Cpu, FileText, HardDrive, History,
+  ScrollText, Settings, ShieldCheck, User, Wrench,
+} from 'lucide-react'
+
+// As abas em dados, não em JSX repetido: a marcação de cada uma é idêntica e
+// só o rótulo e o ícone mudam. Acrescentar uma aba passa a ser uma linha.
+const ABAS = [
+  { id: 'formulario',   rotulo: 'Troca de Postes',        icone: FileText },
+  { id: 'notificacoes', rotulo: 'Notificações e Mutirões', icone: Bell },
+  { id: 'agendados',    rotulo: 'Agendados',              icone: Calendar },
+  { id: 'historico',    rotulo: 'Histórico',              icone: History },
+  { id: 'config',       rotulo: 'Configurações',          icone: Settings },
+  { id: 'changelog',    rotulo: 'Changelog',              icone: ScrollText },
+]
+
+/**
+ * Um sinal do cabeçalho. A cor carrega a informação — verde/vermelho diz o
+ * estado antes de qualquer leitura — e o `title` traz o detalhe (quantos GB
+ * livres, quando foi o último sinal) para quem quiser parar o mouse.
+ */
+function SinalDeSaude({ ok, icone: Icone, titulo, children }) {
+  return (
+    <span title={titulo}
+          className={`flex items-center gap-1.5 border px-3 py-1.5 rounded-full font-medium ${ok
+            ? 'bg-emerald-950/40 text-emerald-400 border-emerald-800/60'
+            : 'bg-rose-950/40 text-rose-400 border-rose-800/60'}`}>
+      {ok
+        ? <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
+        : <Icone className="w-3.5 h-3.5" aria-hidden="true" />}
+      {children}
+    </span>
+  )
+}
 import Login from './componentes/Login.jsx'
 import Formulario from './componentes/Formulario.jsx'
 import Agendados from './componentes/Agendados.jsx'
@@ -74,110 +109,145 @@ export default function App() {
   //     chega a chamar a API e tomar 401.
   //   - autenticado: o sistema.
   if (sessao === undefined) {
-    return <div className="pagina"><div className="vazio">Carregando…</div></div>
-  }
-
-  if (!autenticado) {
     return (
-      <div className="pagina">
-        <header>
-          <h1>🔧 Automações Chamados OTRS</h1>
-          <div className="versao">Automação OTRS</div>
-        </header>
-        <main>
-          <Login haUsuarios={sessao.ha_usuarios !== false}
-                 aoEntrar={() => perguntarQuemSou()} />
-        </main>
+      <div className="min-h-screen grid place-items-center text-sm text-zinc-500">
+        Carregando…
       </div>
     )
   }
 
-  return (
-    <div className="pagina">
-      <header>
-        <h1>🔧 Automações Chamados OTRS</h1>
-        {/* A versão vem de `/saude`, que é a versão da API rodando de verdade —
-            não um número escrito no bundle, que ficaria para trás no dia em que
-            só o back subisse. */}
-        <div className="versao">
-          Automação OTRS{saude?.versao ? ` v${saude.versao}` : ''}
-          {' · '}
-          <span title={sessao.papel === 'admin' ? 'Administrador' : 'Usuário normal'}>
-            {sessao.papel === 'admin' ? '👑' : '👤'} {sessao.usuario}
-          </span>
-          {' '}
-          <button className="link-sair" onClick={sair}>sair</button>
-        </div>
-        {saude && (
-          <div className="saude">
-            {/* Um sinal por assunto: qual está vermelho já diz onde olhar, o
-                que a linha única não dizia. Cada limiar é o do servidor (vem
-                no próprio payload), nunca um número repetido aqui. */}
-            <span className="sinal">
-              <span className={`bolinha ${saude.ok ? '' : 'ruim'}`} />
-              {saude.ok ? 'sistema saudável' : 'sistema com problema'}
-            </span>
-            <span className="sinal" title={saude.disco
-              ? `${saude.disco.livre_gb} GB livres de ${saude.disco.total_gb} GB`
-              : ''}>
-              <span className={`bolinha ${discoOk ? '' : 'ruim'}`} />
-              disco {saude.disco?.percentual ?? '—'}%
-            </span>
-            <span className="sinal" title={saude.executor?.ultimo_sinal
-              ? `último sinal em ${new Date(saude.executor.ultimo_sinal).toLocaleString('pt-BR')}`
-              : 'o executor nunca deu sinal de vida'}>
-              <span className={`bolinha ${executorOk ? '' : 'ruim'}`} />
-              executor {executorOk ? 'ativo' : 'parado'}
-            </span>
+  if (!autenticado) {
+    return (
+      <div className="min-h-screen grid place-items-center p-4">
+        <div className="w-full max-w-sm space-y-6">
+          <div className="flex items-center justify-center gap-2.5">
+            <div className="p-2 bg-indigo-500/10 border border-indigo-500/20 rounded-lg text-indigo-400">
+              <Wrench className="w-5 h-5" aria-hidden="true" />
+            </div>
+            <h1 className="text-lg font-bold tracking-tight">Automações Chamados OTRS</h1>
           </div>
-        )}
+          <Login haUsuarios={sessao.ha_usuarios !== false}
+                 aoEntrar={() => perguntarQuemSou()} />
+        </div>
+      </div>
+    )
+  }
+
+  const ehAdmin = sessao.papel === 'admin'
+
+  return (
+    <div className="min-h-screen p-4 md:p-6">
+      <div className="max-w-6xl mx-auto space-y-6">
+        <header className="flex flex-col md:flex-row md:items-center justify-between gap-4
+                           border-b border-zinc-800 pb-4">
+          <div>
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <div className="p-2 bg-indigo-500/10 border border-indigo-500/20 rounded-lg text-indigo-400">
+                <Wrench className="w-5 h-5" aria-hidden="true" />
+              </div>
+              <h1 className="text-xl font-bold tracking-tight">Automações Chamados OTRS</h1>
+              {/* A versão vem de `/saude`, que é a versão da API rodando de
+                  verdade — não um número escrito no bundle, que ficaria para
+                  trás no dia em que só o back subisse. */}
+              {saude?.versao && (
+                <span className="text-xs bg-zinc-800 text-zinc-400 font-mono px-2 py-0.5
+                                 rounded border border-zinc-700/50">v{saude.versao}</span>
+              )}
+            </div>
+            <p className="text-xs text-zinc-400 mt-1.5 pl-1 flex items-center gap-1.5">
+              {ehAdmin
+                ? <ShieldCheck className="w-3.5 h-3.5 text-indigo-400" aria-hidden="true" />
+                : <User className="w-3.5 h-3.5 text-zinc-500" aria-hidden="true" />}
+              <span>
+                Conectado como <strong className="text-zinc-200">{sessao.usuario}</strong>
+                {ehAdmin && <span className="text-zinc-500"> (administrador)</span>}
+              </span>
+              <span className="text-zinc-700">•</span>
+              <button onClick={sair}
+                      className="text-indigo-400 hover:text-indigo-300 hover:underline">
+                Sair
+              </button>
+            </p>
+          </div>
+
+          {saude && (
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {/* Um sinal por assunto: qual está vermelho já diz onde olhar, o
+                  que a linha única não dizia. Cada limiar é o do servidor (vem
+                  no próprio payload), nunca um número repetido aqui. */}
+              <SinalDeSaude ok={saude.ok} icone={Activity}
+                            titulo={saude.ok ? 'Nenhum problema detectado' : saude.problemas?.join(' · ')}>
+                {saude.ok ? 'Sistema saudável' : 'Sistema com problema'}
+              </SinalDeSaude>
+              <SinalDeSaude ok={discoOk} icone={HardDrive} titulo={saude.disco
+                ? `${saude.disco.livre_gb} GB livres de ${saude.disco.total_gb} GB` : ''}>
+                Disco: <strong className="text-zinc-100">{saude.disco?.percentual ?? '—'}%</strong>
+              </SinalDeSaude>
+              <SinalDeSaude ok={executorOk} icone={Cpu} titulo={saude.executor?.ultimo_sinal
+                ? `Último sinal em ${new Date(saude.executor.ultimo_sinal).toLocaleString('pt-BR')}`
+                : 'O executor nunca deu sinal de vida'}>
+                Executor {executorOk ? 'ativo' : 'parado'}
+              </SinalDeSaude>
+            </div>
+          )}
+        </header>
+
         {saude && !saude.ok && saude.problemas?.length > 0 && (
-          <div className="saude problemas">{saude.problemas.join(' · ')}</div>
+          <Aviso tom="erro" icone={AlertTriangle}>{saude.problemas.join(' · ')}</Aviso>
         )}
+
         {/* O deploy que esquece o `npm run build` era invisível: a versão no
             cabeçalho vem da API e continuava certa com o front velho na tela. */}
         {bundleVelho && (
-          <div className="saude problemas">
-            ⚠️ Esta página é a v{VERSAO_BUNDLE} e a API é a v{saude.versao} — o
-            bundle do front não foi atualizado no último deploy. Recarregue; se
-            persistir, falta enviar o <code>web/dist</code>.
-          </div>
+          <Aviso tom="erro" icone={AlertTriangle}>
+            Esta página é a v{VERSAO_BUNDLE} e a API é a v{saude.versao} — o bundle
+            do front não foi atualizado no último deploy. Recarregue; se persistir,
+            falta enviar o <code className="font-mono text-rose-300">web/dist</code>.
+          </Aviso>
         )}
-      </header>
 
-      <nav className="abas">
-        <button className={aba === 'formulario' ? 'ativa' : ''}
-                onClick={() => definirAba('formulario')}>📝 Troca de Postes</button>
-        <button className={aba === 'notificacoes' ? 'ativa' : ''}
-                onClick={() => definirAba('notificacoes')}>📋 Notificações e Mutirões</button>
-        <button className={aba === 'agendados' ? 'ativa' : ''}
-                onClick={() => definirAba('agendados')}>
-          🗓️ Agendados{qtdAgendados ? ` (${qtdAgendados})` : ''}
-        </button>
-        <button className={aba === 'historico' ? 'ativa' : ''}
-                onClick={() => definirAba('historico')}>📜 Histórico</button>
-        <button className={aba === 'config' ? 'ativa' : ''}
-                onClick={() => definirAba('config')}>⚙️ Configurações</button>
-        <button className={aba === 'changelog' ? 'ativa' : ''}
-                onClick={() => definirAba('changelog')}>🗒️ Changelog</button>
-      </nav>
+        <nav className="flex border-b border-zinc-800 gap-1 overflow-x-auto text-sm"
+             aria-label="Seções do sistema">
+          {ABAS.map(({ id, rotulo, icone: Icone }) => {
+            const ativa = aba === id
+            const contagem = id === 'agendados' ? qtdAgendados : null
+            return (
+              <button key={id} onClick={() => definirAba(id)}
+                      aria-current={ativa ? 'page' : undefined}
+                      className={`flex items-center gap-2 px-4 py-3 border-b-2 whitespace-nowrap
+                                  transition-colors ${ativa
+                        ? 'border-indigo-500 text-indigo-400 font-medium'
+                        : 'border-transparent text-zinc-400 hover:text-zinc-200'}`}>
+                <Icone className="w-4 h-4" aria-hidden="true" />
+                {rotulo}
+                {contagem ? (
+                  <span className="bg-indigo-500/20 text-indigo-300 border border-indigo-500/30
+                                   text-xs px-2 py-0.5 rounded-full font-semibold tabular-nums">
+                    {contagem}
+                  </span>
+                ) : null}
+              </button>
+            )
+          })}
+        </nav>
 
-      {/* `<main>` não é enfeite semântico: é o ponto de referência que leitor de
-          tela usa para pular direto ao conteúdo, sem reler cabeçalho e abas a
-          cada troca. Era a segunda falha de acessibilidade apontada. */}
-      <main>
-        {aba === 'formulario' && <Formulario aoMudarAgendamentos={atualizarCabecalho} />}
-        {/* Mesmo componente, outro conjunto de tipos: Agendados e Histórico
-            continuam cuidando dos dois fluxos, sem tela nova para nenhum. */}
-        {aba === 'notificacoes' && (
-          <Formulario key="notificacoes" aoMudarAgendamentos={atualizarCabecalho}
-                      tiposOferecidos={TIPOS_DA_ABA_NOTIFICACOES} />
-        )}
-        {aba === 'agendados' && <Agendados aoMudar={atualizarCabecalho} />}
-        {aba === 'historico' && <Historico />}
-        {aba === 'config' && <Configuracoes sessao={sessao} />}
-        {aba === 'changelog' && <Changelog />}
-      </main>
+        {/* `<main>` não é enfeite semântico: é o ponto de referência que leitor de
+            tela usa para pular direto ao conteúdo, sem reler cabeçalho e abas a
+            cada troca. Era a segunda falha de acessibilidade apontada. */}
+        <main className="space-y-5">
+          {aba === 'formulario' && <Formulario aoMudarAgendamentos={atualizarCabecalho} />}
+          {/* Mesmo componente, outro conjunto de tipos: Agendados e Histórico
+              continuam cuidando dos dois fluxos, sem tela nova para nenhum. */}
+          {aba === 'notificacoes' && (
+            <Formulario key="notificacoes" aoMudarAgendamentos={atualizarCabecalho}
+                        tiposOferecidos={TIPOS_DA_ABA_NOTIFICACOES} />
+          )}
+          {aba === 'agendados' && <Agendados aoMudar={atualizarCabecalho} />}
+          {aba === 'historico' && <Historico />}
+          {aba === 'config' && <Configuracoes sessao={sessao} />}
+          {aba === 'changelog' && <Changelog />}
+        </main>
+      </div>
     </div>
   )
 }
