@@ -46,6 +46,7 @@ from core import (AG_EXECUTANDO, AG_PENDENTE, AnexoInvalido,
                   salvar_cidades_por_empresa, salvar_notificacoes,
                   senha_painel_confere, sugerir_agendamento,
                   HORARIOS_STATUS, HORARIOS_STATUS_SABADO,
+                  TIPO_NOTIFICACAO, TIPO_TROCA_POSTES,
                   consulta_de_status_em_andamento, verificacao_mais_recente,
                   validar_config_painel, validar_dados, validar_mapa_cidades,
                   validar_notificacoes,
@@ -152,7 +153,16 @@ def exigir_senha_do_painel(x_painel_senha: Optional[str] = Header(default=None),
 class NovoAgendamento(BaseModel):
     empresa: str = Field(examples=["OnNet"])
     cidade: str = Field(examples=["Patos de Minas"])
-    data_obra: date = Field(description="Data da troca de postes")
+    # Omitido = troca de postes, que é o que toda integração existente manda.
+    # Decide serviço e SLA no OTRS e quais campos o corpo do chamado traz.
+    tipo_servico: str = Field(
+        default=TIPO_TROCA_POSTES,
+        description="troca_postes | notificacao | mutirao",
+        examples=[TIPO_TROCA_POSTES],
+    )
+    data_obra: date = Field(
+        description="Data da obra, do mutirão, ou prazo máximo da notificação",
+    )
     assunto: str = Field(min_length=5, max_length=200)
     localizacao: str = Field(description="Link ou coordenadas", min_length=1)
     horario: str = Field(default="", description="Texto livre da notificação, ex. '08:00 às 17:00'")
@@ -454,6 +464,7 @@ def agendar(novo: NovoAgendamento):
         "data": novo.data_obra.strftime("%d/%m/%Y"), "assunto": novo.assunto,
         "localizacao": novo.localizacao, "horario": novo.horario,
         "qtd_postes": novo.qtd_postes, "texto": novo.texto,
+        "tipo_servico": novo.tipo_servico,
     }
 
     erros = validar_dados(dados)
@@ -461,13 +472,24 @@ def agendar(novo: NovoAgendamento):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "; ".join(erros))
 
     quando = novo.executar_em
+    # Execução imediata é um agendamento com `executar_em = agora` — a fila não
+    # é estrutura separada. O sinalizador existe só para dispensar a checagem
+    # de "tem que ser no futuro" logo abaixo: entre calcular `agora` e chegar
+    # lá, o relógio já andou e o próprio pedido seria recusado.
+    imediato = False
     if quando is None:
-        data_sug, hora_sug, _ = sugerir_agendamento(novo.data_obra, novo.horario)
-        quando = datetime.combine(data_sug, hora_sug)
+        if novo.tipo_servico == TIPO_NOTIFICACAO:
+            # Notificação não se agenda: a data é o PRAZO para responder, então
+            # adiar a criação come justamente o prazo. Quem quiser adiar ainda
+            # pode mandar `executar_em` explícito — a rota não proíbe.
+            quando, imediato = agora_br(), True
+        else:
+            data_sug, hora_sug, _ = sugerir_agendamento(novo.data_obra, novo.horario)
+            quando = datetime.combine(data_sug, hora_sug)
     if quando.tzinfo is None:
         quando = quando.replace(tzinfo=FUSO_BRASIL)
 
-    if quando <= agora_br():
+    if not imediato and quando <= agora_br():
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             f"executar_em precisa ser no futuro (recebido {quando.isoformat()}, "
@@ -555,7 +577,13 @@ class NovaExecucao(BaseModel):
     """Mesmos campos de um agendamento, sem `executar_em`: é para agora."""
     empresa: str = Field(examples=["OnNet"])
     cidade: str = Field(examples=["Patos de Minas"])
-    data_obra: date = Field(description="Data da troca de postes")
+    tipo_servico: str = Field(
+        default=TIPO_TROCA_POSTES,
+        description="troca_postes | notificacao | mutirao",
+    )
+    data_obra: date = Field(
+        description="Data da obra, do mutirão, ou prazo máximo da notificação",
+    )
     assunto: str = Field(min_length=5, max_length=200)
     localizacao: str = Field(min_length=1)
     horario: str = ""
@@ -622,6 +650,7 @@ def iniciar_execucao(nova: NovaExecucao):
         "data": nova.data_obra.strftime("%d/%m/%Y"), "assunto": nova.assunto,
         "localizacao": nova.localizacao, "horario": nova.horario,
         "qtd_postes": nova.qtd_postes, "texto": nova.texto,
+        "tipo_servico": nova.tipo_servico,
     }
     erros = validar_dados(dados)
     if erros:

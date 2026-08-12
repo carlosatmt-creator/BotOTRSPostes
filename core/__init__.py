@@ -67,7 +67,8 @@ from core.robo import (CLIENTE_ESPERADO, FILA_POR_EMPRESA,
                        FILA_ROT_POR_REGIONAL, ItemNaoEncontrado, OTRSRobot,
                        SERVICO_FILHO, SERVICO_PAI_POR_EMPRESA, SLA_CHAMADO,
                        TIPO_CHAMADO, escolher_artigo_para_dividir,
-                       obter_caminho_chromedriver)
+                       montar_corpo_do_chamado, obter_caminho_chromedriver,
+                       perfil_do_chamado)
 from core.saude import (AG_ERRO_JANELA_H, BACKUP_MAX_H, ultimo_backup,
                         ALERTA_COOLDOWN_H, ATRASO_MAX_MIN,
                         HEARTBEAT_MAX_S, LIMIAR_DISCO_ALERTA,
@@ -82,6 +83,10 @@ from core.seguranca import (AUTOMACAO_LOCK_FILE, LOCKOUT_DURACAO_MINUTOS,
                             gerar_hash_senha, liberar_lock_automacao,
                             painel_usa_senha_em_texto_puro,
                             senha_painel_confere, verificar_hash_senha)
+from core.tipos_servico import (ROTULO_DO_TIPO, TIPOS_DA_ABA_NOTIFICACOES,
+                                TIPOS_DE_SERVICO, TIPO_MUTIRAO,
+                                TIPO_NOTIFICACAO, TIPO_TROCA_POSTES,
+                                normalizar_tipo)
 from core.validacao import validar_dados
 from core.whatsapp import (EvolutionWhatsApp, montar_mensagem_whatsapp,
                            notificar_supervisor_whatsapp, saudacao_por_horario)
@@ -107,6 +112,9 @@ __all__ = [
     "NOTIFICACOES_JSON_PATH", "OTRSRobot", "SERVICO_FILHO",
     "SERVICO_PAI_POR_EMPRESA", "SLA_CHAMADO",
     "HORARIOS_STATUS", "HORARIOS_STATUS_SABADO",
+    "ROTULO_DO_TIPO", "TIPOS_DA_ABA_NOTIFICACOES", "TIPOS_DE_SERVICO",
+    "TIPO_MUTIRAO", "TIPO_NOTIFICACAO", "TIPO_TROCA_POSTES",
+    "normalizar_tipo", "perfil_do_chamado", "montar_corpo_do_chamado",
     "consulta_de_status_em_andamento", "deve_consultar_status",
     "TAMANHO_MAXIMO_ANEXO_BYTES", "TEMP_UPLOADS_DIR", "TIPO_CHAMADO",
     "VERSAO", "AG_ERRO_JANELA_H", "BACKUP_MAX_H", "ultimo_backup",

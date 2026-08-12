@@ -20,6 +20,8 @@ from selenium.common.exceptions import (NoSuchElementException,
 from webdriver_manager.chrome import ChromeDriverManager
 
 from core.arquivos import eh_imagem
+from core.tipos_servico import (TIPO_MUTIRAO, TIPO_NOTIFICACAO,
+                                TIPO_TROCA_POSTES, normalizar_tipo)
 from core.validacao import validar_dados
 
 logger = logging.getLogger(__name__)
@@ -148,6 +150,78 @@ SERVICO_FILHO = "Acompanhamento de Manutenção de Postes"
 TIPO_CHAMADO = "Interno"
 SLA_CHAMADO = "5 dias"
 CONTRATO_BUSCA = "dso"
+
+# --- DESTINOS POR TIPO DE SERVIÇO (v1.45.0) ---
+# Três fluxos que compartilham TUDO exceto serviço e SLA: mesma fila do pai
+# (por empresa), mesma fila do filho (por regional), mesmo tipo "Interno" e
+# mesmo contrato. Por isso o que varia mora num mapa, e não num `if` espalhado
+# pelo `executar()` — que tem 300 linhas e é o caminho que abre chamado real.
+#
+# Notificação e mutirão caem no MESMO destino no OTRS; o que os separa é só o
+# formulário (a notificação não tem horário) e o agendamento (notificação sai
+# na hora, mutirão é agendável). Manter as duas chaves mesmo com valor igual
+# deixa o dia em que uma delas mudar ser uma linha, não uma refatoração.
+_REGULARIZACAO = {
+    "servico_pai": "Regularização de rede",   # igual nas duas empresas
+    "sla_pai": "30 dias",
+    "servico_filho": "Exploração em Campo",   # "em Campo", conferido na tela
+    "sla_filho": "5 dias",
+}
+PERFIL_POR_TIPO = {
+    TIPO_TROCA_POSTES: {
+        "servico_pai": None,                  # None = usa SERVICO_PAI_POR_EMPRESA
+        "sla_pai": SLA_CHAMADO,
+        "servico_filho": SERVICO_FILHO,
+        "sla_filho": SLA_CHAMADO,
+        "rotulo_data": "Data da troca de Postes",
+        "tem_horario": True,
+        "tem_qtd_postes": True,
+    },
+    TIPO_NOTIFICACAO: dict(_REGULARIZACAO,
+                           rotulo_data="Data máxima para responder a notificação",
+                           tem_horario=False, tem_qtd_postes=False),
+    TIPO_MUTIRAO: dict(_REGULARIZACAO,
+                       rotulo_data="Data do mutirão",
+                       tem_horario=True, tem_qtd_postes=False),
+}
+
+def perfil_do_chamado(tipo, empresa):
+    """Serviço e SLA de pai e filho, conforme o tipo de serviço e a empresa.
+
+    Tipo ausente ou desconhecido cai em troca de postes **de propósito**: é o
+    que existia antes desta versão, e é o valor dos 87 registros já gravados no
+    banco de produção, que não têm a coluna preenchida. Um `KeyError` aqui
+    deixaria de abrir chamado antigo.
+    """
+    perfil = dict(PERFIL_POR_TIPO[normalizar_tipo(tipo) or TIPO_TROCA_POSTES])
+    if perfil["servico_pai"] is None:
+        perfil["servico_pai"] = SERVICO_PAI_POR_EMPRESA.get(
+            empresa, SERVICO_PAI_POR_EMPRESA["OnNet"])
+    return perfil
+
+def montar_corpo_do_chamado(dados):
+    """Cabeçalho do corpo do chamado, conforme o tipo de serviço.
+
+    Fora do `executar()` de propósito: é a única parte do texto que muda entre
+    os três fluxos, e aqui ela se prova sem abrir navegador. Campo que o tipo
+    não tem some da lista em vez de sair vazio — "Quantidade de Postes: " sem
+    valor num chamado de notificação é pior que a linha não existir.
+    """
+    perfil = perfil_do_chamado(dados.get("tipo_servico"), dados.get("empresa"))
+    div_bar = "=" * 50
+    linhas = [
+        f"Cidade: {dados['cidade']}",
+        f"Regional: {dados['regiao']}",
+        f"Localização: {dados['localizacao']}",
+        f"{perfil['rotulo_data']}: {dados['data']}",
+    ]
+    if perfil["tem_qtd_postes"]:
+        linhas.append(f"Quantidade de Postes: {dados['qtd_postes']}")
+    if perfil["tem_horario"]:
+        linhas.append(f"Horário: {dados['horario']}")
+    corpo = "\n".join(linhas)
+    return (f"{div_bar}\n{corpo}\n{div_bar}\n\n"
+            f"{dados['texto']}\n\n{div_bar}")
 
 # JS que seleciona uma <option> e avisa o OTRS. O disparo tem que ser via
 # jQuery: os campos "Modernize" do OTRS escondem o <select> real e as
@@ -637,7 +711,11 @@ class OTRSRobot:
             self.selecionar_item("FILA", "#Dest", fila_empresa, wait_obj=wait)
             self.esperar_ajax()
 
-            servico_pai = SERVICO_PAI_POR_EMPRESA.get(dados["empresa"])
+            # Serviço e SLA saem do PERFIL do tipo de serviço: troca de postes,
+            # notificação ou mutirão. Registro sem tipo (todo o histórico
+            # anterior à v1.45.0) cai em troca de postes.
+            perfil = perfil_do_chamado(dados.get("tipo_servico"), dados["empresa"])
+            servico_pai = perfil["servico_pai"]
             if not servico_pai:
                 raise ItemNaoEncontrado(
                     f"Empresa '{dados['empresa']}' não tem serviço mapeado em SERVICO_PAI_POR_EMPRESA."
@@ -648,7 +726,7 @@ class OTRSRobot:
             self.selecionar_item("TIPO", "#TypeID", TIPO_CHAMADO, wait_obj=wait)
             self.esperar_ajax()
 
-            self.selecionar_item("SLA", "#SLAID", SLA_CHAMADO, wait_obj=wait)
+            self.selecionar_item("SLA", "#SLAID", perfil["sla_pai"], wait_obj=wait)
             self.esperar_ajax()
 
             self.selecionar_item("CONTRATO", "#DynamicField_CustomerContract", CONTRATO_BUSCA, wait_obj=wait)
@@ -660,18 +738,9 @@ class OTRSRobot:
             campo_assunto.clear()
             campo_assunto.send_keys(dados['assunto'])
             
-            div_bar = "=" * 50
-            texto_final = (f"{div_bar}\n"
-                           f"Cidade: {dados['cidade']}\n"
-                           f"Regional: {dados['regiao']}\n"
-                           f"Localização: {dados['localizacao']}\n"
-                           f"Data da troca de Postes: {dados['data']}\n"
-                           f"Quantidade de Postes: {dados['qtd_postes']}\n"
-                           f"Horário: {dados['horario']}\n"
-                           f"{div_bar}\n\n"
-                           f"{dados['texto']}\n\n"
-                           f"{div_bar}")
-            
+            texto_final = montar_corpo_do_chamado(dados)
+
+
             try:
                 iframe = self.driver.find_element(By.CSS_SELECTOR, "iframe.cke_wysiwyg_frame")
                 self.driver.switch_to.frame(iframe)
@@ -847,7 +916,7 @@ class OTRSRobot:
             # suprimir_confirm: aqui o OTRS abre o confirm() de "sobrescrever o
             # texto". Respondemos "não" dentro do próprio JS (ver comentário em
             # _JS_SELECIONAR_OPTION), então nenhum alerta nativo chega a abrir.
-            self.selecionar_item("SERVIÇO", "#ServiceID", SERVICO_FILHO,
+            self.selecionar_item("SERVIÇO", "#ServiceID", perfil["servico_filho"],
                                  wait_obj=wait, suprimir_confirm=True)
             self.esperar_ajax()
 
@@ -860,7 +929,7 @@ class OTRSRobot:
             except TimeoutException:
                 pass
 
-            self.selecionar_item("SLA", "#SLAID", SLA_CHAMADO, wait_obj=wait)
+            self.selecionar_item("SLA", "#SLAID", perfil["sla_filho"], wait_obj=wait)
             self.esperar_ajax()
 
             # --- K. FINALIZAR E ENVIAR ---

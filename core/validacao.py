@@ -1,8 +1,15 @@
 """Validação dos dados do formulário de solicitação."""
 from core.cidades import CIDADES_POR_EMPRESA
+from core.tipos_servico import normalizar_tipo
 
 def validar_dados(dados):
     erros = []
+    # Vazio = troca de postes, que é o que todo registro anterior à v1.45.0 é.
+    # Um tipo DESCONHECIDO, porém, é recusado: cair no padrão silenciosamente
+    # mandaria o chamado para a fila errada sem ninguém perceber — o mesmo
+    # erro que "São Paulo" causava no mapa de regionais.
+    if normalizar_tipo(dados.get("tipo_servico")) is None:
+        erros.append(f"Tipo de serviço '{dados.get('tipo_servico')}' é inválido.")
     assunto = dados.get('assunto', '') or ''
     if not assunto.strip():
         erros.append("Assunto é obrigatório")

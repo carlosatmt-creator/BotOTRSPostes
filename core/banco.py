@@ -332,6 +332,11 @@ _COLUNAS_AGENDAMENTOS = {
     # "agendado" (criado para uma data) x "imediato" (entrou na fila agora).
     # Só muda como a interface apresenta - o executor trata os dois igual.
     "origem": "TEXT",
+    # "troca_postes" | "notificacao" | "mutirao" (v1.45.0). Decide o SERVIÇO e o
+    # SLA de pai e filho no OTRS, e quais campos o corpo do chamado traz.
+    # VAZIO significa troca de postes: é o que os registros anteriores a esta
+    # versão são, e o padrão precisa preservá-los sem migração de dados.
+    "tipo_servico": "TEXT",
 }
 
 AG_ORIGEM_AGENDADO = "agendado"
@@ -385,13 +390,19 @@ def criar_agendamento(executar_em, dados, arquivos, enviar_whats, data_obra):
             logger.warning(f"Não consegui guardar o anexo {origem} do agendamento: {e}")
 
     dados_sem_arquivos = {k: v for k, v in dados.items() if k != "arquivos"}
+    # Sai do próprio `dados` em vez de virar parâmetro: o tipo já viaja no
+    # `dados_json` (é o que o robô lê), e a coluna existe para a tela filtrar e
+    # exibir sem desempacotar JSON. Derivar evita que os dois discordem.
+    tipo_servico = (dados.get("tipo_servico") or "").strip() or None
     with _conexao_agendamentos() as conn:
         cur = conn.execute(
             "INSERT INTO agendamentos (criado_em, executar_em, status, dados_json,"
-            " arquivos_json, enviar_whats, data_obra) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            " arquivos_json, enviar_whats, data_obra, tipo_servico)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (_iso_br(agora_br()), _iso_br(executar_em), AG_PENDENTE,
              json.dumps(dados_sem_arquivos, ensure_ascii=False),
-             json.dumps(guardados, ensure_ascii=False), 1 if enviar_whats else 0, data_obra),
+             json.dumps(guardados, ensure_ascii=False), 1 if enviar_whats else 0,
+             data_obra, tipo_servico),
         )
         novo_id = cur.lastrowid
     logger.info(
