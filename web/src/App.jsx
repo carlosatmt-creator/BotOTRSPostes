@@ -81,7 +81,7 @@ export default function App() {
       <div className="pagina">
         <header>
           <h1>🔧 Solicitação de Postes</h1>
-          <div className="versao">Automação OTRS</div>
+          <div className="versao">Automações Chamados OTRS</div>
         </header>
         <main>
           <Login haUsuarios={sessao.ha_usuarios !== false}
@@ -99,7 +99,7 @@ export default function App() {
             não um número escrito no bundle, que ficaria para trás no dia em que
             só o back subisse. */}
         <div className="versao">
-          Automação OTRS{saude?.versao ? ` v${saude.versao}` : ''}
+          Automações Chamados OTRS{saude?.versao ? ` v${saude.versao}` : ''}
           {' · '}
           <span title={sessao.papel === 'admin' ? 'Administrador' : 'Usuário normal'}>
             {sessao.papel === 'admin' ? '👑' : '👤'} {sessao.usuario}
