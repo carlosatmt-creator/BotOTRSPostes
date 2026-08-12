@@ -72,7 +72,11 @@ export default function Historico() {
   // painel de execução, e pela mesma razão: sem retorno visível o operador
   // clica de novo, e cada clique custa uma sessão inteira do OTRS.
   useEffect(() => {
-    if (!status?.pedido_pendente_em) {
+    // Vale para as duas fases da espera (pedido na fila e consulta rodando):
+    // parar de consultar na virada de uma para a outra deixava a tela parada
+    // achando que tinha acabado, com a consulta ainda em curso.
+    const emEspera = !!status?.pedido_pendente_em || !!status?.consulta_em_andamento
+    if (!emEspera) {
       if (tinhaPedido.current) {
         tinhaPedido.current = false
         carregar().catch(() => {})
@@ -154,6 +158,13 @@ export default function Historico() {
   if (erro && !registros.length) return <div className="aviso erro">{erro}</div>
 
   const pendente = status?.pedido_pendente_em
+  const rodando = !!status?.consulta_em_andamento
+  // A espera tem DUAS fases e o operador não precisa saber a diferença: o
+  // pedido na fila (até ~15s) e a consulta rodando (~1 min). Enquanto uma
+  // delas valer, o botão fica travado. Considerar só a primeira era o bug:
+  // o botão voltava a funcionar no meio da consulta, nada mudava na tela, e
+  // o clique seguinte gastava outra sessão inteira do OTRS.
+  const ocupado = !!pendente || rodando
 
   return (
     <>
@@ -213,19 +224,24 @@ export default function Historico() {
                     title="Baixa as solicitações do filtro atual (todas as páginas)">
               📊 Baixar planilha
             </button>
-            {/* Desabilitado enquanto o pedido está em pé: é o que impede o clique
-                repetido de virar consulta repetida. */}
-            <button className="secundario" onClick={pedirAtualizacao} disabled={pedindo || !!pendente}>
-              🔄 Atualizar agora
+            {/* Travado durante a espera INTEIRA — pedido na fila e consulta em
+                curso. É o que impede o clique repetido de virar consulta
+                repetida, cada uma custando uma sessão do OTRS. */}
+            <button className="secundario" onClick={pedirAtualizacao} disabled={pedindo || ocupado}>
+              {ocupado ? '⏳ Consultando…' : '🔄 Atualizar agora'}
             </button>
           </div>
         </div>
 
-        {pendente && (
+        {ocupado && (
           <div className="aviso info" style={{ marginTop: '.7rem', marginBottom: 0 }}>
-            ⏳ <strong>Atualização pedida às {new Date(pendente).toLocaleTimeString('pt-BR')}</strong> —
-            o executor vai consultar {status.chamados_a_verificar} chamado(s). Leva cerca de um
-            minuto e esta tela se atualiza sozinha.
+            {rodando ? (
+              <>⏳ <strong>Consultando o OTRS agora</strong> — {status.chamados_a_verificar} chamado(s),
+                cerca de um minuto. Esta tela se atualiza sozinha quando terminar.</>
+            ) : (
+              <>⏳ <strong>Atualização pedida às {new Date(pendente).toLocaleTimeString('pt-BR')}</strong> —
+                aguardando o executor pegar o trabalho (até 15 segundos).</>
+            )}
           </div>
         )}
       </div>

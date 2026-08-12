@@ -7,9 +7,47 @@ Agora o executor cuida disso, e o botão apenas registra um pedido.
 A consulta é somente leitura, mas abre um Chrome: o que estes testes mais
 verificam é que ela **cede lugar** para a criação de chamado.
 """
-from datetime import timedelta
+from datetime import datetime
 
 import pytest
+
+from core.config import FUSO_BRASIL
+
+
+def _em(ano, mes, dia, hora, minuto=0):
+    return datetime(ano, mes, dia, hora, minuto, tzinfo=FUSO_BRASIL)
+
+
+# 10/08/2026 é uma SEGUNDA; 15/08 é sábado e 16/08 domingo. Datas fixas em vez
+# de "agora + N horas": a agenda depende do DIA DA SEMANA, então um teste
+# relativo passaria ou falharia conforme o dia em que a suíte rodasse.
+SEG_0730 = _em(2026, 8, 10, 7, 30)
+SEG_0830 = _em(2026, 8, 10, 8, 30)
+SEG_0930 = _em(2026, 8, 10, 9, 30)
+SEG_1030 = _em(2026, 8, 10, 10, 30)
+SEG_1830 = _em(2026, 8, 10, 18, 30)
+SAB_0830 = _em(2026, 8, 15, 8, 30)
+SAB_1430 = _em(2026, 8, 15, 14, 30)
+DOM_1030 = _em(2026, 8, 16, 10, 30)
+
+
+@pytest.fixture
+def relogio(executor_mod, monkeypatch):
+    """Congela o relógio do executor E do banco no mesmo instante.
+
+    Os dois precisam andar juntos: o executor decide SE consulta, e é o banco
+    que carimba `status_verificado_em` — a próxima decisão compara com esse
+    carimbo. Congelar só um faria o teste medir uma diferença que não existe
+    em produção.
+    """
+    from core import banco
+
+    def definir(momento):
+        monkeypatch.setattr(executor_mod, "agora_br", lambda: momento)
+        monkeypatch.setattr(banco, "agora_br", lambda: momento)
+        return momento
+
+    return definir
 
 
 class RoboConsulta:
@@ -94,25 +132,30 @@ def test_nao_repete_antes_do_intervalo(core, com_chamados, robo_consulta, execut
     assert len(robo_consulta.consultas) == 1, "o intervalo ainda não passou"
 
 
-def test_volta_a_consultar_depois_do_intervalo(core, com_chamados, robo_consulta,
-                                               executor_mod, monkeypatch):
+def test_volta_a_consultar_no_proximo_horario(core, com_chamados, robo_consulta,
+                                              executor_mod, relogio):
     # Deixa um chamado aberto, senão não sobra nada para verificar na 2ª rodada.
     robo_consulta.estados = {"2026080100001": "aberto", "2026080100002": "aberto",
                              "2026080100003": "aberto"}
+    relogio(SEG_0830)
     executor_mod._ciclo_status(config=None)
+    assert len(robo_consulta.consultas) == 1
 
-    envelhecido = core.agora_br() + timedelta(hours=executor_mod.STATUS_INTERVALO_H + 1)
-    monkeypatch.setattr(executor_mod, "agora_br", lambda: envelhecido)
+    relogio(SEG_0930)
     executor_mod._ciclo_status(config=None)
-    assert len(robo_consulta.consultas) == 2
+    assert len(robo_consulta.consultas) == 1, "09:30 não é horário previsto"
+
+    relogio(SEG_1030)
+    executor_mod._ciclo_status(config=None)
+    assert len(robo_consulta.consultas) == 2, "passou das 10h: consulta de novo"
 
 
 def test_nao_consulta_quando_esta_tudo_fechado(core, com_chamados, robo_consulta,
-                                               executor_mod, monkeypatch):
+                                               executor_mod, relogio):
+    relogio(SEG_0830)
     executor_mod._ciclo_status(config=None)          # fecha todos
-    envelhecido = core.agora_br() + timedelta(hours=executor_mod.STATUS_INTERVALO_H + 1)
-    monkeypatch.setattr(executor_mod, "agora_br", lambda: envelhecido)
 
+    relogio(SEG_1030)
     executor_mod._ciclo_status(config=None)
     assert len(robo_consulta.consultas) == 1, "sem chamado aberto, não há o que consultar"
 
@@ -277,3 +320,139 @@ def test_a_interface_nao_instancia_mais_o_robo():
     for arquivo in ("api.py", "web_server.py"):
         fonte = open(os.path.join(raiz, arquivo), encoding="utf-8").read()
         assert "OTRSRobot" not in fonte, f"{arquivo} voltou a citar o robô"
+
+
+# --------------------------------------------------------------------------
+# A agenda de horário comercial (v1.44.0)
+# --------------------------------------------------------------------------
+# Antes era "de 6 em 6 horas" contado a partir da última verificação. Dois
+# defeitos: o relógio ANDAVA (uma consulta manual às 11h empurrava a automática
+# para as 17h) e boa parte das rodadas caía de madrugada, sem ninguém para ver.
+@pytest.mark.parametrize("momento, esperado, porque", [
+    (SEG_0730, True,  "antes das 8h de segunda, mas o sábado 10h já passou e nada foi verificado"),
+    (SEG_0830, True,  "passou das 8h"),
+    (SEG_1830, True,  "passou das 17h"),
+    (SAB_0830, True,  "sábado tem 8h"),
+    (DOM_1030, True,  "domingo não tem horário, mas o de sábado 10h continua valendo"),
+])
+def test_deve_consultar_sem_verificacao_anterior(executor_mod, momento, esperado, porque):
+    """Sem nenhuma verificação no histórico, consulta no primeiro horário que já passou."""
+    assert executor_mod.deve_consultar_status(None, agora=momento) is esperado, porque
+
+
+def test_nao_repete_dentro_da_mesma_janela(executor_mod):
+    """Verificado às 8h05: não consulta de novo às 9h30 — 9h não é horário previsto."""
+    ultima = _em(2026, 8, 10, 8, 5)
+    assert executor_mod.deve_consultar_status(ultima, agora=SEG_0930) is False
+    assert executor_mod.deve_consultar_status(ultima, agora=SEG_1030) is True
+
+
+def test_consulta_manual_nao_empurra_a_automatica(executor_mod):
+    """O bug do intervalo móvel: clicar às 9h59 não podia cancelar a das 10h.
+
+    Com "de 6 em 6 horas" contado da última verificação, uma consulta manual
+    logo antes do horário adiava a automática por mais 6 horas. Comparar com o
+    HORÁRIO, e não com o tempo decorrido, é o que corrige isso.
+    """
+    manual = _em(2026, 8, 10, 9, 59)
+    assert executor_mod.deve_consultar_status(manual, agora=SEG_1030) is True
+
+
+def test_domingo_nao_tem_horario_proprio(executor_mod):
+    """Verificado no sábado à tarde: o domingo inteiro não dispara nada."""
+    sabado_tarde = _em(2026, 8, 15, 14, 0)
+    assert executor_mod.deve_consultar_status(sabado_tarde, agora=DOM_1030) is False
+    # E na segunda às 8h volta a rodar.
+    assert executor_mod.deve_consultar_status(sabado_tarde, agora=_em(2026, 8, 17, 8, 30)) is True
+
+
+def test_sabado_so_tem_dois_horarios(executor_mod):
+    """Sábado tem 8h e 10h; as 14h/16h/17h são só de segunda a sexta."""
+    apos_as_dez = _em(2026, 8, 15, 10, 5)
+    assert executor_mod.deve_consultar_status(apos_as_dez, agora=SAB_1430) is False
+    assert executor_mod.horarios_previstos(SAB_0830) == (8, 10)
+    assert executor_mod.horarios_previstos(DOM_1030) == ()
+    assert executor_mod.horarios_previstos(SEG_0830) == (8, 10, 14, 16, 17)
+
+
+def test_executor_parado_recupera_a_janela_perdida(executor_mod):
+    """Container fora do ar por dias: ao voltar, consulta UMA vez.
+
+    Mesma lógica da recuperação de agendamentos vencidos — o que passou não
+    pode ficar esperando o próximo horário para ser notado.
+    """
+    ha_uma_semana = _em(2026, 8, 3, 8, 30)
+    assert executor_mod.deve_consultar_status(ha_uma_semana, agora=SEG_1030) is True
+
+
+def test_horario_invalido_no_env_nao_derruba_o_modulo(executor_mod, monkeypatch):
+    """Um typo no `.env` não pode impedir o executor inteiro de subir."""
+    monkeypatch.setenv("OTRS_STATUS_HORARIOS_TESTE", "8, xx, 99, 17, ")
+    assert executor_mod._ler_horarios("OTRS_STATUS_HORARIOS_TESTE", "") == (8, 17)
+    assert executor_mod._ler_horarios("NAO_EXISTE_NO_AMBIENTE", "10,10,8") == (8, 10)
+
+
+# --------------------------------------------------------------------------
+# O clique que "não ia" (v1.44.0)
+# --------------------------------------------------------------------------
+def test_pedido_sobrevive_a_trava_ocupada(core, com_chamados, robo_consulta, executor_mod):
+    """Trava ocupada não pode ENGOLIR o pedido do operador.
+
+    O pedido era consumido antes de tentar a trava: com ela ocupada, o ciclo
+    desistia e o clique sumia em silêncio — o aviso sumia da tela, nada
+    acontecia, e o automático só viria horas depois.
+    """
+    core.pedir_atualizacao_de_status(quem="teste")
+    obtida, _ = core.adquirir_lock_automacao(quem="agendamento #1")
+    assert obtida
+
+    assert executor_mod._ciclo_status(config=None, forcado=True) == 0
+    assert robo_consulta.consultas == []
+    assert core.pedido_de_status_pendente() is not None, \
+        "o pedido tinha que continuar de pé para a próxima rodada"
+
+    # Liberada a trava, a rodada seguinte atende o mesmo pedido.
+    core.liberar_lock_automacao()
+    executor_mod._ciclo_status(config=None, forcado=True)
+    assert len(robo_consulta.consultas) == 1
+    assert core.pedido_de_status_pendente() is None
+
+
+def test_pedido_morre_quando_nao_ha_nada_para_consultar(core, executor_mod):
+    """Sem chamado aberto, o pedido não pode ficar pendente para sempre.
+
+    A tela mostraria "consultando" eternamente, esperando um trabalho que
+    nunca vai existir.
+    """
+    core.pedir_atualizacao_de_status(quem="teste")
+    assert executor_mod._ciclo_status(config=None, forcado=True) == 0
+    assert core.pedido_de_status_pendente() is None
+
+
+def test_a_tela_enxerga_a_consulta_em_andamento(core, executor_mod):
+    """A causa do clique repetido: a espera tem duas fases e a tela via uma só.
+
+    Entre consumir o pedido e terminar a consulta passa ~1 min (medido em
+    produção: 45-63s). Nessa janela `pedido_pendente_em` já é None, e sem um
+    segundo sinal a tela reabilitava o botão no meio do trabalho.
+    """
+    assert core.consulta_de_status_em_andamento() is False
+
+    obtida, _ = core.adquirir_lock_automacao(quem=executor_mod.QUEM_STATUS)
+    assert obtida
+    assert core.consulta_de_status_em_andamento() is True, \
+        "com a trava de STATUS na mão, a tela precisa saber que há consulta rodando"
+
+    core.liberar_lock_automacao()
+    assert core.consulta_de_status_em_andamento() is False
+
+
+def test_criar_chamado_nao_conta_como_consulta_de_status(core):
+    """São esperas diferentes: abrir chamado leva minutos, consultar leva ~1 min.
+
+    Sinalizar "consultando status" durante uma criação faria a tela do
+    Histórico mentir sobre o que está acontecendo.
+    """
+    obtida, _ = core.adquirir_lock_automacao(quem="agendamento #7")
+    assert obtida
+    assert core.consulta_de_status_em_andamento() is False

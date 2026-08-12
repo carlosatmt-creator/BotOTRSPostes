@@ -45,7 +45,8 @@ from core import (AG_EXECUTANDO, AG_PENDENTE, AnexoInvalido,
                   resumo_de_notificacoes,
                   salvar_cidades_por_empresa, salvar_notificacoes,
                   senha_painel_confere, sugerir_agendamento,
-                  STATUS_INTERVALO_H, verificacao_mais_recente,
+                  HORARIOS_STATUS, HORARIOS_STATUS_SABADO,
+                  consulta_de_status_em_andamento, verificacao_mais_recente,
                   validar_config_painel, validar_dados, validar_mapa_cidades,
                   validar_notificacoes,
                   _painel_esta_bloqueado, _registrar_tentativa_falha_painel,
@@ -366,8 +367,16 @@ def status_dos_chamados():
     verificado = verificacao_mais_recente()
     return {
         "verificado_em": verificado.isoformat(timespec="seconds") if verificado else None,
-        "intervalo_horas": STATUS_INTERVALO_H,
         "pedido_pendente_em": pendente.isoformat(timespec="seconds") if pendente else None,
+        # Os dois juntos cobrem a espera inteira: `pedido_pendente_em` vale até
+        # o executor pegar o trabalho, e este daqui do momento em que ele pega
+        # até terminar (~1 min). Sem o segundo, a tela dava a consulta por
+        # encerrada no meio dela e o operador clicava de novo.
+        "consulta_em_andamento": consulta_de_status_em_andamento(),
+        "horarios_automaticos": {
+            "semana": list(HORARIOS_STATUS),
+            "sabado": list(HORARIOS_STATUS_SABADO),
+        },
         "chamados_a_verificar": len(numeros_para_verificar(somente_pendentes=True)),
         "url_chamado": ConfigManager().get("OTRS_URL_CHAMADO", "") or "",
         # A tela prefere este quando o registro tem `ticket_id_*`: abrir por

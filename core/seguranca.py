@@ -88,6 +88,31 @@ def _ler_lock_automacao():
     except (FileNotFoundError, json.JSONDecodeError):
         return None
 
+def automacao_em_andamento():
+    """Info da automação rodando AGORA, ou None. Somente leitura.
+
+    Existe porque "não há pedido pendente" não é o mesmo que "não há nada
+    rodando": o pedido é consumido no início da consulta, que ainda leva ~1
+    min. Sem poder distinguir os dois, a tela reabilitava o botão no meio do
+    trabalho, o operador achava que o clique não pegou e clicava de novo —
+    cada clique custando uma sessão inteira do OTRS.
+
+    Respeita o mesmo timeout de expiração de `adquirir_lock_automacao()`: uma
+    trava órfã de execução que morreu não pode deixar a tela travada.
+    """
+    if not os.path.exists(AUTOMACAO_LOCK_FILE):
+        return None
+    atual = _ler_lock_automacao()
+    if not atual:
+        return None
+    try:
+        inicio = datetime.fromisoformat(atual.get("inicio", ""))
+    except (ValueError, TypeError):
+        return None
+    if agora_br() - inicio >= timedelta(minutes=AUTOMACAO_LOCK_TIMEOUT_MIN):
+        return None
+    return atual
+
 def adquirir_lock_automacao(quem="operador"):
     """Tenta reservar a automação. Devolve (conseguiu, info_do_dono_atual)."""
     if os.path.exists(AUTOMACAO_LOCK_FILE):

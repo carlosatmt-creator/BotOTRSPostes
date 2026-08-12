@@ -384,10 +384,19 @@ def test_status_reune_o_que_a_tela_precisa(cliente, core):
     corpo = cliente.get("/status").json()
 
     assert corpo["chamados_a_verificar"] == 2
-    assert corpo["intervalo_horas"] == core.STATUS_INTERVALO_H
     assert corpo["pedido_pendente_em"] is None
     assert corpo["verificado_em"] is None
     assert "{numero}" in corpo["url_chamado"], "a tela precisa do modelo para montar o link"
+
+    # A espera tem duas fases e a tela precisa das duas: sem `consulta_em_andamento`
+    # ela dava a consulta por encerrada no meio dela (o pedido é consumido no
+    # início), reabilitava o botão e o operador clicava de novo — cada clique
+    # custando uma sessão inteira do OTRS.
+    assert corpo["consulta_em_andamento"] is False
+    assert corpo["horarios_automaticos"] == {
+        "semana": list(core.HORARIOS_STATUS),
+        "sabado": list(core.HORARIOS_STATUS_SABADO),
+    }
 
 
 def test_pedir_atualizacao_nao_aciona_o_robo(cliente, core, monkeypatch):

@@ -5,6 +5,24 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.44.0] — 2026-08-12 — o "Atualizar agora" que às vezes não ia, e horários comerciais
+
+### Corrigido
+- **O clique em "Atualizar agora" parecia não pegar, e clicar de novo custava caro.** A espera tem duas fases — o pedido na fila (até 15s) e a consulta rodando (45-63s, medido) — e a tela enxergava só a primeira. O pedido é consumido no INÍCIO da consulta, então em ~15s o aviso sumia da tela e o botão voltava a funcionar, com a consulta ainda em curso por mais quase um minuto. Sem ver mudança nenhuma, o operador concluía que o clique não pegou e clicava de novo — e cada clique é uma sessão inteira do OTRS. Os logs de produção mostram **seis pedidos em 25 minutos**, dois deles começando exatamente 15 segundos depois de a consulta anterior terminar (15s é o ciclo do executor), que é a assinatura desse duplo clique.
+- **Agora existe um segundo sinal, `consulta_em_andamento`**, tirado da trava de automação e filtrado por quem a segura: criar chamado não acende "consultando status", porque são esperas de duração bem diferente. O botão fica travado e vira "⏳ Consultando…" durante as duas fases, e o aviso diz em qual delas está.
+- **Pedido manual engolido quando a trava estava ocupada.** `_consumir_pedido_de_status()` era chamado *antes* de tentar a trava: se ela estivesse com uma criação de chamado, o ciclo desistia e o pedido já tinha sido apagado. O clique sumia em silêncio e a próxima consulta só viria no horário automático. Agora o pedido só é consumido **depois** de a trava ser obtida.
+
+### Alterado
+- **A consulta automática deixou de ser "de 6 em 6 horas" e passou a horários fixos**: 8h, 10h, 14h, 16h e 17h de segunda a sexta; 8h e 10h no sábado; domingo não roda. Configurável por `OTRS_STATUS_HORARIOS` e `OTRS_STATUS_HORARIOS_SABADO`. O botão continua funcionando a qualquer momento.
+- **`GET /status`**: sai `intervalo_horas`, entram `consulta_em_andamento` e `horarios_automaticos`.
+
+### Notas técnicas
+- **Compara HORÁRIO, não tempo decorrido** — e essa é a diferença que conserta um defeito silencioso do modelo anterior: o intervalo era contado a partir da última verificação, então o relógio **andava**. Uma consulta manual às 9h59 empurrava a automática das 10h para as 15h59. Com horários fixos, clicar no botão não desloca mais nada.
+- **`horario_previsto_mais_recente()` recua até 7 dias.** É o que faz o executor perceber, ao voltar do ar, que perdeu a janela e consultar **uma** vez — mesma lógica da recuperação de agendamentos vencidos. Também é o que atravessa o domingo sem deixar a segunda de manhã sem dado.
+- **Hora inválida no `.env` é ignorada item a item**, com aviso no log, em vez de derrubar o import: um typo em `OTRS_STATUS_HORARIOS` não pode impedir o executor inteiro de subir.
+- **Nada a consultar também consome o pedido.** Sem isso, com todos os chamados fechados a tela ficaria em "consultando" para sempre, esperando um trabalho que nunca existiria.
+- 14 testes novos e **5 mutações confirmadas**: consumir o pedido antes da trava, sábado com horário de dia útil, domingo com horário, voltar a comparar tempo decorrido, e a tela deixar de enxergar a consulta em andamento. Datas de teste são fixas (10/08/2026 é segunda) porque a agenda depende do dia da semana — um teste relativo passaria ou falharia conforme o dia em que a suíte rodasse.
+
 ## [1.43.0] — 2026-08-11 — o link do chamado passa a levar o TicketID
 
 ### Corrigido

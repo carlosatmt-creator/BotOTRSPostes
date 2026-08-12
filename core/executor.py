@@ -20,7 +20,8 @@ from core.config import LOG_DIR, agora_br
 from core.robo import OTRSRobot
 from core.saude import (alertar_execucoes_que_falharam, alertar_se_preciso,
                         registrar_heartbeat)
-from core.seguranca import adquirir_lock_automacao, liberar_lock_automacao
+from core.seguranca import (adquirir_lock_automacao, automacao_em_andamento,
+                            liberar_lock_automacao)
 from core.validacao import validar_dados
 from core.whatsapp import notificar_supervisor_whatsapp
 
@@ -177,13 +178,95 @@ def _ciclo_executor(config):
 # para revisão comparando a `data_obra` — que uma consulta de status não tem.
 # Dar um `tipo` ao registro obrigaria a blindar justamente o caminho que abre
 # chamado de verdade, para ganhar uma consulta somente leitura.
-STATUS_INTERVALO_H = int(os.getenv("OTRS_STATUS_INTERVALO_H", "6"))
 # Teto por rodada: o tempo segurando a trava precisa ser previsível mesmo se o
 # histórico crescer. O que sobrar vai na rodada seguinte — são os mais antigos
 # primeiro, porque `numeros_para_verificar()` devolve ordenado.
 STATUS_MAX_POR_RODADA = int(os.getenv("OTRS_STATUS_MAX_POR_RODADA", "30"))
 
+# --- QUANDO a consulta automática roda ---
+# Até a v1.43.0 era "de 6 em 6 horas", contado a partir da última verificação.
+# Dois defeitos: o relógio ANDAVA (uma consulta manual às 11h empurrava a
+# automática para as 17h) e boa parte das rodadas caía de madrugada, quando
+# ninguém está olhando — enquanto a tarde inteira podia ficar sem atualizar.
+# Agora são horários fixos de horário comercial, que é quando o status importa.
+def _ler_horarios(chave, padrao):
+    """Lê "8,10,14" do ambiente. Entrada inválida é ignorada item a item.
+
+    Um valor errado aqui não pode derrubar o import do módulo — o executor
+    inteiro deixaria de subir por causa de um typo no `.env`.
+    """
+    horas = set()
+    for parte in (os.getenv(chave) or padrao).split(","):
+        parte = parte.strip()
+        if not parte:
+            continue
+        try:
+            hora = int(parte)
+        except ValueError:
+            logger.warning(f"⚠️ {chave}: '{parte}' não é uma hora válida; ignorado.")
+            continue
+        if 0 <= hora <= 23:
+            horas.add(hora)
+        else:
+            logger.warning(f"⚠️ {chave}: hora {hora} fora de 0-23; ignorada.")
+    return tuple(sorted(horas))
+
+HORARIOS_STATUS = _ler_horarios("OTRS_STATUS_HORARIOS", "8,10,14,16,17")
+HORARIOS_STATUS_SABADO = _ler_horarios("OTRS_STATUS_HORARIOS_SABADO", "8,10")
+
+def horarios_previstos(momento):
+    """Horários de consulta automática no dia de `momento`. Domingo: nenhum."""
+    dia = momento.weekday()          # 0=segunda ... 5=sábado, 6=domingo
+    if dia <= 4:
+        return HORARIOS_STATUS
+    if dia == 5:
+        return HORARIOS_STATUS_SABADO
+    return ()
+
+def horario_previsto_mais_recente(agora):
+    """O último horário previsto que já chegou, ou None se não há nenhum.
+
+    Recua até 7 dias de propósito: é o que faz o executor perceber, ao voltar
+    do ar, que perdeu a janela — e consultar UMA vez, em vez de esperar o
+    próximo horário. Cobre domingo, feriado e container parado, com a mesma
+    lógica da recuperação de agendamentos vencidos.
+    """
+    base = agora.replace(minute=0, second=0, microsecond=0)
+    for recuo in range(8):
+        dia = base - timedelta(days=recuo)
+        for hora in sorted(horarios_previstos(dia), reverse=True):
+            candidato = dia.replace(hour=hora)
+            if candidato <= agora:
+                return candidato
+    return None
+
+def deve_consultar_status(ultima, agora=None):
+    """True se passou um horário previsto que a última verificação não cobriu.
+
+    Compara com o HORÁRIO, não com o tempo decorrido: é o que impede uma
+    consulta manual de empurrar a automática para frente. Clicar "Atualizar
+    agora" às 9h59 não cancela a das 10h.
+    """
+    agora = agora or agora_br()
+    alvo = horario_previsto_mais_recente(agora)
+    if alvo is None:
+        return False
+    return ultima is None or ultima < alvo
+
 PEDIDO_STATUS_FILE = os.path.join(LOG_DIR, ".pedido_status.json")
+# Rótulo gravado na trava. A tela usa isto para distinguir "consultando status"
+# de "abrindo chamado" — são esperas muito diferentes para quem olha.
+QUEM_STATUS = "atualização de status"
+
+def consulta_de_status_em_andamento():
+    """True enquanto a consulta de status está rodando de fato.
+
+    Complementa `pedido_de_status_pendente()`, que só cobre a espera ANTES de
+    começar. Entre consumir o pedido e terminar a consulta passa ~1 min em que
+    os dois precisam ser verdadeiros para a tela não mentir.
+    """
+    dono = automacao_em_andamento()
+    return bool(dono and dono.get("quem") == QUEM_STATUS)
 
 def pedido_de_status_pendente():
     """Momento do pedido ainda não atendido, ou None se não há nenhum.
@@ -246,23 +329,32 @@ def _ciclo_status(config, forcado=False):
     tenta na próxima. Uma consulta atrasada não custa nada; um chamado atrasado
     custa.
     """
-    if not forcado:
-        ultima = verificacao_mais_recente()
-        if ultima and (agora_br() - ultima) < timedelta(hours=STATUS_INTERVALO_H):
-            return 0
+    if not forcado and not deve_consultar_status(verificacao_mais_recente()):
+        return 0
 
     numeros = numeros_para_verificar(somente_pendentes=True)
     if not numeros:
+        # Nada a consultar. O pedido manual precisa morrer aqui mesmo assim,
+        # senão a tela fica em "consultando" para sempre esperando um trabalho
+        # que nunca vai existir.
+        _consumir_pedido_de_status()
         return 0
     numeros = numeros[:STATUS_MAX_POR_RODADA]
 
-    lock_obtido, dono = adquirir_lock_automacao(quem="atualização de status")
+    lock_obtido, dono = adquirir_lock_automacao(quem=QUEM_STATUS)
     if not lock_obtido:
         quem_esta = (dono or {}).get("quem", "desconhecido")
         logger.info(f"[status] trava ocupada ({quem_esta}); deixo para a próxima rodada.")
+        # PEDIDO PRESERVADO de propósito: nada foi consultado, então consumi-lo
+        # aqui perderia o clique do operador em silêncio — ele veria o aviso
+        # sumir sem nada acontecer, e o automático só viria horas depois.
         return 0
 
     try:
+        # Só agora, com a trava na mão e a consulta prestes a rodar. Um pedido
+        # que chegue DEPOIS desta linha sobrevive para a próxima rodada, que é
+        # o certo: ele quer dados mais novos do que os desta passada.
+        _consumir_pedido_de_status()
         robot = OTRSRobot(config)
         estados = robot.consultar_status_chamados(numeros)
         alterados = atualizar_status_no_historico(estados)
@@ -317,7 +409,10 @@ def _loop_executor(config, parar=None):
         # de uma leitura de status.
         if not houve_trabalho:
             try:
-                _ciclo_status(config, forcado=_consumir_pedido_de_status())
+                # Só CONSULTA se há pedido; quem o consome é o ciclo, depois de
+                # garantir a trava. Consumir aqui perderia o pedido sempre que
+                # a trava estivesse ocupada.
+                _ciclo_status(config, forcado=pedido_de_status_pendente() is not None)
             except Exception:
                 logger.exception("[status] erro no ciclo; seguindo.")
 
