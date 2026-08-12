@@ -11,7 +11,8 @@ from core.banco import (AG_ERRO, AG_EXECUTADO, _finalizar_agendamento,
                         atualizar_status_no_historico,
                         devolver_agendamento_para_pendente, marcar_para_revisao,
                         numeros_para_verificar,
-                        obter_agendamento, reivindicar_agendamento,
+                        obter_agendamento, registrar_ticket_ids,
+                        reivindicar_agendamento,
                         salvar_chamado_historico, verificacao_mais_recente,
                         destravar_execucoes_interrompidas)
 from core.cidades import recarregar_cidades_se_mudou
@@ -89,13 +90,20 @@ def executar_agendamento(config, ag, status_cb=None):
         robot = OTRSRobot(config, status_callback=avisar)
         sucesso, chamado_pai, chamado_filho = robot.executar(dados)
 
+        # Colhido durante a criação. Depois de `salvar_chamado_historico`, que é
+        # quem cria a linha que este UPDATE procura — e nas DUAS saídas que
+        # gravam histórico, inclusive a que falhou depois de criar o pai.
+        ids_colhidos = getattr(robot, "ticket_ids_lidos", None) or {}
+
         if sucesso:
             salvar_chamado_historico(dados.get("assunto"), chamado_pai, chamado_filho)
+            registrar_ticket_ids(ids_colhidos)
             if ag.get("enviar_whats"):
                 # Antes de apagar os anexos: é a única janela em que os
                 # arquivos ainda existem em disco. Best-effort, como sempre.
                 notificar_supervisor_whatsapp(
                     config, dados, chamado_filho, dados["arquivos"], status_cb=avisar,
+                    ticket_id_filho=ids_colhidos.get(str(chamado_filho or "")),
                 )
             _finalizar_agendamento(ag["id"], AG_EXECUTADO, chamado_pai, chamado_filho)
             _remover_anexos_agendamento(ag["id"])
@@ -104,6 +112,7 @@ def executar_agendamento(config, ag, status_cb=None):
             # Falhou DEPOIS de criar o pai: o chamado existe no OTRS e não pode
             # ficar invisível (mesma regra do fluxo manual, v1.8.0).
             salvar_chamado_historico(dados.get("assunto"), chamado_pai, None)
+            registrar_ticket_ids(ids_colhidos)
             _finalizar_agendamento(ag["id"], AG_ERRO, chamado_pai, None,
                                    erro="Falhou após criar o chamado pai (sem filho)")
             avisar(f"❌ Falhou após criar o pai {chamado_pai}; registrado no histórico sem filho.")
@@ -257,6 +266,11 @@ def _ciclo_status(config, forcado=False):
         robot = OTRSRobot(config)
         estados = robot.consultar_status_chamados(numeros)
         alterados = atualizar_status_no_historico(estados)
+        # Colhido de graça na mesma passada. Só preenche o que está vazio, então
+        # depois que a criação passar a gravar o ID isto vira no-op — e segue
+        # existindo como rede: é o que permite a coleta na criação falhar sem
+        # consequência, porque a varredura seguinte conserta.
+        registrar_ticket_ids(getattr(robot, "ticket_ids_lidos", None) or {})
         logger.info(
             f"[status] {len(estados)}/{len(numeros)} chamado(s) consultado(s), "
             f"{alterados} registro(s) atualizado(s)."

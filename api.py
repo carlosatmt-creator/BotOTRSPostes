@@ -370,6 +370,10 @@ def status_dos_chamados():
         "pedido_pendente_em": pendente.isoformat(timespec="seconds") if pendente else None,
         "chamados_a_verificar": len(numeros_para_verificar(somente_pendentes=True)),
         "url_chamado": ConfigManager().get("OTRS_URL_CHAMADO", "") or "",
+        # A tela prefere este quando o registro tem `ticket_id_*`: abrir por
+        # número não popula o TicketID no OTRS, e o assistente de IA depende
+        # dele. Vazio = a tela segue usando só o `url_chamado`.
+        "url_chamado_id": ConfigManager().get("OTRS_URL_CHAMADO_ID", "") or "",
     }
 
 

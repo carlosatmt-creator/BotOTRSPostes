@@ -434,6 +434,65 @@ class OTRSRobot:
         self.base_index = self.driver.current_url.split("?")[0]
         return self.base_index
 
+    def _ticket_id_do_link(self, elemento):
+        """Extrai o TicketID do href de um link do OTRS. Nunca levanta.
+
+        Aqui o `TicketID=(\\d+)` no texto é seguro, ao contrário da varredura da
+        página inteira: o href é de UM link, o do chamado recém-criado.
+        """
+        try:
+            href = elemento.get_attribute("href") or ""
+            m = re.search(r"TicketID=(\d+)", href)
+            return m.group(1) if m else None
+        except Exception:
+            return None
+
+    def _anotar_ticket_id(self, numero, ticket_id, rotulo):
+        """Guarda o par número→ID para quem chamou persistir. Best-effort puro.
+
+        Nunca pode interromper a criação do chamado: o ID é conveniência de
+        link, e a rede de segurança é a varredura de status, que preenche
+        depois o que faltar aqui.
+        """
+        if numero and ticket_id:
+            self.ticket_ids_lidos[str(numero)] = str(ticket_id)
+            logger.info(f"TicketID do {rotulo} {numero}: {ticket_id}")
+        else:
+            logger.info(f"TicketID do {rotulo} não veio na criação; a varredura de status pega.")
+
+    def _ler_ticket_id_da_pagina(self):
+        """Lê o TicketID interno na tela de detalhes já aberta. Nunca levanta.
+
+        Existe porque o `AgentTicketZoom` aberto por `TicketNumber` **não**
+        reescreve a URL com o `TicketID` (verificado contra o OTRS real), e sem
+        ele os módulos do OTRS que dependem do parâmetro — o assistente de IA
+        entre eles — abrem em modo genérico e não servem para nada.
+
+        Duas fontes, nesta ordem, e **nenhuma** delas é varredura do HTML: uma
+        mesma tela cita o ID de chamados VINCULADOS além do próprio (medido: 2
+        IDs distintos numa página real), então casar `TicketID=(\\d+)` no fonte
+        acertaria quase sempre e erraria calado de vez em quando.
+        """
+        try:
+            campo = self.driver.find_element(By.CSS_SELECTOR, 'input[name="TicketID"]')
+            valor = (campo.get_attribute("value") or "").strip()
+            if valor.isdigit():
+                return valor
+        except Exception:
+            pass
+        try:
+            valor = self.driver.execute_script(
+                "return (window.Core && Core.Config && Core.Config.Get)"
+                " ? String(Core.Config.Get('TicketID') || '') : '';"
+            )
+            valor = (valor or "").strip()
+            if valor.isdigit():
+                return valor
+        except Exception:
+            pass
+        logger.warning("⚠️ TicketID não encontrado na tela do chamado.")
+        return None
+
     def consultar_status_chamados(self, numeros):
         """Consulta o estado atual de cada chamado no OTRS. SOMENTE LEITURA.
 
@@ -442,8 +501,14 @@ class OTRSRobot:
         apenas visualiza, então é seguro rodar quantas vezes quiser.
 
         Retorna {numero: texto_do_estado}. Números não encontrados ficam de fora.
+
+        Enquanto está com a página aberta, colhe também o **TicketID** interno
+        e o deixa em `self.ticket_ids_lidos` — de graça, sem carregar página
+        nenhuma a mais. Vai por atributo, e não no retorno, para o contrato
+        `{numero: estado}` seguir valendo para quem já o consome.
         """
         resultados = {}
+        self.ticket_ids_lidos = {}
         if not numeros:
             return resultados
 
@@ -481,6 +546,12 @@ class OTRSRobot:
                         logger.info(f"Status do chamado {numero}: {texto}")
                     else:
                         logger.warning(f"⚠️ Selo de estado vazio para o chamado {numero}.")
+
+                    # Estamos na página do chamado de qualquer forma: colher o
+                    # TicketID aqui não custa carregamento nenhum.
+                    tid = self._ler_ticket_id_da_pagina()
+                    if tid:
+                        self.ticket_ids_lidos[numero] = tid
                 except Exception as e:
                     # Chamado inexistente/sem permissão/tela diferente: registra e segue
                     # em frente, para um chamado problemático não abortar a atualização toda.
@@ -515,6 +586,9 @@ class OTRSRobot:
         # contrário o chamado existe no OTRS e ninguém fica sabendo - foi o que
         # gerou chamados órfãos, criados e invisíveis para o histórico.
         num_chamado = None
+        # Preenchido durante a criação e lido por quem chamou. Zerado a cada
+        # execução para não vazar o ID de um chamado anterior desta instância.
+        self.ticket_ids_lidos = {}
 
         try:
             erros = validar_dados(dados)
@@ -665,9 +739,13 @@ class OTRSRobot:
             link_notificacao = wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".MessageBox.Notice p a")))
             num_chamado = "".join(re.findall(r"\d+", link_notificacao.text))
             self.log_status(f"🎉 Chamado {num_chamado} criado com sucesso!")
-            
+            tid_pai = self._ticket_id_do_link(link_notificacao)
+
             link_notificacao.click()
             self.esperar_ajax()
+            # O clique acima leva à tela do chamado: se o href não trouxe o ID,
+            # aqui vale o mesmo seletor usado na consulta de status.
+            self._anotar_ticket_id(num_chamado, tid_pai or self._ler_ticket_id_da_pagina(), "pai")
 
             # --- G. OPÇÃO DIVIDIR ---
             # Procurado pela ESTRUTURA do link, não pelo texto: "Dividir" vira
@@ -803,6 +881,10 @@ class OTRSRobot:
                 link_notificacao_filho = wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".MessageBox.Notice p a")))
                 num_chamado_filho = "".join(re.findall(r"\d+", link_notificacao_filho.text))
                 self.log_status(f"🎉 Chamado filho {num_chamado_filho} criado com sucesso!")
+                # Aqui não há clique depois, então só o href — e se ele não
+                # trouxer o ID, a varredura de status preenche em até 6h.
+                self._anotar_ticket_id(num_chamado_filho,
+                                       self._ticket_id_do_link(link_notificacao_filho), "filho")
             except Exception as e:
                 logger.warning(f"⚠️ Não foi possível capturar o número do chamado filho: {e}")
 

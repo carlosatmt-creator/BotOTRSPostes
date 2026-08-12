@@ -24,6 +24,13 @@ _COLUNAS_STATUS = {
     "status_filho": "TEXT",
     "estado_filho": "TEXT",
     "status_verificado_em": "TEXT",
+    # O ID interno do chamado no OTRS, diferente do NÚMERO que o usuário vê.
+    # Guardado porque o AgentTicketZoom aberto por `TicketNumber` não popula o
+    # `TicketID` na URL, e módulos do OTRS que dependem dele (o assistente de
+    # IA, por exemplo) abrem em modo genérico e ficam inúteis. Com o ID em mão,
+    # a tela e o WhatsApp montam o link pelo caminho que funciona.
+    "ticket_id_pai": "TEXT",
+    "ticket_id_filho": "TEXT",
 }
 
 def _garantir_colunas(conn, tabela, colunas):
@@ -99,7 +106,8 @@ def listar_chamados_historico(limite=None, deslocamento=0):
     é o que a tela do Histórico faz.
     """
     sql = ("SELECT data_criacao, assunto, chamado_pai, chamado_filho, status_pai, estado_pai,"
-           " status_filho, estado_filho, status_verificado_em FROM chamados ORDER BY id DESC")
+           " status_filho, estado_filho, status_verificado_em,"
+           " ticket_id_pai, ticket_id_filho FROM chamados ORDER BY id DESC")
     parametros = ()
     if limite is not None:
         sql += " LIMIT ? OFFSET ?"
@@ -251,6 +259,40 @@ def atualizar_status_no_historico(mapa_estados):
                 )
                 alterados += cur.rowcount
     return alterados
+
+def registrar_ticket_ids(mapa_ids):
+    """Grava o TicketID interno de cada chamado. `mapa_ids` = {numero: ticket_id}.
+
+    **Só preenche o que está vazio.** O TicketID é chave primária no OTRS e
+    portanto imutável: uma vez conhecido, reescrevê-lo a cada varredura de
+    status (de 6 em 6 horas, sobre todos os chamados abertos) seria escrita à
+    toa num banco que três processos compartilham. O `IS NULL OR = ''` também
+    torna a função idempotente, que é o que permite chamá-la sem verificar
+    antes se o valor já é conhecido.
+
+    Devolve quantos registros foram efetivamente preenchidos.
+    """
+    if not mapa_ids:
+        return 0
+    preenchidos = 0
+    with _conexao_historico() as conn:
+        for numero, ticket_id in mapa_ids.items():
+            ticket_id = str(ticket_id or "").strip()
+            if not ticket_id or not str(numero or "").strip():
+                continue
+            for campo_num, campo_id in (
+                ("chamado_pai", "ticket_id_pai"),
+                ("chamado_filho", "ticket_id_filho"),
+            ):
+                cur = conn.execute(
+                    f"UPDATE chamados SET {campo_id} = ?"
+                    f" WHERE {campo_num} = ? AND ({campo_id} IS NULL OR {campo_id} = '')",
+                    (ticket_id, numero),
+                )
+                preenchidos += cur.rowcount
+    if preenchidos:
+        logger.info(f"[ticket_id] {preenchidos} registro(s) preenchido(s).")
+    return preenchidos
 
 # --- AGENDAMENTO DE CHAMADOS ---
 # A notificação da troca chega com dias de antecedência, mas o chamado só faz

@@ -5,6 +5,21 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.43.0] — 2026-08-11 — o link do chamado passa a levar o TicketID
+
+### Corrigido
+- **Abrir o chamado pelo número deixava o assistente de IA do OTRS inútil, e com ele o fechamento do chamado.** O `AgentTicketZoom` aberto por `TicketNumber` mostra o chamado certo, mas o OTRS **não** deriva o `TicketID` a partir do número nem o coloca na URL — então os módulos que dependem desse parâmetro abrem em modo genérico, com a lista "Selecione o Assistente" vazia. Como todo link que o sistema gera (aba Histórico e mensagem de WhatsApp) saía por número, na prática **nenhum** link nosso servia para fechar chamado; só funcionava colando a URL com `TicketID` à mão.
+- O sistema agora **guarda o TicketID** de cada chamado e prefere o link por ID quando o conhece, caindo no link por número quando não. Nenhum link deixou de funcionar: o que era um link que abre o chamado continua abrindo, e agora também serve para fechá-lo.
+
+### Notas técnicas
+- **A coleta é de graça.** A consulta periódica de status já abre a tela de cada chamado aberto para ler o selo de estado; ler mais um elemento ali não custa carregamento nenhum nem sessão nova no OTRS. Na criação, o robô já tem em mãos o link de notificação de sucesso — basta ler o `href` em vez de só o texto.
+- **Os dois pontos de coleta existem por razões diferentes, e um sustenta o outro.** A varredura de status é a espinha dorsal: é a única que alcança os chamados que **já existiam** (a criação só ajuda os futuros) e roda num contexto somente leitura onde falhar é inofensivo. A coleta na criação é a otimização que fecha a janela de até 6h. É justamente por existir a rede da varredura que a coleta na criação pôde ser escrita como best-effort puro, sem risco para o caminho crítico — quem abre chamado não pode quebrar por causa de um ID de conveniência.
+- **Nunca por regex no HTML.** Uma sonda somente-leitura contra o OTRS real mostrou **2 TicketIDs distintos** na mesma página (o do chamado e o de um vinculado): casar `TicketID=(\d+)` no fonte acertaria quase sempre e erraria calado às vezes. A leitura usa o `input[name="TicketID"]`, que a mesma sonda mostrou ser **único** na página, com `Core.Config.Get('TicketID')` como reserva.
+- **Só grava o que está vazio.** O `TicketID` é chave primária no OTRS, logo imutável; a varredura o relê a cada 6 horas e regravar o mesmo valor seria escrita à toa num banco que três processos compartilham. O `IS NULL OR = ''` também torna a função idempotente.
+- Duas colunas novas (`ticket_id_pai`, `ticket_id_filho`) pelo `ALTER TABLE` condicional de sempre, e `OTRS_URL_CHAMADO_ID` no `.env` — vazio desliga o recurso inteiro e tudo volta a sair por `{numero}`.
+- **Isto contorna, não corrige.** O bug é do módulo do OTRS, que cai calado em modo genérico quando não recebe `TicketID` em vez de dizer o que houve; quem abrir aquele chamado por número por outro caminho (link antigo, busca do próprio OTRS, e-mail) continua esbarrando nele. Corrigir de verdade exige acesso ao backend Perl, que este projeto não tem.
+- 14 testes novos (10 no núcleo, 4 no front) e **4 mutações confirmadas**: tirar o guard do "só preenche vazio", tirar as colunas da `SELECT`, e ignorar o `ticket_id` na montagem do link nos dois lados. O código Selenium (a leitura na tela e na criação) não tem teste unitário, como o resto do robô — mas o seletor da leitura foi verificado empiricamente contra o OTRS de produção antes de ser escrito.
+
 ## [1.42.0] — 2026-08-07 — login com usuário, senha e dois papéis
 
 ### Segurança

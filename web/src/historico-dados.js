@@ -143,3 +143,30 @@ export function fatiarPagina(visiveis, pagina, porPagina) {
     naPagina: visiveis.slice(primeiro, primeiro + porPagina),
   }
 }
+
+/**
+ * Endereço para abrir um chamado no OTRS.
+ *
+ * Prefere o `TicketID` quando ele é conhecido, e o motivo não é estético: o
+ * OTRS **não** deriva o TicketID a partir do TicketNumber na URL, e os módulos
+ * que dependem desse parâmetro — o assistente de IA, que é por onde a equipe
+ * fecha chamado — abrem em modo genérico e ficam inúteis. Abrir por número
+ * mostra o chamado certo e mesmo assim quebra o fechamento.
+ *
+ * Cai para o modelo por número sempre que faltar o ID (chamado antigo, ainda
+ * não varrido) ou o modelo por ID não estiver configurado. Devolve `null`
+ * quando não dá para montar link nenhum — aí a célula vira texto simples, em
+ * vez de um href quebrado.
+ */
+export function urlDoChamado(numero, ticketId, modeloNumero, modeloId) {
+  const n = (numero || '').trim()
+  if (!n) return null
+  const id = String(ticketId || '').trim()
+  if (id && modeloId && modeloId.includes('{id}')) {
+    return modeloId.replace('{id}', encodeURIComponent(id))
+  }
+  if (modeloNumero && modeloNumero.includes('{numero}')) {
+    return modeloNumero.replace('{numero}', encodeURIComponent(n))
+  }
+  return null
+}

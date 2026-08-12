@@ -198,6 +198,11 @@ class ConfigManager:
             "EVOLUTION_API_KEY": "",  # token da instância; nunca versionar
             "WHATSAPP_DESTINO": "",
             "OTRS_URL_CHAMADO": "https://atende.sempre.net.br/znuny/index.pl?Action=AgentTicketZoom;TicketNumber={numero}",
+            # Preferido quando o TicketID é conhecido: o OTRS não deriva o
+            # TicketID a partir do TicketNumber na URL, e sem ele o assistente
+            # de IA (por onde a equipe fecha chamado) abre em modo genérico.
+            # Vazio desliga o recurso e tudo volta a sair por {numero}.
+            "OTRS_URL_CHAMADO_ID": "https://atende.sempre.net.br/znuny/index.pl?Action=AgentTicketZoom;TicketID={id}",
         }
         self.load()
 

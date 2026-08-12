@@ -7,6 +7,7 @@ import {
   fatiarPagina,
   filtrar,
   montarCsv,
+  urlDoChamado,
 } from '../historico-dados.js'
 
 /**
@@ -127,22 +128,24 @@ export default function Historico() {
 
   const { abertos, fechados } = useMemo(() => contarChamados(registros), [registros])
 
-  // Sem `{numero}` no template, a célula vira texto simples em vez de um link
-  // quebrado.
   const modelo = status?.url_chamado || ''
-  const temLink = modelo.includes('{numero}')
+  const modeloId = status?.url_chamado_id || ''
 
-  const Chamado = ({ numero, situacao }) => {
+  // `ticketId` vem do histórico e pode faltar (chamado antigo, ainda não
+  // varrido pela consulta de status). `urlDoChamado` resolve a preferência e
+  // devolve null quando não dá para montar link — aí a célula vira texto
+  // simples, em vez de um href quebrado.
+  const Chamado = ({ numero, situacao, ticketId }) => {
     const n = (numero || '').trim()
     if (!n) return <>—</>
     const selo = situacao && (
       <span className={`selo ${situacao === 'Aberto' ? 'aberto' : 'fechado'}`}>{situacao}</span>
     )
-    if (!temLink) return <>{n} {selo}</>
+    const href = urlDoChamado(n, ticketId, modelo, modeloId)
+    if (!href) return <>{n} {selo}</>
     return (
       <>
-        <a href={modelo.replace('{numero}', encodeURIComponent(n))}
-           target="_blank" rel="noreferrer">{n}</a>{' '}{selo}
+        <a href={href} target="_blank" rel="noreferrer">{n}</a>{' '}{selo}
       </>
     )
   }
@@ -243,8 +246,8 @@ export default function Historico() {
                 <tr key={`${r.chamado_pai}-${primeiro + i}`}>
                   <td className="numero">{r.data_criacao}</td>
                   <td>{r.assunto}</td>
-                  <td className="numero"><Chamado numero={r.chamado_pai} situacao={r.status_pai} /></td>
-                  <td className="numero"><Chamado numero={r.chamado_filho} situacao={r.status_filho} /></td>
+                  <td className="numero"><Chamado numero={r.chamado_pai} situacao={r.status_pai} ticketId={r.ticket_id_pai} /></td>
+                  <td className="numero"><Chamado numero={r.chamado_filho} situacao={r.status_filho} ticketId={r.ticket_id_filho} /></td>
                   <td>{seloAviso(r.notificacoes)}</td>
                   {detalhado && (
                     <>

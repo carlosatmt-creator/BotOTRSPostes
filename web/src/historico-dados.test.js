@@ -15,6 +15,7 @@ import {
   fatiarPagina,
   filtrar,
   montarCsv,
+  urlDoChamado,
 } from './historico-dados.js'
 import { api } from './api.js'
 
@@ -206,5 +207,34 @@ describe('paginação', () => {
     const r = fatiarPagina([], 1, 25)
     expect(r.totalPaginas).toBe(1)
     expect(r.naPagina).toEqual([])
+  })
+})
+
+describe('urlDoChamado', () => {
+  const PORNUM = 'https://otrs.exemplo/index.pl?Action=AgentTicketZoom;TicketNumber={numero}'
+  const PORID = 'https://otrs.exemplo/index.pl?Action=AgentTicketZoom;TicketID={id}'
+
+  it('prefere o TicketID quando ele é conhecido', () => {
+    // O motivo de existir: abrir por número mostra o chamado certo, mas deixa
+    // o assistente de IA em modo genérico, e aí não dá para fechar o chamado.
+    expect(urlDoChamado('202602', '303954', PORNUM, PORID))
+      .toBe('https://otrs.exemplo/index.pl?Action=AgentTicketZoom;TicketID=303954')
+  })
+
+  it('cai no número quando o ID ainda não foi colhido', () => {
+    expect(urlDoChamado('202602', null, PORNUM, PORID))
+      .toBe('https://otrs.exemplo/index.pl?Action=AgentTicketZoom;TicketNumber=202602')
+    expect(urlDoChamado('202602', '  ', PORNUM, PORID)).toContain('TicketNumber=202602')
+  })
+
+  it('cai no número quando o modelo por ID não está configurado', () => {
+    expect(urlDoChamado('202602', '303954', PORNUM, '')).toContain('TicketNumber=202602')
+  })
+
+  it('devolve null quando não dá para montar link nenhum', () => {
+    // A célula vira texto simples; um href quebrado seria pior.
+    expect(urlDoChamado('202602', '303954', '', '')).toBeNull()
+    expect(urlDoChamado('', '303954', PORNUM, PORID)).toBeNull()
+    expect(urlDoChamado(null, null, PORNUM, PORID)).toBeNull()
   })
 })

@@ -98,7 +98,24 @@ class EvolutionWhatsApp:
         })
         return tipo
 
-def notificar_supervisor_whatsapp(config, dados, chamado_filho, caminhos_imagens, status_cb=None):
+def montar_url_chamado(config, numero, ticket_id=None):
+    """Endereço do chamado no OTRS, preferindo o TicketID quando conhecido.
+
+    O link por `TicketNumber` abre o chamado certo, mas o OTRS **não** popula o
+    `TicketID` na URL a partir dele — e módulos que dependem do parâmetro (o
+    assistente de IA, que é por onde a equipe fecha chamado) abrem em modo
+    genérico e ficam inúteis. Com o ID em mão, mandamos pelo caminho que
+    funciona; sem ele, cai no de sempre, que ao menos abre o chamado.
+    """
+    if ticket_id:
+        modelo_id = (config.get("OTRS_URL_CHAMADO_ID", "") or "").strip()
+        if modelo_id:
+            return modelo_id.format(id=ticket_id)
+    modelo = config.get("OTRS_URL_CHAMADO", "") or ""
+    return modelo.format(numero=numero or "")
+
+def notificar_supervisor_whatsapp(config, dados, chamado_filho, caminhos_imagens,
+                                  status_cb=None, ticket_id_filho=None):
     """Best-effort: qualquer falha aqui é logada e engolida - o WhatsApp é um
     aviso extra, nunca pode derrubar o resultado de sucesso da criação do
     chamado no OTRS (que já aconteceu antes desta função ser chamada)."""
@@ -113,8 +130,7 @@ def notificar_supervisor_whatsapp(config, dados, chamado_filho, caminhos_imagens
             avisar("⚠️ WhatsApp: nenhum destinatário configurado para esta cidade/regional - notificação pulada.")
             return False
 
-        url_template = config.get("OTRS_URL_CHAMADO", "")
-        url_chamado = url_template.format(numero=chamado_filho or "") if chamado_filho else url_template.format(numero="")
+        url_chamado = montar_url_chamado(config, chamado_filho, ticket_id_filho)
         texto = montar_mensagem_whatsapp(dados, chamado_filho, url_chamado)
 
         cliente = EvolutionWhatsApp(config)
