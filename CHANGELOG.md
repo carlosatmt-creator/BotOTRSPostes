@@ -5,6 +5,13 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.44.1] — 2026-08-12 — o Histórico não percebia a consulta automática
+
+### Corrigido
+- **A aba Histórico carregava `verificado_em` uma vez e nunca mais.** Quando o executor consultava sozinho — que agora acontece cinco vezes por dia — a tela seguia mostrando o carimbo antigo até alguém recarregar a página ou clicar em "Atualizar agora". Pego na primeira hora de uso da v1.44.0: a consulta automática das 10h rodou às 10:00:10 e terminou 10:01:17, e a tela continuou exibindo 09:59:40.
+- **E o jeito de errar era o pior possível**: o `(há N min)` é recalculado a cada render, e o cabeçalho re-renderiza de 30 em 30 segundos por causa do `/saude`. Então o **relógio andava e o dado não** — a tela passava por informação viva enquanto estava congelada. Melhor não mostrar nada do que mostrar isso.
+- Agora a aba sonda `GET /status` a cada 30s e **só recarrega a tabela inteira quando `verificado_em` muda de fato**: `/status` é uma requisição pequena e `carregarHistoricoInteiro()` traz o histórico completo em lotes. Sondar o barato, agir só quando muda.
+
 ## [1.44.0] — 2026-08-12 — o "Atualizar agora" que às vezes não ia, e horários comerciais
 
 ### Corrigido

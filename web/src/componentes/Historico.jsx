@@ -45,12 +45,14 @@ export default function Historico() {
   const [porPagina, definirPorPagina] = useState('25')
   const [pagina, definirPagina] = useState(1)
   const tinhaPedido = useRef(false)
+  const ultimoVerificado = useRef(null)
 
   const carregar = useCallback(async () => {
     const [h, s] = await Promise.all([carregarHistoricoInteiro(), api.status()])
     definirRegistros(h.registros)
     definirTruncado(h.truncado)
     definirStatus(s)
+    ultimoVerificado.current = s.verificado_em
     return s
   }, [])
 
@@ -87,6 +89,28 @@ export default function Historico() {
     const t = setTimeout(() => { carregar().catch(() => {}) }, 3000)
     return () => clearTimeout(t)
   }, [status, carregar])
+
+  // O executor consulta sozinho nos horários comerciais, e sem isto a tela não
+  // percebia: `verificado_em` congelava na carga da aba enquanto o "(há N min)"
+  // seguia contando a cada render do cabeçalho. O relógio andava e o dado não,
+  // que é pior do que não mostrar nada — passa por informação viva. Aconteceu
+  // de verdade: a consulta automática das 10h rodou, e a tela seguiu exibindo
+  // a das 09:59.
+  useEffect(() => {
+    const t = setInterval(async () => {
+      try {
+        const s = await api.status()
+        definirStatus(s)
+        // A tabela inteira só é recarregada quando o status REALMENTE mudou:
+        // `/status` é uma requisição pequena, `carregar()` traz o histórico
+        // completo em lotes. Sondar o barato e agir só quando muda.
+        if (s.verificado_em && s.verificado_em !== ultimoVerificado.current) {
+          await carregar()
+        }
+      } catch { /* atualização de fundo: falhar aqui não vira erro na tela */ }
+    }, 30000)
+    return () => clearInterval(t)
+  }, [carregar])
 
   function baixarPlanilha() {
     const url = URL.createObjectURL(
