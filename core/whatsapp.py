@@ -9,6 +9,7 @@ from core.arquivos import eh_imagem
 from core.banco import registrar_notificacao
 from core.config import agora_br
 from core.notificacoes import resolver_destinos_whatsapp
+from core.robo import perfil_do_chamado
 
 logger = logging.getLogger(__name__)
 
@@ -30,24 +31,36 @@ def saudacao_por_horario(agora=None):
 
 def montar_mensagem_whatsapp(dados, chamado_filho, url_chamado, agora=None):
     agora = agora or agora_br()
-    return (
-        f"{saudacao_por_horario(agora)}!\n"
-        f"Foi criado o chamado \"{dados['assunto']}\" com número \"{chamado_filho or '?'}\"\n"
-        f"\n"
+    # Mesmo perfil que decide o corpo do chamado no OTRS: a mensagem não pode
+    # anunciar "Quantidade de Postes" num mutirão nem "Horario" numa
+    # notificação — campos que aqueles tipos nem coletam sairiam vazios,
+    # passando por informação faltando em vez de campo que não existe.
+    perfil = perfil_do_chamado(dados.get("tipo_servico"), dados.get("empresa"))
+    linhas = [
         # Data e horário são os do CHAMADO, não os do envio. A data usava
         # `agora` e mostrava o dia em que a mensagem saiu: um chamado aberto em
         # 03/08 para obra em 04/08 avisava "Data: 03/08" logo abaixo de um
         # assunto dizendo 04/08 - duas datas diferentes para a mesma obra.
         # Vale sempre que a criação não é no mesmo dia da obra, o que passou a
         # ser a regra com o agendamento em D-1.
-        f"Data: {dados['data']}\n"
+        f"Data: {dados['data']}",
+    ]
+    if perfil["tem_horario"]:
         # O horário aceita texto livre (ex. "7:00 as 16:00", "manhã"), então vai
         # literal, sem interpretação.
-        f"Horario: {dados['horario']}\n"
-        f"Cidade: {dados['cidade']}\n"
-        f"Regional: {dados['regiao']}\n"
-        f"Quantidade de Postes: {dados['qtd_postes']}\n"
-        f"Localização: {dados['localizacao']}\n"
+        linhas.append(f"Horario: {dados['horario']}")
+    linhas.append(f"Cidade: {dados['cidade']}")
+    linhas.append(f"Regional: {dados['regiao']}")
+    if perfil["tem_qtd_postes"]:
+        linhas.append(f"Quantidade de Postes: {dados['qtd_postes']}")
+    linhas.append(f"Localização: {dados['localizacao']}")
+
+    corpo = "\n".join(linhas)
+    return (
+        f"{saudacao_por_horario(agora)}!\n"
+        f"Foi criado o chamado \"{dados['assunto']}\" com número \"{chamado_filho or '?'}\"\n"
+        f"\n"
+        f"{corpo}\n"
         f"\n"
         f"Para mais detalhes acessar o chamado no OTRS pelo Link {url_chamado}"
     )

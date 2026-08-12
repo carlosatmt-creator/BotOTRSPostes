@@ -2,11 +2,29 @@ import { useEffect, useMemo, useState } from 'react'
 import { api } from '../api.js'
 import PainelExecucao from './PainelExecucao.jsx'
 import Agendamento from './Agendamento.jsx'
+import {
+  TIPOS_DA_ABA_NOTIFICACOES, TIPO_NOTIFICACAO, TIPO_TROCA_POSTES,
+  perfilDoTipo, validarFormulario,
+} from '../tipos-servico.js'
 
 const hoje = () => new Date().toISOString().slice(0, 10)
 const paraBR = (iso) => iso.split('-').reverse().join('/')
 
-export default function Formulario({ aoMudarAgendamentos }) {
+/**
+ * Formulário de abertura de chamado, usado pelas DUAS abas.
+ *
+ * `tiposOferecidos` vazio (o padrão) = aba Troca de Postes, exatamente como
+ * antes da v1.45.0. Preenchido = aba Notificações e Mutirões, que mostra a
+ * escolha do tipo no topo e esconde os campos que aqueles tipos não têm.
+ *
+ * Um componente parametrizado, e não dois: 80% do formulário é igual, e uma
+ * cópia significaria corrigir cada bug em dois lugares — com o segundo
+ * sempre esquecido.
+ */
+export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }) {
+  const [tipoServico, definirTipoServico] = useState(
+    tiposOferecidos[0] || TIPO_TROCA_POSTES)
+  const perfil = perfilDoTipo(tipoServico)
   const [cidadesPorEmpresa, definirCidades] = useState({})
   const [empresa, definirEmpresa] = useState('OnNet')
   const [cidade, definirCidade] = useState('')
@@ -51,10 +69,17 @@ export default function Formulario({ aoMudarAgendamentos }) {
     if (assuntoTocado) return
     // Vindo de e-mail o assunto nasce vazio de propósito: o operador cola o
     // assunto do próprio e-mail, que é o que a equipe reconhece.
-    definirAssunto(origem === 'whatsapp' && cidade
+    if (!cidade) { definirAssunto(''); return }
+    // Nas abas sem "origem" (Notificações e Mutirões) o assunto sempre nasce
+    // sugerido: não existe o caso "veio de e-mail, o operador cola o dele".
+    if (!perfil.temOrigem) {
+      definirAssunto(`${perfil.rotulo} ${paraBR(dataObra)} - ${cidade}`)
+      return
+    }
+    definirAssunto(origem === 'whatsapp'
       ? `Troca de postes ${paraBR(dataObra)} - ${cidade}`
       : '')
-  }, [cidade, dataObra, origem, assuntoTocado])
+  }, [cidade, dataObra, origem, assuntoTocado, perfil.temOrigem, perfil.rotulo])
 
   // O horário é texto livre ("7 as 16h", "manhã"). Mostrar o que a API
   // entendeu evita a surpresa de agendar para uma hora que não era a esperada.
@@ -94,25 +119,27 @@ export default function Formulario({ aoMudarAgendamentos }) {
   }
 
   async function enviar() {
-    const problemas = []
-    if (!cidade) problemas.push('Escolha a cidade.')
-    if (assunto.trim().length < 5) problemas.push('O assunto precisa de pelo menos 5 caracteres.')
-    if (!localizacao.trim()) problemas.push('Localização é obrigatória.')
-    if (agendar && (!dataAg || !horaAg)) problemas.push('Escolha a data e a hora do agendamento.')
-    if (agendar && dataAg && horaAg && new Date(`${dataAg}T${horaAg}`) <= new Date())
-      problemas.push('O agendamento está no passado. Escolha data e hora futuras.')
+    const problemas = validarFormulario(tipoServico, {
+      cidade, assunto, localizacao, agendar, dataAg, horaAg,
+    })
     if (problemas.length) { definirErros(problemas); definirSucesso(null); return }
 
     definirErros([]); definirSalvando(true)
     const dados = {
-      empresa, cidade, data_obra: dataObra, assunto: assunto.trim(),
-      localizacao: localizacao.trim(), horario, texto,
-      qtd_postes: qtdNaoInformada ? 'Não informada' : String(qtdPostes),
+      empresa, cidade, tipo_servico: tipoServico,
+      data_obra: dataObra, assunto: assunto.trim(),
+      localizacao: localizacao.trim(), texto,
+      // Campo que o tipo não tem vai no valor neutro em vez de sumir: mandar
+      // sobra de um tipo anterior — um horário digitado antes de trocar para
+      // Notificação — acabaria no corpo de um chamado que não deveria tê-lo.
+      horario: perfil.temHorario ? horario : '',
+      qtd_postes: !perfil.temQtdPostes ? 'Não informada'
+        : (qtdNaoInformada ? 'Não informada' : String(qtdPostes)),
       enviar_whatsapp: enviarWhats,
       anexos: arquivos.map((a) => a.id),
     }
     try {
-      if (agendar) {
+      if (agendar && perfil.agendavel) {
         const criado = await api.criarAgendamento({
           ...dados, executar_em: new Date(`${dataAg}T${horaAg}`).toISOString(),
         })
@@ -142,6 +169,24 @@ export default function Formulario({ aoMudarAgendamentos }) {
       {sucesso && <div className="aviso ok">{sucesso}</div>}
       {execucaoId && <PainelExecucao id={execucaoId} aoFechar={() => definirExecucaoId(null)} />}
 
+      {tiposOferecidos.length > 0 && (
+        <div className="cartao">
+          <h2>🗂️ Tipo de serviço</h2>
+          {/* Visualmente checkbox, por pedido — mas com comportamento de
+              escolha única: marcar um desmarca o outro. Os dois tipos levam a
+              campos diferentes, e marcar ambos não teria significado. */}
+          <div className="opcoes">
+            {tiposOferecidos.map((t) => (
+              <label className="checkbox" key={t}>
+                <input type="checkbox" checked={tipoServico === t}
+                       onChange={() => definirTipoServico(t)} />
+                {perfilDoTipo(t).rotulo}
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="cartao">
         <h2>🏢 Empresa e local</h2>
         <div className="linha">
@@ -163,36 +208,40 @@ export default function Formulario({ aoMudarAgendamentos }) {
 
         <div className="linha">
           <div className="campo">
-            <label htmlFor="data">Data da troca de postes</label>
+            <label htmlFor="data">{perfil.rotuloData}</label>
             <input id="data" type="date" value={dataObra} onChange={(e) => definirDataObra(e.target.value)} />
           </div>
-          <div className="campo">
-            <label htmlFor="horario">Horário (texto livre)</label>
-            <input id="horario" value={horario} placeholder="ex.: 08:00 às 17:00"
-                   onChange={(e) => definirHorario(e.target.value)} />
-            {horarioLido && (
-              <div className="dica">
-                Entendido como <strong>{horarioLido.usado}</strong>
-                {!horarioLido.horario_lido && ' (nada legível no texto; usando o padrão)'}
-              </div>
-            )}
-          </div>
+          {perfil.temHorario && (
+            <div className="campo">
+              <label htmlFor="horario">Horário (texto livre)</label>
+              <input id="horario" value={horario} placeholder="ex.: 08:00 às 17:00"
+                     onChange={(e) => definirHorario(e.target.value)} />
+              {horarioLido && (
+                <div className="dica">
+                  Entendido como <strong>{horarioLido.usado}</strong>
+                  {!horarioLido.horario_lido && ' (nada legível no texto; usando o padrão)'}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
-        <div className="linha">
-          <div className="campo">
-            <label htmlFor="qtd">Quantidade de postes</label>
-            <input id="qtd" type="number" min="1" value={qtdPostes} disabled={qtdNaoInformada}
-                   onChange={(e) => definirQtdPostes(e.target.value)} />
+        {perfil.temQtdPostes && (
+          <div className="linha">
+            <div className="campo">
+              <label htmlFor="qtd">Quantidade de postes</label>
+              <input id="qtd" type="number" min="1" value={qtdPostes} disabled={qtdNaoInformada}
+                     onChange={(e) => definirQtdPostes(e.target.value)} />
+            </div>
+            <div className="campo" style={{ display: 'flex', alignItems: 'flex-end' }}>
+              <label className="checkbox">
+                <input type="checkbox" checked={qtdNaoInformada}
+                       onChange={(e) => definirQtdNaoInformada(e.target.checked)} />
+                Quantidade não informada
+              </label>
+            </div>
           </div>
-          <div className="campo" style={{ display: 'flex', alignItems: 'flex-end' }}>
-            <label className="checkbox">
-              <input type="checkbox" checked={qtdNaoInformada}
-                     onChange={(e) => definirQtdNaoInformada(e.target.checked)} />
-              Quantidade não informada
-            </label>
-          </div>
-        </div>
+        )}
       </div>
 
       <div className="cartao">
@@ -200,21 +249,23 @@ export default function Formulario({ aoMudarAgendamentos }) {
         {/* A origem decide só o assunto padrão: vindo do grupo de WhatsApp o
             texto é sempre o mesmo, então vale sugerir; vindo de e-mail o
             operador cola o assunto do próprio e-mail. */}
-        <div className="campo">
-          <label>Origem da Solicitação:</label>
-          <div className="opcoes">
-            <label className="checkbox">
-              <input type="radio" name="origem" checked={origem === 'whatsapp'}
-                     onChange={() => definirOrigem('whatsapp')} />
-              💬 Grupo WhatsApp
-            </label>
-            <label className="checkbox">
-              <input type="radio" name="origem" checked={origem === 'email'}
-                     onChange={() => definirOrigem('email')} />
-              📧 E-mail
-            </label>
+        {perfil.temOrigem && (
+          <div className="campo">
+            <label>Origem da Solicitação:</label>
+            <div className="opcoes">
+              <label className="checkbox">
+                <input type="radio" name="origem" checked={origem === 'whatsapp'}
+                       onChange={() => definirOrigem('whatsapp')} />
+                💬 Grupo WhatsApp
+              </label>
+              <label className="checkbox">
+                <input type="radio" name="origem" checked={origem === 'email'}
+                       onChange={() => definirOrigem('email')} />
+                📧 E-mail
+              </label>
+            </div>
           </div>
-        </div>
+        )}
 
         <div className="campo">
           <label htmlFor="assunto">Assunto do Ticket:</label>
@@ -274,16 +325,25 @@ export default function Formulario({ aoMudarAgendamentos }) {
           Avisar o supervisor por WhatsApp
         </label>
 
-        <Agendamento
-          agendar={agendar} definirAgendar={definirAgendar}
-          dataObra={dataObra} horarioTexto={horario}
-          horarioLido={horarioLido?.horario_lido || null}
-          dataAg={dataAg} definirDataAg={definirDataAg}
-          horaAg={horaAg} definirHoraAg={definirHoraAg}
-        />
+        {perfil.agendavel ? (
+          <Agendamento
+            agendar={agendar} definirAgendar={definirAgendar}
+            dataObra={dataObra} horarioTexto={horario}
+            horarioLido={horarioLido?.horario_lido || null}
+            dataAg={dataAg} definirDataAg={definirDataAg}
+            horaAg={horaAg} definirHoraAg={definirHoraAg}
+          />
+        ) : (
+          <div className="dica" style={{ marginBottom: '.9rem' }}>
+            O chamado de <strong>{perfil.rotulo}</strong> é criado <strong>agora</strong>,
+            sem agendamento: a data acima é o prazo para responder, e adiar a
+            abertura consumiria justamente esse prazo.
+          </div>
+        )}
 
         <button className="primario" onClick={enviar} disabled={salvando || enviandoAnexo}>
-          {salvando ? 'Enviando…' : agendar ? '🗓️ Agendar chamado' : '▶ Iniciar Automação'}
+          {salvando ? 'Enviando…'
+            : (agendar && perfil.agendavel) ? '🗓️ Agendar chamado' : '▶ Iniciar Automação'}
         </button>
       </div>
     </>

@@ -5,6 +5,35 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.45.0] — 2026-08-12 — aba Notificações e Mutirões
+
+### Adicionado
+- **Aba "📋 Notificações e Mutirões"**, com dois tipos de serviço que abrem chamado num destino próprio do OTRS. O tipo é escolha única — marcar um desmarca o outro, porque os dois levam a campos diferentes e marcar ambos não teria significado.
+- **Notificação**: a data vira *"Data máxima para responder a notificação"*, sem horário e sem quantidade de postes. **O chamado é criado na hora, sem agendamento** — a data é um prazo a cumprir, e adiar a abertura consumiria justamente esse prazo. A tela nem oferece o campo de agendar.
+- **Mutirão**: a data vira *"Data do mutirão"*, mantém o horário, sem quantidade de postes, e continua agendável com o padrão D-1 editável.
+- Nos dois, saem os rádios *Grupo WhatsApp / E-mail* (não existe o caso "colar o assunto do e-mail" aqui, então o assunto é sempre sugerido). Assunto, detalhes, localização, anexos, o aviso por WhatsApp e o acompanhamento da execução seguem idênticos.
+
+### Alterado
+- **A aba "Formulário" agora se chama "Troca de Postes"**, e nada nela mudou. Agendados e Histórico continuam cuidando dos três fluxos, sem tela nova para nenhum.
+
+### Destinos no OTRS
+Os três fluxos compartilham fila (por empresa no pai, por regional no filho), tipo "Interno" e contrato. Só mudam **serviço e SLA**:
+
+| Tipo | Serviço do pai | SLA do pai | Serviço do filho | SLA do filho |
+|---|---|---|---|---|
+| Troca de postes | Troca de Poste(s) — varia por empresa | 5 dias | Acompanhamento de Manutenção de Postes | 5 dias |
+| Notificação | Regularização de rede | **30 dias** | Exploração em Campo | 5 dias |
+| Mutirão | Regularização de rede | **30 dias** | Exploração em Campo | 5 dias |
+
+### Notas técnicas
+- **Tipo vazio significa troca de postes, e isso é o centro da mudança.** São os 87 registros já em produção, e **nenhum foi migrado**: `perfil_do_chamado(None, ...)` devolve exatamente o destino de antes, e há teste provando que o corpo do chamado sem tipo é idêntico byte a byte ao da troca de postes. Mas tipo **desconhecido** é recusado na validação em vez de cair no padrão — mandar para a fila errada calado é o mesmo defeito que "São Paulo" causava no mapa de regionais.
+- **O que varia virou um mapa (`PERFIL_POR_TIPO`), não `if`s dentro do `executar()`** — que tem 300 linhas e é o caminho que abre chamado real. Acrescentar um tipo novo passa a ser uma entrada no mapa.
+- **`montar_corpo_do_chamado()` saiu do `executar()` como função pura.** É a única parte do texto que varia entre os fluxos, e assim se prova sem abrir navegador. Campo que o tipo não tem **some da lista** em vez de sair vazio: "Quantidade de Postes: " sem valor passaria por informação faltando, não por campo inexistente. A mensagem do WhatsApp segue o mesmo perfil, pelo mesmo motivo.
+- **`core/tipos_servico.py` existe por causa de um ciclo de import**: `robo.py` já importa `validacao.py`, então qualquer constante que os dois precisem conhecer tem que morar fora dos dois. A primeira versão desta mudança não subia.
+- **Um componente parametrizado, não dois.** `Formulario.jsx` recebe `tiposOferecidos`: vazio = aba Troca de Postes, exatamente como antes. 80% do formulário é igual, e uma cópia significaria corrigir cada bug em dois lugares — com o segundo sempre esquecido. A lógica de "quais campos este tipo tem" mora em `web/src/tipos-servico.js`, testada em Node puro.
+- 17 testes novos no núcleo e 12 no front, com **5 mutações confirmadas**: tipo desconhecido caindo no padrão, SLA do pai voltando a 5 dias, serviço do filho voltando ao antigo, notificação ganhando quantidade de postes, e a troca de postes perdendo o serviço por empresa.
+- Verificado na tela, tipo a tipo: rótulo da data, presença de horário, de quantidade, dos rádios de origem e do bloco de agendamento — e o payload que sai para a API, com os campos do tipo anterior neutralizados na troca.
+
 ## [1.44.1] — 2026-08-12 — o Histórico não percebia a consulta automática
 
 ### Corrigido

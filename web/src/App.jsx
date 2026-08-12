@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { api, registrarPerdaDeSessao } from './api.js'
 import { auth } from './sessao.js'
 import { VERSAO_BUNDLE, bundleDesatualizado } from './versao.js'
+import { TIPOS_DA_ABA_NOTIFICACOES } from './tipos-servico.js'
 import Login from './componentes/Login.jsx'
 import Formulario from './componentes/Formulario.jsx'
 import Agendados from './componentes/Agendados.jsx'
@@ -146,7 +147,9 @@ export default function App() {
 
       <nav className="abas">
         <button className={aba === 'formulario' ? 'ativa' : ''}
-                onClick={() => definirAba('formulario')}>📝 Formulário</button>
+                onClick={() => definirAba('formulario')}>📝 Troca de Postes</button>
+        <button className={aba === 'notificacoes' ? 'ativa' : ''}
+                onClick={() => definirAba('notificacoes')}>📋 Notificações e Mutirões</button>
         <button className={aba === 'agendados' ? 'ativa' : ''}
                 onClick={() => definirAba('agendados')}>
           🗓️ Agendados{qtdAgendados ? ` (${qtdAgendados})` : ''}
@@ -164,6 +167,12 @@ export default function App() {
           cada troca. Era a segunda falha de acessibilidade apontada. */}
       <main>
         {aba === 'formulario' && <Formulario aoMudarAgendamentos={atualizarCabecalho} />}
+        {/* Mesmo componente, outro conjunto de tipos: Agendados e Histórico
+            continuam cuidando dos dois fluxos, sem tela nova para nenhum. */}
+        {aba === 'notificacoes' && (
+          <Formulario key="notificacoes" aoMudarAgendamentos={atualizarCabecalho}
+                      tiposOferecidos={TIPOS_DA_ABA_NOTIFICACOES} />
+        )}
         {aba === 'agendados' && <Agendados aoMudar={atualizarCabecalho} />}
         {aba === 'historico' && <Historico />}
         {aba === 'config' && <Configuracoes sessao={sessao} />}

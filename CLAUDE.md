@@ -24,7 +24,8 @@ Desde a v1.19.0 a lógica vive em **`core/`**, um pacote que **não conhece inte
 | `core/whatsapp.py` | Evolution GO — best-effort, nunca afeta o resultado |
 | `core/robo.py` | `OTRSRobot` (Selenium) + mapas de fila/serviço + resolução do chromedriver |
 | `core/executor.py` | `executar_agendamento()` e o laço que dispara os agendamentos |
-| `web/src/` | o front React: 5 abas (Formulário, Agendados, Histórico, Configurações, Changelog) |
+| `core/tipos_servico.py` | vocabulário dos tipos de serviço (v1.45.0) |
+| `web/src/` | o front React: 6 abas (Troca de Postes, Notificações e Mutirões, Agendados, Histórico, Configurações, Changelog) |
 
 Três pontos de entrada, todos sobre o mesmo núcleo:
 
@@ -125,6 +126,7 @@ O `pyflakes` sai com código 1 em **qualquer** aviso e **não interpreta `# noqa
 21. **Sessão é token opaco com revogação, não JWT.** O cookie carrega `secrets.token_urlsafe(32)`; o banco guarda só o **sha256** dele. Isso dá o que um JWT autocontido não dá: logout, exclusão de usuário e troca de senha derrubam a sessão **na hora**. Não troque por JWT "para não consultar o banco" — a consulta é um SELECT por chave primária, e o que se perderia é a revogação. O cookie é `HttpOnly` (JS não lê → XSS não rouba), `SameSite=Lax` e `Secure`, este último desligável por `OTRS_COOKIE_SECURE` **só** para desenvolver em `http://localhost`.
 22. **Bloqueio por tentativas de login é por USUÁRIO, não global.** Cinco erros trancam aquela conta por 15 minutos. Um contador global deixaria qualquer pessoa trancar a equipe inteira de fora errando a senha de propósito — o lockout global de `core/seguranca.py` protege outra coisa (a senha única do painel) e continua como está. Senha errada e usuário inexistente devolvem **a mesma resposta e o mesmo código**: a diferença revelaria quem existe.
 23. **`core/usuarios.py` referencia `_banco.HISTORICO_DB_PATH`, não o valor importado.** `from core.banco import HISTORICO_DB_PATH` congela o caminho no import e a fixture `core` deixa de alcançar o módulo — os testes passam a escrever no banco **real**. Foi bug de verdade na v1.42.0, pego pela suíte. Vale para qualquer módulo novo que abra o banco.
+24. **Tipo de serviço decide SERVIÇO e SLA, nada mais** (v1.45.0). Troca de postes, notificação e mutirão compartilham fila (por empresa no pai, por regional no filho), tipo "Interno" e contrato; só o serviço e o SLA mudam, e isso vive em `PERFIL_POR_TIPO` — **não** em `if`s dentro do `executar()`, que tem 300 linhas e é o caminho que abre chamado real. **Tipo vazio é troca de postes**: é o que os registros anteriores à v1.45.0 são, nenhum foi migrado, e há teste provando que o corpo do chamado sem tipo é idêntico ao dela. Tipo **desconhecido**, porém, é recusado na validação — cair no padrão calado manda chamado para a fila errada, o mesmo defeito de "São Paulo" no mapa de regionais. `core/tipos_servico.py` é módulo separado porque `robo.py` importa `validacao.py`: constante que os dois precisem conhecer tem que morar fora dos dois. No front, `Formulario.jsx` é UM componente parametrizado por `tiposOferecidos` (vazio = aba Troca de Postes) — não duplique a tela.
 
 ## Deploy (produção)
 
