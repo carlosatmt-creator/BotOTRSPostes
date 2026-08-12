@@ -1,0 +1,21 @@
+{{ status }} — {{ name }}
+{% if status contains "Down" %}
+O bot de troca de postes está com problema.
+
+Resultado do teste: {{ msg }}
+
+Um 503 aqui significa uma destas seis coisas:
+  • disco do servidor acima de 90%
+  • o executor parou de dar sinal (agendamentos não disparam)
+  • fila travada (agendamento vencido há mais de 30 min)
+  • execução falhou: o chamado NÃO foi aberto (veja a aba Agendados)
+  • backup do banco atrasado (mais de 30h; confira o container otrs_backup)
+  • chamado aberto mas NENHUM supervisor avisado por WhatsApp
+    (o chamado existe; faltou o aviso — confira a Evolution na porta 4100)
+
+Qual delas, e o detalhe, está em:
+{{ hostnameOrURL }}
+{% else %}
+Voltou ao normal.
+{% endif %}
+Quando: {{ heartbeatJSON.time }}

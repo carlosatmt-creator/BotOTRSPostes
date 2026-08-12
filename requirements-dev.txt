@@ -12,3 +12,8 @@ pytest>=8.0,<9.0
 # Analise estatica: acha nome indefinido em QUALQUER caminho do arquivo,
 # inclusive nos que nenhum teste exercita.
 pyflakes>=3.2
+# So para `scripts/kuma_template.py`, que configura o Uptime Kuma. O Kuma nao
+# tem API REST para monitores/notificacoes -- e socket.io ou nada. Fica aqui, e
+# nao nos requirements de runtime, porque nenhum dos tres servicos precisa
+# disto para rodar: e ferramenta de operacao.
+python-socketio[client]>=5.11

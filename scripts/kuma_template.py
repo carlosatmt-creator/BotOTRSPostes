@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Lê e aplica o template da notificação do Telegram no Uptime Kuma.
+
+    python scripts/kuma_template.py mostrar          # o que está no Kuma hoje
+    python scripts/kuma_template.py diff             # compara com o do repo
+    python scripts/kuma_template.py aplicar          # envia o do repo
+
+POR QUE ISTO EXISTE
+-------------------
+O Kuma só sabe dizer *"Request failed with status code 503"*. O motivo (disco,
+executor, fila, execução que falhou, backup atrasado, chamado sem aviso) está
+no CORPO da resposta do `/api/saude`, que ele não repassa. Por isso o template
+lista as causas possíveis — e por isso ele precisa acompanhar `core/saude.py`:
+causa nova lá sem atualizar o template aqui faz a mensagem mentir por omissão.
+
+Manter o template como ARQUIVO no repositório é o ponto: dentro do Kuma ele
+vive num volume, invisível para quem lê o projeto e perdido numa migração.
+
+DUAS ARMADILHAS, custaram tentativas quando isto foi feito à mão
+----------------------------------------------------------------
+1. Emitir `login` ANTES de o servidor mandar `loginRequired` faz o pedido se
+   perder — o Kuma ainda não está ouvindo. Espere o evento.
+2. `addNotification` quer o objeto INTEIRO. Mandar só o campo alterado apaga o
+   resto da configuração, **token do bot e chat id inclusive**. Este script
+   relê a config, troca um campo e reenvia tudo — e confere depois que os
+   segredos sobreviveram.
+
+O Kuma não tem API REST para isso; é socket.io ou nada.
+"""
+import getpass
+import json
+import os
+import pathlib
+import sys
+import threading
+
+try:
+    import socketio
+except ImportError:
+    sys.exit("Falta a dependência: pip install 'python-socketio[client]' "
+             "(está em requirements-dev.txt)")
+
+URL_KUMA = os.getenv("KUMA_URL", "http://10.10.10.10:3001")
+# Id da notificação do Telegram. Só existe uma neste servidor; se um dia houver
+# mais, passe outro id por aqui em vez de adivinhar pelo nome, que é editável.
+NOTIFICACAO_ID = int(os.getenv("KUMA_NOTIFICACAO_ID", "1"))
+
+TEMPLATE_PATH = pathlib.Path(__file__).with_name("kuma-telegram-template.txt")
+# Campos que NÃO podem sumir no salvamento. Conferidos depois de gravar porque
+# a armadilha 2 acima os apaga em silêncio, e a descoberta viria no próximo
+# alerta que não chegasse.
+SEGREDOS = ("telegramBotToken", "telegramChatID")
+
+
+class Kuma:
+    """Sessão mínima com o Kuma. Só o necessário para ler/gravar notificação."""
+
+    def __init__(self, url, usuario, senha):
+        self.url, self.usuario, self.senha = url, usuario, senha
+        self.sio = socketio.Client()
+        self.notificacoes = {}
+        self.erro = None
+        self._pronto = threading.Event()
+        self.sio.on("loginRequired", self._ao_pedir_login)
+        self.sio.on("notificationList", self._ao_listar)
+
+    def _ao_pedir_login(self):
+        # Só agora o servidor está ouvindo (armadilha 1).
+        self.sio.emit("login",
+                      {"username": self.usuario, "password": self.senha, "token": ""},
+                      callback=self._ao_logar)
+
+    def _ao_logar(self, resposta):
+        if not resposta.get("ok"):
+            self.erro = f"login recusado pelo Kuma: {resposta.get('msg', resposta)}"
+            self._pronto.set()
+
+    def _ao_listar(self, dados):
+        self.notificacoes = {n["id"]: n for n in dados}
+        self._pronto.set()
+
+    def __enter__(self):
+        self.sio.connect(self.url, transports=["websocket"])
+        if not self._pronto.wait(25):
+            raise SystemExit(f"o Kuma em {self.url} não respondeu em 25s")
+        if self.erro:
+            raise SystemExit(self.erro)
+        return self
+
+    def __exit__(self, *_):
+        try:
+            self.sio.disconnect()
+        except Exception:
+            pass
+
+    def config(self, id_):
+        alvo = self.notificacoes.get(id_)
+        if not alvo:
+            raise SystemExit(
+                f"notificação {id_} não existe (vi: {sorted(self.notificacoes)})")
+        return alvo, json.loads(alvo["config"])
+
+    def salvar(self, config, id_):
+        feito, resposta = threading.Event(), {}
+
+        def _ok(r):
+            resposta.update(r)
+            feito.set()
+
+        # Objeto INTEIRO (armadilha 2).
+        self.sio.emit("addNotification", (config, id_), callback=_ok)
+        if not feito.wait(20):
+            raise SystemExit("o Kuma não confirmou o salvamento em 20s")
+        if not resposta.get("ok"):
+            raise SystemExit(f"o Kuma recusou: {resposta.get('msg', resposta)}")
+        return resposta
+
+
+def _credenciais():
+    """Usuário e senha do Kuma. Senha NUNCA como argumento de linha de comando.
+
+    Argumento aparece no histórico do shell e no `ps` — mesma regra do
+    `scripts/usuarios.py`.
+    """
+    usuario = os.getenv("KUMA_USUARIO") or input("usuário do Kuma: ").strip()
+    senha = os.getenv("KUMA_SENHA") or getpass.getpass("senha do Kuma: ")
+    return usuario, senha
+
+
+def main(argv):
+    acao = (argv[1] if len(argv) > 1 else "mostrar").lower()
+    if acao not in ("mostrar", "diff", "aplicar"):
+        return print(__doc__) or 2
+
+    do_repo = TEMPLATE_PATH.read_text(encoding="utf-8").rstrip("\n")
+    usuario, senha = _credenciais()
+
+    with Kuma(URL_KUMA, usuario, senha) as kuma:
+        alvo, config = kuma.config(NOTIFICACAO_ID)
+        atual = (config.get("telegramTemplate") or "").rstrip("\n")
+
+        if acao == "mostrar":
+            print(atual)
+            return 0
+
+        if atual == do_repo:
+            print("o Kuma já está com o template do repositório; nada a fazer.")
+            return 0
+
+        if acao == "diff":
+            import difflib
+            print("\n".join(difflib.unified_diff(
+                atual.splitlines(), do_repo.splitlines(),
+                fromfile="no Kuma", tofile=str(TEMPLATE_PATH.name), lineterm="")))
+            return 0
+
+        # Guarda os segredos ANTES de mexer, para conferir depois.
+        antes = {k: config.get(k) for k in SEGREDOS}
+        config["telegramTemplate"] = do_repo
+        config["telegramUseTemplate"] = True
+        kuma.salvar(config, alvo["id"])
+        print(f"aplicado: {len(atual)} -> {len(do_repo)} caracteres")
+
+        # Reconecta para ler o que o Kuma REALMENTE gravou — confiar no "ok"
+        # do callback não provaria que os segredos sobreviveram.
+        with Kuma(URL_KUMA, usuario, senha) as conferencia:
+            _, gravado = conferencia.config(NOTIFICACAO_ID)
+        if (gravado.get("telegramTemplate") or "").rstrip("\n") != do_repo:
+            return print("ATENÇÃO: o template gravado não é o do repositório.") or 1
+        perdidos = [k for k in SEGREDOS if antes[k] and not gravado.get(k)]
+        if perdidos:
+            return print(f"ATENÇÃO: campos perdidos no salvamento: {perdidos}") or 1
+        print("conferido: template no ar e segredos intactos.")
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
