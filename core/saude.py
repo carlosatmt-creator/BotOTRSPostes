@@ -20,6 +20,7 @@ import shutil
 from datetime import datetime, timedelta
 
 from core.banco import (agendamentos_a_executar, agendamentos_com_erro,
+                        chamados_sem_aviso,
                         verificacao_mais_recente)
 from core.config import LOG_DIR, agora_br
 from core.notificacoes import carregar_notificacoes, normalizar_numero_whatsapp
@@ -60,6 +61,20 @@ AG_ERRO_JANELA_H = int(os.getenv("OTRS_AG_ERRO_JANELA_H", "24"))
 # Sem isto o backup era fé: se o container `otrs_backup` morresse, nada
 # apontaria — e a descoberta viria no dia em que alguém precisasse restaurar.
 BACKUP_MAX_H = int(os.getenv("OTRS_BACKUP_MAX_H", "30"))
+
+# Janela em que um chamado sem NENHUM aviso ainda é notícia.
+#
+# O caso: o chamado foi criado com sucesso, o operador marcou "avisar o
+# supervisor", e o WhatsApp falhou para TODOS os destinatários. A execução não
+# falhou — então o alarme de `AG_ERRO` não dispara — e a informação fica só no
+# log. Aconteceu em 11/08/2026 com Nova Ponte: o supervisor não soube da obra,
+# e a descoberta veio por acaso, dias depois.
+#
+# "Chamado criado e ninguém avisado" é um desfecho ruim que estava sem vigia.
+# A janela segue a mesma lógica de `AG_ERRO_JANELA_H`: passado o prazo o
+# alarme se apaga sozinho, senão um 503 preso por um envio do mês passado é
+# como um monitor deixa de ser lido.
+WHATS_SEM_AVISO_JANELA_H = int(os.getenv("OTRS_WHATS_SEM_AVISO_JANELA_H", "24"))
 
 HEARTBEAT_FILE = os.path.join(LOG_DIR, ".executor_heartbeat.json")
 ALERTA_DISCO_FILE = os.path.join(LOG_DIR, ".alerta_disco.json")
@@ -190,6 +205,24 @@ def diagnostico():
             f"chamado NÃO foi aberto. Último: #{erros[0]['id']} — {ultimo[:160]}"
         )
 
+    # Chamado criado e NINGUÉM avisado. Diferente do bloco acima: aqui a
+    # execução deu certo, então nada mais no sistema olha para este caso.
+    sem_aviso = []
+    try:
+        sem_aviso = chamados_sem_aviso(
+            agora_br() - timedelta(hours=WHATS_SEM_AVISO_JANELA_H))
+    except Exception:
+        logger.exception("[saude] falha ao contar chamados sem aviso")
+    if sem_aviso:
+        primeiro = sem_aviso[0]
+        motivo = primeiro["erro"] or "sem motivo registrado"
+        problemas.append(
+            f"{len(sem_aviso)} chamado(s) criados nas últimas "
+            f"{WHATS_SEM_AVISO_JANELA_H}h NÃO avisaram nenhum supervisor por "
+            f"WhatsApp. Último: {primeiro['chamado']} "
+            f"({primeiro['destinatarios']} destinatário(s)) — {motivo[:140]}"
+        )
+
     # Backup: sem esta checagem ele era fé. Se o container morrer, nada aponta —
     # e a descoberta vem no dia em que alguém precisa restaurar.
     backup = ultimo_backup()
@@ -226,6 +259,11 @@ def diagnostico():
             "quantidade": len(erros),
             "janela_horas": AG_ERRO_JANELA_H,
             "ids": [e["id"] for e in erros[:10]],
+        },
+        "chamados_sem_aviso": {
+            "quantidade": len(sem_aviso),
+            "janela_horas": WHATS_SEM_AVISO_JANELA_H,
+            "chamados": [c["chamado"] for c in sem_aviso[:10]],
         },
         "backup": {
             "quando": backup["quando"].isoformat(timespec="seconds") if backup else None,
@@ -346,6 +384,63 @@ def alertar_execucoes_que_falharam(config, enviar=None):
         return mensagem
     except Exception:
         logger.exception("[saude] falha ao avaliar/enviar o alerta de execução")
+        return None
+
+
+def alertar_chamados_sem_aviso(config, enviar=None):
+    """Avisa que um chamado foi criado sem que NINGUÉM fosse notificado.
+
+    Repare na circularidade, que é o limite deste alerta: ele usa o mesmo
+    canal que acabou de falhar. Quando a causa é a Evolution fora do ar — o
+    caso de 11/08/2026 — esta mensagem também não sai, e quem salva é o
+    Telegram, que chega pelo 503 do `/saude` e não depende do WhatsApp.
+
+    Ainda assim vale tentar: quando a falha é o NÚMERO de um supervisor (ou a
+    regional sem destinatário configurado), a Evolution está sã e o aviso
+    chega em quem pode corrigir. Best-effort, como todo o resto.
+    """
+    try:
+        sem_aviso = chamados_sem_aviso(
+            agora_br() - timedelta(hours=WHATS_SEM_AVISO_JANELA_H))
+        estado = _estado_do_alerta()
+        if not sem_aviso:
+            # Mesma regra do alerta de execução: limpa o cooldown para que a
+            # PRÓXIMA falha avise na hora, sem herdar a espera de uma anterior.
+            _limpar_motivo("sem_aviso")
+            return None
+        if _no_cooldown(estado, "sem_aviso"):
+            return None
+
+        numero = destino_de_alertas()
+        if not numero:
+            logger.warning(
+                f"[saude] {len(sem_aviso)} chamado(s) sem aviso e não há número "
+                f"para alertar (configure a cópia fixa em Notificações)."
+            )
+            return None
+
+        primeiro = sem_aviso[0]
+        mensagem = (
+            f"🚨 *Bot OTRS — supervisor NÃO foi avisado*\n\n"
+            f"*{len(sem_aviso)}* chamado(s) criados nas últimas "
+            f"{WHATS_SEM_AVISO_JANELA_H}h não avisaram nenhum supervisor por "
+            f"WhatsApp.\n\n"
+            f"Último: *{primeiro['chamado']}* "
+            f"({primeiro['destinatarios']} destinatário(s) tentado(s))\n"
+            f"Motivo: {(primeiro['erro'] or 'não registrado')[:200]}\n\n"
+            f"O chamado ESTÁ aberto no OTRS — o que faltou foi o aviso. "
+            f"Confira a Evolution e avise a equipe por outro caminho."
+        )
+        if enviar is None:
+            from core.whatsapp import EvolutionWhatsApp
+            enviar = EvolutionWhatsApp(config).enviar_texto
+        enviar(numero, mensagem)
+        _marcar_alertado("sem_aviso", {"quantidade": len(sem_aviso),
+                                       "ultimo": primeiro["chamado"]})
+        logger.warning(f"[saude] alerta de chamado sem aviso enviado ({len(sem_aviso)}).")
+        return mensagem
+    except Exception:
+        logger.exception("[saude] falha ao avaliar/enviar o alerta de chamado sem aviso")
         return None
 
 

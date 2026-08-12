@@ -215,6 +215,47 @@ def resumo_de_notificacoes(numeros):
         return {linha[0]: {"ok": linha[1] or 0, "falhas": linha[2] or 0}
                 for linha in cursor.fetchall()}
 
+def chamados_sem_aviso(desde):
+    """Chamados criados que NÃO avisaram NINGUÉM, desde `desde`.
+
+    "Nenhum destinatário" é o recorte de propósito, e não "houve alguma
+    falha": quando um número falha e os outros recebem, alguém soube da obra —
+    o registro por destinatário existe justamente para isso e a tela do
+    Histórico já mostra. Alarme só quando a informação não chegou a ninguém.
+
+    A janela é filtrada em Python porque `enviado_em` é gravado no formato de
+    EXIBIÇÃO (`%d/%m/%Y %H:%M:%S`); comparar como texto daria errado
+    ("31/07" > "04/08"). São dezenas de linhas por mês, não milhares.
+
+    Devolve `[{chamado, quando, destinatarios, erro}]`, do mais recente para o
+    mais antigo.
+    """
+    with _conexao_notificacoes() as conn:
+        cursor = conn.execute(
+            "SELECT chamado, MAX(enviado_em) AS quando, COUNT(*) AS tentativas,"
+            " SUM(sucesso) AS ok, MAX(erro) AS erro"
+            " FROM notificacoes_enviadas WHERE chamado IS NOT NULL"
+            " GROUP BY chamado HAVING ok = 0"
+        )
+        candidatos = cursor.fetchall()
+
+    sem_aviso = []
+    for chamado, quando_txt, tentativas, _ok, erro in candidatos:
+        try:
+            quando = datetime.strptime(quando_txt, "%d/%m/%Y %H:%M:%S").replace(
+                tzinfo=FUSO_BRASIL)
+        except (TypeError, ValueError):
+            # Carimbo ilegível não vira alarme: um registro corrompido não pode
+            # acender um 503 que ninguém consegue apagar.
+            continue
+        if quando >= desde:
+            sem_aviso.append({
+                "chamado": chamado, "quando": quando,
+                "destinatarios": tentativas, "erro": (erro or "").strip(),
+            })
+    sem_aviso.sort(key=lambda r: r["quando"], reverse=True)
+    return sem_aviso
+
 def verificacao_mais_recente():
     """Quando o status foi consultado no OTRS pela última vez (ou None).
 

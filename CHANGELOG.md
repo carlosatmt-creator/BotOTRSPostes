@@ -5,6 +5,21 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.46.0] — 2026-08-12 — chamado criado e ninguém avisado vira alarme
+
+### Adicionado
+- **"Chamado criado e nenhum supervisor avisado" agora é problema de saúde** — entra em `problemas`, o `/api/saude` responde **503**, o Uptime Kuma alarma e o Telegram chega. Era o último ponto cego do fluxo: a execução **deu certo**, então nenhum alarme existente olhava para o caso, e a informação ficava só no log.
+- **Aconteceu de verdade em 11/08/2026, com Nova Ponte**: o chamado foi criado, o operador marcou "avisar o supervisor", e o WhatsApp falhou para os **dois** destinatários porque o Postgres da Evolution estava com o pool esgotado. O supervisor não soube da obra. A descoberta veio por acaso, dias depois — e só porque alguém foi olhar.
+- **Alerta por WhatsApp também**, com a ressalva registrada no código: ele usa o mesmo canal que acabou de falhar. Quando a causa é a Evolution fora do ar, esta mensagem também não sai, e quem salva é o Telegram — que chega pelo 503 e não depende do WhatsApp. Ainda vale tentar: quando a falha é o **número** de um supervisor, a Evolution está sã e o aviso chega em quem pode corrigir.
+
+### Notas técnicas
+- **O recorte é "NINGUÉM avisado", não "houve alguma falha".** Quando um número falha e os outros recebem, alguém soube da obra — e a tela do Histórico já mostra isso por destinatário desde a v1.26.0. Alarmar ali seria ruído, e alarme ruidoso é alarme ignorado.
+- **Os dados já existiam.** `notificacoes_enviadas` grava `sucesso=0` com o erro por destinatário desde a v1.26.0. Não faltava informação — faltava alguém olhar.
+- **A janela é de 24h** (`OTRS_WHATS_SEM_AVISO_JANELA_H`), pela mesma razão de `AG_ERRO_JANELA_H`: o alarme se apaga sozinho. Um 503 preso por causa de um envio do mês passado é como um monitor deixa de ser lido.
+- **Carimbo ilegível não vira alarme.** Um registro corrompido não pode acender um 503 que ninguém consegue apagar — na dúvida, não alarma. A janela é filtrada em Python porque `enviado_em` é gravado no formato de exibição, e comparar como texto daria errado ("31/07" > "04/08").
+- **Cooldown próprio (`sem_aviso`), separado do de execução**: um motivo não pode calar o outro — é a mesma lição do spam de 130 mensagens da v1.39.0.
+- 9 testes novos e **5 mutações confirmadas**: alarmar quando alguém recebeu, ignorar a janela, aceitar carimbo ilegível, sumir do `/saude`, e usar a chave de cooldown errada.
+
 ## [1.45.1] — 2026-08-12 — a data no WhatsApp agora diz QUE data é
 
 ### Corrigido

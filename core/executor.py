@@ -18,7 +18,8 @@ from core.banco import (AG_ERRO, AG_EXECUTADO, _finalizar_agendamento,
 from core.cidades import recarregar_cidades_se_mudou
 from core.config import LOG_DIR, agora_br
 from core.robo import OTRSRobot
-from core.saude import (alertar_execucoes_que_falharam, alertar_se_preciso,
+from core.saude import (alertar_chamados_sem_aviso,
+                        alertar_execucoes_que_falharam, alertar_se_preciso,
                         registrar_heartbeat)
 from core.seguranca import (adquirir_lock_automacao, automacao_em_andamento,
                             liberar_lock_automacao)
@@ -403,6 +404,9 @@ def _loop_executor(config, parar=None):
         # acontecer nesta rodada, o aviso sai nesta mesma volta.
         alertar_se_preciso(config)
         alertar_execucoes_que_falharam(config)
+        # "Chamado criado e ninguem avisado" nao e falha de execucao, entao
+        # nenhum dos alertas acima o cobre.
+        alertar_chamados_sem_aviso(config)
 
         # Só depois de esvaziar a fila de criação: a consulta segura a mesma
         # trava, e quem está na tela esperando um chamado não pode ficar atrás
