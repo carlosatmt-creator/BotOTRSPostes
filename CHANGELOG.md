@@ -5,6 +5,22 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.48.0] — 2026-08-13 — barras de progresso e os spinners parados
+
+### Corrigido
+- **O círculo do "aguardando o executor" ficava estático** no Histórico. Um spinner que não gira lê-se como travado — a tela parecia congelada justo no momento em que mais precisava mostrar que estava viva. Agora gira, no aviso e no botão.
+
+### Adicionado
+- **Barra de progresso na consulta de status, com contagem real: "4 de 12".** O robô já contava `(pos/total)` internamente e mandava para o LOG; faltava esse número chegar à tela. O `consultar_status_chamados()` ganhou um callback **aditivo** (`ao_progredir`), o executor carimba num arquivo em `LOG_DIR` e o `GET /status` expõe em `consulta_progresso`.
+- **Barra de progresso no painel de execução** — **indeterminada de propósito**. O robô relata passos ("dividindo o artigo"), não percentuais: uma barra que avança sozinha inventaria um número que o sistema não tem. Ela diz "está vivo", que era exatamente o que faltava durante os 2-4 minutos.
+- **Os emojis do robô viram ícones na tela.** As mensagens de progresso chegam do backend com emoji (`🎉 Chamado … criado`), e elas também vão para o arquivo de log, onde o emoji ajuda a varrer. Em vez de reescrever dezenas de mensagens no `core/robo.py`, a tela troca o emoji pelo ícone equivalente na hora de exibir — o log continua como está.
+
+### Notas técnicas
+- **O progresso só aparece com a consulta VIVA.** A API só devolve `consulta_progresso` quando `consulta_em_andamento` é verdadeiro; um arquivo esquecido depois de uma queda do executor mostraria "12 de 12" com a barra parada para sempre — pior que não mostrar nada, porque parece consulta viva que já morreu. **Esta amarração passou calada na primeira rodada de mutação** e só ganhou teste depois disso.
+- **O arquivo de progresso é limpo no `finally`, antes de soltar a trava**: entre uma coisa e outra a tela poderia ler "consulta parada" com 12/12 pendurado.
+- **O callback é aditivo** (`ao_progredir=None`): quem chama `consultar_status_chamados()` sem ele se comporta exatamente como antes. O dublê do robô nos testes passou a exercitá-lo, senão o caminho novo ficaria sem cobertura nenhuma.
+- 4 testes novos no executor e 1 na API, com **2 mutações confirmadas**.
+
 ## [1.47.0] — 2026-08-12 — interface redesenhada (dark/indigo, Tailwind + lucide)
 
 ### Alterado

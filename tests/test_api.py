@@ -399,6 +399,30 @@ def test_status_reune_o_que_a_tela_precisa(cliente, core):
     }
 
 
+def test_progresso_so_aparece_com_consulta_viva(cliente, core):
+    """Arquivo de progresso sozinho não vale — a consulta tem que estar rodando.
+
+    Sem esta amarração, um arquivo esquecido depois de uma queda do executor
+    faria a tela mostrar "12 de 12" para sempre, com barra parada. Pior que
+    não mostrar nada: parece uma consulta viva que já morreu.
+    """
+    from core import executor
+    executor.registrar_progresso_da_consulta(4, 12)
+
+    # Nada segurando a trava: a consulta NÃO está em andamento.
+    corpo = cliente.get("/status").json()
+    assert corpo["consulta_em_andamento"] is False
+    assert corpo["consulta_progresso"] is None, "progresso vazou sem consulta viva"
+
+    # Com a trava de STATUS na mão, aí sim.
+    obtida, _ = core.adquirir_lock_automacao(quem=executor.QUEM_STATUS)
+    assert obtida
+    corpo = cliente.get("/status").json()
+    assert corpo["consulta_em_andamento"] is True
+    assert corpo["consulta_progresso"] == {"lidos": 4, "total": 12}
+    core.liberar_lock_automacao()
+
+
 def test_pedir_atualizacao_nao_aciona_o_robo(cliente, core, monkeypatch):
     """Grava um pedido; quem abre navegador continua sendo o executor."""
     import core.robo

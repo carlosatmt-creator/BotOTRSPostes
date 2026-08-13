@@ -47,7 +47,8 @@ from core import (AG_EXECUTANDO, AG_PENDENTE, AnexoInvalido,
                   senha_painel_confere, sugerir_agendamento,
                   HORARIOS_STATUS, HORARIOS_STATUS_SABADO,
                   TIPO_NOTIFICACAO, TIPO_TROCA_POSTES,
-                  consulta_de_status_em_andamento, verificacao_mais_recente,
+                  consulta_de_status_em_andamento, progresso_da_consulta,
+                  verificacao_mais_recente,
                   validar_config_painel, validar_dados, validar_mapa_cidades,
                   validar_notificacoes,
                   _painel_esta_bloqueado, _registrar_tentativa_falha_painel,
@@ -374,6 +375,7 @@ def status_dos_chamados():
     endereço do OTRS.
     """
     pendente = pedido_de_status_pendente()
+    em_andamento = consulta_de_status_em_andamento()
     verificado = verificacao_mais_recente()
     return {
         "verificado_em": verificado.isoformat(timespec="seconds") if verificado else None,
@@ -382,7 +384,10 @@ def status_dos_chamados():
         # o executor pegar o trabalho, e este daqui do momento em que ele pega
         # até terminar (~1 min). Sem o segundo, a tela dava a consulta por
         # encerrada no meio dela e o operador clicava de novo.
-        "consulta_em_andamento": consulta_de_status_em_andamento(),
+        "consulta_em_andamento": em_andamento,
+        # Só acompanha a consulta VIVA: um arquivo esquecido depois de uma
+        # queda mostraria "12 de 12" para sempre.
+        "consulta_progresso": progresso_da_consulta() if em_andamento else None,
         "horarios_automaticos": {
             "semana": list(HORARIOS_STATUS),
             "sabado": list(HORARIOS_STATUS_SABADO),

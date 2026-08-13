@@ -577,7 +577,7 @@ class OTRSRobot:
         logger.warning("⚠️ TicketID não encontrado na tela do chamado.")
         return None
 
-    def consultar_status_chamados(self, numeros):
+    def consultar_status_chamados(self, numeros, ao_progredir=None):
         """Consulta o estado atual de cada chamado no OTRS. SOMENTE LEITURA.
 
         Abre a tela de detalhes (AgentTicketZoom aceita TicketNumber na URL) e lê
@@ -585,6 +585,10 @@ class OTRSRobot:
         apenas visualiza, então é seguro rodar quantas vezes quiser.
 
         Retorna {numero: texto_do_estado}. Números não encontrados ficam de fora.
+
+        `ao_progredir(lidos, total)` é chamado a cada chamado consultado, para
+        quem quiser mostrar andamento. Opcional e aditivo: sem ele o método se
+        comporta exatamente como antes.
 
         Enquanto está com a página aberta, colhe também o **TicketID** interno
         e o deixa em `self.ticket_ids_lidos` — de graça, sem carregar página
@@ -618,6 +622,14 @@ class OTRSRobot:
 
             for pos, numero in enumerate(numeros, start=1):
                 self.log_status(f"🔎 ({pos}/{len(numeros)}) Chamado {numero}...")
+                if ao_progredir:
+                    # Antes de consultar, não depois: a tela precisa saber que
+                    # ESTE é o que está sendo lido agora, e não que o anterior
+                    # terminou — a diferença é o tempo de uma página do OTRS.
+                    try:
+                        ao_progredir(pos, len(numeros))
+                    except Exception:
+                        logger.debug("callback de progresso falhou; seguindo")
                 try:
                     self.driver.get(f"{base_index}?Action=AgentTicketZoom;TicketNumber={numero}")
                     # O estado aparece num selo com classe "StateID-<n>" na coluna lateral.

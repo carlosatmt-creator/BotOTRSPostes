@@ -255,6 +255,42 @@ def deve_consultar_status(ultima, agora=None):
     return ultima is None or ultima < alvo
 
 PEDIDO_STATUS_FILE = os.path.join(LOG_DIR, ".pedido_status.json")
+# Andamento da consulta em curso, para a tela mostrar "4 de 12" em vez de um
+# "consultando…" sem fim. Arquivo, e não memória, porque quem escreve é o
+# executor e quem lê é a API — processos diferentes, containers diferentes.
+PROGRESSO_STATUS_FILE = os.path.join(LOG_DIR, ".progresso_status.json")
+
+
+def registrar_progresso_da_consulta(lidos, total):
+    """Carimba o andamento. Nunca levanta: é informação de tela, não trabalho."""
+    try:
+        with open(PROGRESSO_STATUS_FILE, "w", encoding="utf-8") as f:
+            json.dump({"lidos": lidos, "total": total,
+                       "em": agora_br().isoformat()}, f)
+    except OSError:
+        pass
+
+
+def limpar_progresso_da_consulta():
+    try:
+        os.remove(PROGRESSO_STATUS_FILE)
+    except OSError:
+        pass
+
+
+def progresso_da_consulta():
+    """{"lidos": n, "total": n} da consulta em curso, ou None.
+
+    Só vale enquanto a consulta roda: quem chama junta isto com
+    `consulta_de_status_em_andamento()`, senão um arquivo esquecido depois de
+    uma queda mostraria progresso de uma consulta que já morreu.
+    """
+    try:
+        with open(PROGRESSO_STATUS_FILE, encoding="utf-8") as f:
+            dados = json.load(f)
+        return {"lidos": int(dados["lidos"]), "total": int(dados["total"])}
+    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+        return None
 # Rótulo gravado na trava. A tela usa isto para distinguir "consultando status"
 # de "abrindo chamado" — são esperas muito diferentes para quem olha.
 QUEM_STATUS = "atualização de status"
@@ -357,7 +393,9 @@ def _ciclo_status(config, forcado=False):
         # o certo: ele quer dados mais novos do que os desta passada.
         _consumir_pedido_de_status()
         robot = OTRSRobot(config)
-        estados = robot.consultar_status_chamados(numeros)
+        registrar_progresso_da_consulta(0, len(numeros))
+        estados = robot.consultar_status_chamados(
+            numeros, ao_progredir=registrar_progresso_da_consulta)
         alterados = atualizar_status_no_historico(estados)
         # Colhido de graça na mesma passada. Só preenche o que está vazio, então
         # depois que a criação passar a gravar o ID isto vira no-op — e segue
@@ -375,6 +413,9 @@ def _ciclo_status(config, forcado=False):
         logger.exception("[status] falha ao consultar; tento de novo mais tarde.")
         return 0
     finally:
+        # Antes de soltar a trava: entre uma coisa e outra a tela poderia ler
+        # "consulta parada" com progresso de 12/12 pendurado.
+        limpar_progresso_da_consulta()
         liberar_lock_automacao()
 
 def _loop_executor(config, parar=None):

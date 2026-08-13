@@ -60,10 +60,15 @@ class RoboConsulta:
     def __init__(self, config, status_callback=None):
         pass
 
-    def consultar_status_chamados(self, numeros):
+    def consultar_status_chamados(self, numeros, ao_progredir=None):
         RoboConsulta.consultas.append(list(numeros))
         if RoboConsulta.explode:
             raise RuntimeError("OTRS fora do ar")
+        # Exercita o callback como o robô real faz: um por chamado, ANTES de
+        # ler cada um. Sem isto o caminho do progresso ficaria sem teste.
+        for pos, _ in enumerate(numeros, start=1):
+            if ao_progredir:
+                ao_progredir(pos, len(numeros))
         return {n: RoboConsulta.estados.get(n, "fechado com êxito") for n in numeros}
 
 
@@ -456,3 +461,44 @@ def test_criar_chamado_nao_conta_como_consulta_de_status(core):
     obtida, _ = core.adquirir_lock_automacao(quem="agendamento #7")
     assert obtida
     assert core.consulta_de_status_em_andamento() is False
+
+
+# --------------------------------------------------------------------------
+# Progresso da consulta (v1.48.0)
+# --------------------------------------------------------------------------
+# A tela mostrava "consultando…" sem fim. O robô já contava (pos/total)
+# internamente e mandava para o LOG; faltava o número chegar à interface.
+def test_progresso_e_limpo_no_fim_da_consulta(core, com_chamados, robo_consulta,
+                                              executor_mod):
+    """Arquivo de progresso não pode sobreviver à consulta.
+
+    Sobrevivendo, a tela mostraria "12 de 12" pendurado — pior que não mostrar
+    nada, porque parece uma consulta viva que já morreu.
+    """
+    assert executor_mod.progresso_da_consulta() is None
+    assert executor_mod._ciclo_status(config=None) == 3
+    assert executor_mod.progresso_da_consulta() is None, "o arquivo ficou para trás"
+
+
+def test_progresso_e_limpo_mesmo_falhando(core, com_chamados, robo_consulta,
+                                          executor_mod):
+    """Falha no meio não pode deixar progresso pendurado."""
+    robo_consulta.explode = True
+    executor_mod._ciclo_status(config=None)
+    assert executor_mod.progresso_da_consulta() is None
+
+
+def test_progresso_e_legivel_durante_a_consulta(core, executor_mod):
+    """O que a API lê enquanto a consulta roda."""
+    executor_mod.registrar_progresso_da_consulta(4, 12)
+    assert executor_mod.progresso_da_consulta() == {"lidos": 4, "total": 12}
+
+    executor_mod.limpar_progresso_da_consulta()
+    assert executor_mod.progresso_da_consulta() is None
+
+
+def test_arquivo_de_progresso_corrompido_nao_derruba(core, executor_mod):
+    """Ler progresso é enfeite de tela: não pode virar exceção em ninguém."""
+    import pathlib
+    pathlib.Path(executor_mod.PROGRESSO_STATUS_FILE).write_text("{lixo", encoding="utf-8")
+    assert executor_mod.progresso_da_consulta() is None

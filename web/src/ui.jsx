@@ -10,6 +10,8 @@
  * Toda a lógica continua nos componentes de tela, exatamente onde estava.
  */
 
+import { Loader2 } from 'lucide-react'
+
 // --- classes reaproveitadas por campos de formulário -----------------------
 // Exportadas como string (e não só como componente) porque alguns campos
 // precisam de props que não vale a pena repassar uma a uma — `<select>` com
@@ -165,6 +167,57 @@ export function NumeroChamado({ children, href, className = '' }) {
     <a href={href} target="_blank" rel="noreferrer"
        className={`${classe} hover:text-indigo-300 hover:underline`}>{children}</a>
   )
+}
+
+/**
+ * Barra de progresso.
+ *
+ * Sem `valor`/`total` ela fica INDETERMINADA — uma faixa que percorre o
+ * trilho. É o modo honesto quando não se sabe a porcentagem: o robô relata
+ * passos ("dividindo o artigo"), não percentuais, e inventar um número que
+ * anda sozinho seria mentir sobre o que o sistema sabe.
+ *
+ * Com os dois, vira uma barra de verdade e mostra "4 de 12".
+ */
+export function Progresso({ valor = null, total = null, rotulo = null }) {
+  const determinada = Number.isFinite(valor) && Number.isFinite(total) && total > 0
+  const pct = determinada ? Math.min(100, Math.round((valor / total) * 100)) : null
+
+  return (
+    <div className="space-y-1.5">
+      {(rotulo || determinada) && (
+        <div className="flex items-center justify-between text-xs text-zinc-400">
+          <span>{rotulo}</span>
+          {determinada && (
+            <span className="tabular-nums font-mono text-zinc-300">
+              {valor} de {total}
+            </span>
+          )}
+        </div>
+      )}
+      <div className="h-1.5 w-full rounded-full bg-zinc-800 overflow-hidden"
+           role="progressbar"
+           aria-valuenow={determinada ? valor : undefined}
+           aria-valuemin={determinada ? 0 : undefined}
+           aria-valuemax={determinada ? total : undefined}
+           aria-label={rotulo || 'Progresso'}>
+        {determinada ? (
+          <div className="h-full rounded-full bg-indigo-500 transition-[width] duration-500 ease-out"
+               style={{ width: `${pct}%` }} />
+        ) : (
+          // `w-1/3` + translate: a faixa percorre o trilho sem fim. O keyframe
+          // vive no estilos.css porque o Tailwind não tem um equivalente.
+          <div className="h-full w-1/3 rounded-full bg-indigo-500 animate-[correr_1.4s_ease-in-out_infinite]" />
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** Ícone que gira. Existe para o "aguardando" não parecer congelado — um
+ *  círculo estático ao lado de "aguardando" lê-se como travado. */
+export function Girando({ className = 'w-4 h-4' }) {
+  return <Loader2 className={`${className} animate-spin`} aria-hidden="true" />
 }
 
 export function Vazio({ children }) {

@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api.js'
-import { AlertCircle, Bot, CheckCircle2, Hourglass, Loader2, X, XCircle } from 'lucide-react'
-import { Aviso, Botao } from '../ui.jsx'
+import {
+  AlertCircle, AlertTriangle, Bot, CheckCircle2, ClipboardList, Hourglass,
+  Paperclip, Play, Scissors, Search, X, XCircle,
+} from 'lucide-react'
+import { Aviso, Botao, Girando, Progresso } from '../ui.jsx'
 
 /**
  * Acompanha uma execução enfileirada.
@@ -11,6 +14,40 @@ import { Aviso, Botao } from '../ui.jsx'
  * terminar. O desenho existe por uma razão: o
  * navegador pode ser fechado que o chamado é criado do mesmo jeito.
  */
+// O passo atual chega do robô com um emoji na frente ("🎉 Chamado ... criado").
+// Aqueles textos também vão para o LOG, onde o emoji ajuda a varrer — então em
+// vez de reescrever dezenas de mensagens no backend, a tela troca o emoji pelo
+// ícone equivalente na hora de exibir.
+const ICONE_DO_PASSO = [
+  [/^\s*(🎉|✅)/u, CheckCircle2, 'text-emerald-400'],
+  [/^\s*(❌|⛔)/u, XCircle, 'text-rose-400'],
+  [/^\s*(⚠️|⚠)/u, AlertTriangle, 'text-amber-400'],
+  [/^\s*(✂️|✂)/u, Scissors, 'text-indigo-400'],
+  [/^\s*(📎)/u, Paperclip, 'text-indigo-400'],
+  [/^\s*(🔎|🔍)/u, Search, 'text-indigo-400'],
+  [/^\s*(📋|📝|📌)/u, ClipboardList, 'text-indigo-400'],
+  [/^\s*(🚀|▶️|▶)/u, Play, 'text-indigo-400'],
+  [/^\s*(⏳|⏰)/u, Hourglass, 'text-amber-400'],
+  [/^\s*(🤖)/u, Bot, 'text-indigo-400'],
+]
+
+/** Uma linha de progresso do robô, com o emoji virando ícone. */
+function Passo({ texto }) {
+  const achado = ICONE_DO_PASSO.find(([re]) => re.test(texto))
+  const [re, Icone, cor] = achado || []
+  // Tira só o emoji do começo; o resto do texto vai inteiro, inclusive
+  // números de chamado, que é o que interessa ler.
+  const limpo = achado ? texto.replace(re, '').trim() : texto.trim()
+  return (
+    <div className="flex items-start gap-2.5">
+      {Icone
+        ? <Icone className={`w-4 h-4 shrink-0 mt-0.5 ${cor}`} aria-hidden="true" />
+        : <Girando className="w-4 h-4 shrink-0 mt-0.5 text-indigo-400" />}
+      <span className="text-sm text-zinc-200 leading-relaxed break-words">{limpo}</span>
+    </div>
+  )
+}
+
 export default function PainelExecucao({ id, aoFechar }) {
   const [estado, definirEstado] = useState(null)
   const [erro, definirErro] = useState(null)
@@ -44,7 +81,7 @@ export default function PainelExecucao({ id, aoFechar }) {
   }
   if (!estado) {
     return (
-      <Aviso tom="info" icone={Loader2}>Consultando a fila…</Aviso>
+      <Aviso tom="info"><Girando /> Consultando a fila…</Aviso>
     )
   }
 
@@ -70,17 +107,15 @@ export default function PainelExecucao({ id, aoFechar }) {
       )}
 
       {estado.status === 'executando' && (
-        <>
-          <Aviso tom="info" icone={Loader2}>
-            <span className="font-semibold">Em andamento</span>
-          </Aviso>
-          {/* O passo atual vem do robô e muda a cada etapa. Monoespaçado porque
-              costuma trazer número de chamado e nome de fila. */}
-          <pre className="bg-zinc-950 border border-zinc-800 rounded-lg p-3 text-xs
-                          text-zinc-300 font-mono whitespace-pre-wrap break-words">
-            {estado.progresso || 'iniciando…'}
-          </pre>
-        </>
+        <div className="space-y-3">
+          {/* Barra INDETERMINADA de propósito: o robô relata passos, não
+              percentuais, e uma barra que anda sozinha inventaria um número
+              que o sistema não sabe. Ela diz "está vivo", que é o que falta. */}
+          <Progresso rotulo="Em andamento" />
+          <div className="bg-zinc-950 border border-zinc-800 rounded-lg p-3">
+            <Passo texto={estado.progresso || 'iniciando…'} />
+          </div>
+        </div>
       )}
 
       {estado.status === 'executado' && (

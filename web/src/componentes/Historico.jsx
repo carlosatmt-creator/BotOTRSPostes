@@ -11,11 +11,12 @@ import {
 } from '../historico-dados.js'
 import {
   AlertCircle, AlertTriangle, Check, ChevronLeft, ChevronRight, Download,
-  FileText, Loader2, MessageSquare, RefreshCw, Search, X,
+  FileText, MessageSquare, RefreshCw, Search, X,
 } from 'lucide-react'
 import {
   Aviso, Botao, CABECALHO_TABELA, CAMPO, CORPO_TABELA, CaixaDeMarcar, Cartao,
-  LINHA_TABELA, Linha, NumeroChamado, Rotulo, Selo, TD, TH, Vazio,
+  Girando, LINHA_TABELA, Linha, NumeroChamado, Progresso, Rotulo, Selo,
+  TD, TH, Vazio,
 } from '../ui.jsx'
 
 /** Cartão de contagem do topo. A bolinha colorida repete o código de cor da
@@ -224,6 +225,7 @@ export default function Historico() {
   // o botão voltava a funcionar no meio da consulta, nada mudava na tela, e
   // o clique seguinte gastava outra sessão inteira do OTRS.
   const ocupado = !!pendente || rodando
+  const progresso = status?.consulta_progresso || null
 
   return (
     <>
@@ -295,25 +297,38 @@ export default function Historico() {
                 curso. É o que impede o clique repetido de virar consulta
                 repetida, cada uma custando uma sessão do OTRS. */}
             <Botao variante="primario" tamanho="sm"
-                   icone={ocupado ? Loader2 : RefreshCw}
-                   className={ocupado ? '[&>svg]:animate-spin' : ''}
+                   icone={ocupado ? undefined : RefreshCw}
                    onClick={pedirAtualizacao} disabled={pedindo || ocupado}>
+              {ocupado && <Girando className="w-3.5 h-3.5" />}
               {ocupado ? 'Consultando…' : 'Atualizar agora'}
             </Botao>
           </div>
         </div>
 
         {ocupado && (
-          <Aviso tom="info" icone={Loader2}>
-            {rodando ? (
-              <><strong className="font-semibold">Consultando o OTRS agora</strong> —{' '}
-                {status.chamados_a_verificar} chamado(s), cerca de um minuto. Esta tela
-                se atualiza sozinha quando terminar.</>
-            ) : (
-              <><strong className="font-semibold">
-                  Atualização pedida às {new Date(pendente).toLocaleTimeString('pt-BR')}
-                </strong> — aguardando o executor pegar o trabalho (até 15 segundos).</>
-            )}
+          <Aviso tom="info">
+            <div className="space-y-2.5">
+              <div className="flex items-start gap-2.5">
+                <Girando className="w-4 h-4 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  {rodando ? (
+                    <><strong className="font-semibold">Consultando o OTRS agora</strong>
+                      {' '}— cerca de um minuto. Esta tela se atualiza sozinha
+                      quando terminar.</>
+                  ) : (
+                    <><strong className="font-semibold">
+                        Atualização pedida às {new Date(pendente).toLocaleTimeString('pt-BR')}
+                      </strong> — aguardando o executor pegar o trabalho (até 15 segundos).</>
+                  )}
+                </div>
+              </div>
+              {/* Determinada quando o executor já começou e informa a contagem;
+                  indeterminada enquanto o pedido só está na fila, porque aí
+                  ninguém sabe quantos serão lidos. */}
+              <Progresso valor={progresso?.lidos ?? null}
+                         total={progresso?.total ?? null}
+                         rotulo={rodando ? 'Chamados verificados' : null} />
+            </div>
           </Aviso>
         )}
       </Cartao>
