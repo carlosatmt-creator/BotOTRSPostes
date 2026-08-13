@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../api.js'
-import { ClipboardList, Map, Save, Search, User, Building2 } from 'lucide-react'
+import { AlertCircle, Building2, CheckCircle2, ClipboardList, Info, Map,
+         Plus, Save, Search, User } from 'lucide-react'
+import { Aviso, Botao, BotaoRemover, CAMPO, CaixaDeMarcar, Cartao, DICA,
+         LINHA_TABELA, Linha, MARCADOR, Rotulo, TD, TabelaEditavel,
+         Vazio } from '../ui.jsx'
 
 export default function ConfigNotificacoes() {
   const [notif, definirNotif] = useState(null)
@@ -103,191 +107,192 @@ export default function ConfigNotificacoes() {
   const mudarCopia = (campo, valor) =>
     definirNotif((n) => ({ ...n, copia_fixa: { ...n.copia_fixa, [campo]: valor } }))
 
-  if (erro && !notif) return <div className="aviso erro">{erro}</div>
-  if (!notif) return <div className="vazio">Carregando…</div>
+  if (erro && !notif) return <Aviso tom="erro" icone={AlertCircle}>{erro}</Aviso>
+  if (!notif) return <Vazio>Carregando…</Vazio>
 
   return (
     <>
-      {erro && <div className="aviso erro">{erro}</div>}
-      {ok && <div className="aviso ok">{ok}</div>}
+      {erro && <Aviso tom="erro" icone={AlertCircle}>{erro}</Aviso>}
+      {ok && <Aviso tom="ok" icone={CheckCircle2}>{ok}</Aviso>}
 
-      <div className="cartao">
-        <label className="checkbox">
-          <input type="checkbox" checked={!!notif.enviar_supervisor}
-                 onChange={(e) => definirNotif((n) => ({ ...n, enviar_supervisor: e.target.checked }))} />
+      <Cartao>
+        <CaixaDeMarcar id="enviar-supervisor" checked={!!notif.enviar_supervisor}
+                       onChange={(e) => definirNotif((n) => ({ ...n, enviar_supervisor: e.target.checked }))}>
           Enviar notificação para o supervisor da regional/cidade
-        </label>
-        <div className="dica">
+        </CaixaDeMarcar>
+        <p className={DICA}>
           Desligado, só a cópia fixa recebe — que é o comportamento antigo.
-        </div>
-      </div>
+        </p>
+      </Cartao>
 
-      <div className="cartao">
-        <h2 className="flex items-center gap-2"><User className="w-4 h-4 text-indigo-400" aria-hidden="true" />Supervisores</h2>
-        <div className="dica" style={{ marginBottom: '.6rem' }}>
-          O número precisa do código do país: <strong>55</strong> + DDD + número
-          (ex.: 5534912345678). Desmarcar <em>Ativo</em> suspende as notificações da pessoa
-          sem perder as atribuições.
-        </div>
-        <div className="rolagem">
-          <table>
-            <thead>
-              <tr><th>Supervisor</th><th>Número (55+DDD)</th><th>Ativo</th><th style={{ width: '2rem' }} /></tr>
-            </thead>
-            <tbody>
-              {supervisores.map((s, i) => (
-                <tr key={i}>
-                  <td><input value={s.nome} onChange={(e) => definirSupervisores(
-                    (l) => l.map((x, j) => (j === i ? { ...x, nome: e.target.value } : x)))} /></td>
-                  <td><input value={s.numero} onChange={(e) => definirSupervisores(
-                    (l) => l.map((x, j) => (j === i ? { ...x, numero: e.target.value } : x)))} /></td>
-                  <td style={{ textAlign: 'center' }}>
-                    <input type="checkbox" checked={s.ativo} onChange={(e) => definirSupervisores(
-                      (l) => l.map((x, j) => (j === i ? { ...x, ativo: e.target.checked } : x)))} />
-                  </td>
-                  <td>
-                    <button className="secundario perigo"
-                            onClick={() => definirSupervisores((l) => l.filter((_, j) => j !== i))}>×</button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        <button className="secundario" style={{ marginTop: '.6rem' }}
-                onClick={() => definirSupervisores((l) => [...l, { nome: '', numero: '', ativo: true }])}>
-          + Acrescentar supervisor
-        </button>
-      </div>
+      <Cartao icone={User} titulo="Supervisores" className="space-y-4">
+        <p className="text-xs text-zinc-500 leading-relaxed">
+          O número precisa do código do país: <strong className="text-zinc-300">55</strong> +
+          DDD + número (ex.: 5534912345678). Desmarcar <em>Ativo</em> suspende as
+          notificações da pessoa sem perder as atribuições.
+        </p>
+
+        <TabelaEditavel colunas={['Supervisor', 'Número (55+DDD)', 'Ativo', '']}>
+          {supervisores.map((s, i) => (
+            <tr key={i} className={LINHA_TABELA}>
+              <td className="p-2">
+                <input className={CAMPO} value={s.nome} aria-label={`Nome do supervisor ${i + 1}`}
+                       onChange={(e) => definirSupervisores(
+                         (l) => l.map((x, j) => (j === i ? { ...x, nome: e.target.value } : x)))} />
+              </td>
+              <td className="p-2">
+                <input className={CAMPO} value={s.numero} inputMode="numeric"
+                       aria-label={`Número de ${s.nome || `supervisor ${i + 1}`}`}
+                       onChange={(e) => definirSupervisores(
+                         (l) => l.map((x, j) => (j === i ? { ...x, numero: e.target.value } : x)))} />
+              </td>
+              <td className="p-2 text-center">
+                <input type="checkbox" className={MARCADOR} checked={s.ativo}
+                       aria-label={`${s.nome || `Supervisor ${i + 1}`} ativo`}
+                       onChange={(e) => definirSupervisores(
+                         (l) => l.map((x, j) => (j === i ? { ...x, ativo: e.target.checked } : x)))} />
+              </td>
+              <td className="p-2">
+                <BotaoRemover rotulo={s.nome || `supervisor ${i + 1}`}
+                              onClick={() => definirSupervisores((l) => l.filter((_, j) => j !== i))} />
+              </td>
+            </tr>
+          ))}
+        </TabelaEditavel>
+
+        <Botao variante="secundario" tamanho="sm" icone={Plus}
+               onClick={() => definirSupervisores((l) => [...l, { nome: '', numero: '', ativo: true }])}>
+          Acrescentar supervisor
+        </Botao>
+      </Cartao>
 
       {semCobertura.regionais.length > 0 && (
-        <div className="aviso info">
-          ℹ️ <strong>{semCobertura.regionais.length} regional(is) sem supervisor</strong>:{' '}
-          {semCobertura.regionais.join(', ')} — {semCobertura.cidades} cidade(s) cairiam só na
-          cópia fixa. (Reflete o que está na tela; salve para valer.)
-        </div>
+        <Aviso tom="info" icone={Info}>
+          <strong className="font-semibold">
+            {semCobertura.regionais.length} regional(is) sem supervisor
+          </strong>: {semCobertura.regionais.join(', ')} — {semCobertura.cidades} cidade(s)
+          cairiam só na cópia fixa. (Reflete o que está na tela; salve para valer.)
+        </Aviso>
       )}
 
-      <div className="cartao">
-        <h2 className="flex items-center gap-2"><Map className="w-4 h-4 text-indigo-400" aria-hidden="true" />Supervisor de cada regional</h2>
-        <div className="dica" style={{ marginBottom: '.6rem' }}>
+      <Cartao icone={Map} titulo="Supervisor de cada regional" className="space-y-4">
+        <p className="text-xs text-zinc-500 leading-relaxed">
           Vale para todas as cidades da regional, exceto as listadas como exceção abaixo.
-        </div>
-        <div className="rolagem">
-          <table>
-            <thead><tr><th>Regional</th><th>Supervisor</th></tr></thead>
-            <tbody>
-              {regionais.map((r) => (
-                <tr key={r}>
-                  <td>{r}</td>
-                  <td>
-                    <select value={notif.por_regional?.[r] || ''}
-                            onChange={(e) => mudarRegional(r, e.target.value)}>
-                      <option value="">— não notificar —</option>
-                      {nomes.map((n) => <option key={n}>{n}</option>)}
-                    </select>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+        </p>
+        <TabelaEditavel colunas={['Regional', 'Supervisor']}>
+          {regionais.map((r) => (
+            <tr key={r} className={LINHA_TABELA}>
+              <td className={`${TD} font-medium text-zinc-200`}>{r}</td>
+              <td className="p-2">
+                <select className={CAMPO} value={notif.por_regional?.[r] || ''}
+                        aria-label={`Supervisor da regional ${r}`}
+                        onChange={(e) => mudarRegional(r, e.target.value)}>
+                  <option value="">— não notificar —</option>
+                  {nomes.map((n) => <option key={n}>{n}</option>)}
+                </select>
+              </td>
+            </tr>
+          ))}
+        </TabelaEditavel>
+      </Cartao>
 
-      <div className="cartao">
-        <h2 className="flex items-center gap-2"><Building2 className="w-4 h-4 text-indigo-400" aria-hidden="true" />Exceções por cidade</h2>
-        <div className="dica" style={{ marginBottom: '.6rem' }}>
-          Para quando uma regional é dividida entre supervisores — é o caso de
-          <strong> Noroeste de Minas</strong>. O que estiver aqui tem prioridade sobre a regional.
-        </div>
-        <div className="rolagem">
-          <table>
-            <thead><tr><th>Cidade</th><th>Supervisor</th><th style={{ width: '2rem' }} /></tr></thead>
-            <tbody>
-              {excecoes.map((e, i) => (
-                <tr key={i}>
-                  <td>
-                    <select value={e.cidade} onChange={(ev) => definirExcecoes(
-                      (l) => l.map((x, j) => (j === i ? { ...x, cidade: ev.target.value } : x)))}>
-                      <option value="">Selecione…</option>
-                      {cidades.map((c) => <option key={c}>{c}</option>)}
-                    </select>
-                  </td>
-                  <td>
-                    <select value={e.supervisor} onChange={(ev) => definirExcecoes(
-                      (l) => l.map((x, j) => (j === i ? { ...x, supervisor: ev.target.value } : x)))}>
-                      <option value="">Selecione…</option>
-                      {nomes.map((n) => <option key={n}>{n}</option>)}
-                    </select>
-                  </td>
-                  <td>
-                    <button className="secundario perigo"
-                            onClick={() => definirExcecoes((l) => l.filter((_, j) => j !== i))}>×</button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        <button className="secundario" style={{ marginTop: '.6rem' }}
-                onClick={() => definirExcecoes((l) => [...l, { cidade: '', supervisor: '' }])}>
-          + Acrescentar exceção
-        </button>
-      </div>
+      <Cartao icone={Building2} titulo="Exceções por cidade" className="space-y-4">
+        <p className="text-xs text-zinc-500 leading-relaxed">
+          Para quando uma regional é dividida entre supervisores — é o caso de{' '}
+          <strong className="text-zinc-300">Noroeste de Minas</strong>. O que estiver aqui
+          tem prioridade sobre a regional.
+        </p>
+        <TabelaEditavel colunas={['Cidade', 'Supervisor', '']}>
+          {excecoes.map((e, i) => (
+            <tr key={i} className={LINHA_TABELA}>
+              <td className="p-2">
+                <select className={CAMPO} value={e.cidade} aria-label={`Cidade da exceção ${i + 1}`}
+                        onChange={(ev) => definirExcecoes(
+                          (l) => l.map((x, j) => (j === i ? { ...x, cidade: ev.target.value } : x)))}>
+                  <option value="">Selecione…</option>
+                  {cidades.map((c) => <option key={c}>{c}</option>)}
+                </select>
+              </td>
+              <td className="p-2">
+                <select className={CAMPO} value={e.supervisor}
+                        aria-label={`Supervisor da exceção ${i + 1}`}
+                        onChange={(ev) => definirExcecoes(
+                          (l) => l.map((x, j) => (j === i ? { ...x, supervisor: ev.target.value } : x)))}>
+                  <option value="">Selecione…</option>
+                  {nomes.map((n) => <option key={n}>{n}</option>)}
+                </select>
+              </td>
+              <td className="p-2">
+                <BotaoRemover rotulo={e.cidade || `exceção ${i + 1}`}
+                              onClick={() => definirExcecoes((l) => l.filter((_, j) => j !== i))} />
+              </td>
+            </tr>
+          ))}
+        </TabelaEditavel>
+        <Botao variante="secundario" tamanho="sm" icone={Plus}
+               onClick={() => definirExcecoes((l) => [...l, { cidade: '', supervisor: '' }])}>
+          Acrescentar exceção
+        </Botao>
+      </Cartao>
 
-      <div className="cartao">
-        <h2 className="flex items-center gap-2"><ClipboardList className="w-4 h-4 text-indigo-400" aria-hidden="true" />Cópia fixa</h2>
-        <label className="checkbox">
-          <input type="checkbox" checked={!!notif.copia_fixa?.ativo}
-                 onChange={(e) => mudarCopia('ativo', e.target.checked)} />
+      <Cartao icone={ClipboardList} titulo="Cópia fixa" className="space-y-4">
+        <CaixaDeMarcar id="copia-ativa" checked={!!notif.copia_fixa?.ativo}
+                       onChange={(e) => mudarCopia('ativo', e.target.checked)}>
           Enviar sempre também para:
-        </label>
-        <div className="linha" style={{ marginTop: '.6rem' }}>
-          <div className="campo">
-            <label htmlFor="cf-nome">Nome:</label>
-            <input id="cf-nome" value={notif.copia_fixa?.nome || ''}
+        </CaixaDeMarcar>
+        <Linha>
+          <div>
+            <Rotulo htmlFor="cf-nome">Nome</Rotulo>
+            <input id="cf-nome" className={CAMPO} value={notif.copia_fixa?.nome || ''}
                    onChange={(e) => mudarCopia('nome', e.target.value)} />
           </div>
-          <div className="campo">
-            <label htmlFor="cf-num">Número (55+DDD):</label>
-            <input id="cf-num" value={notif.copia_fixa?.numero || ''}
+          <div>
+            <Rotulo htmlFor="cf-num">Número (55+DDD)</Rotulo>
+            <input id="cf-num" className={CAMPO} value={notif.copia_fixa?.numero || ''}
+                   inputMode="numeric"
                    onChange={(e) => mudarCopia('numero', e.target.value)} />
           </div>
-        </div>
-        <div className="dica">
-          É também o número que recebe os <strong>alertas de disco cheio</strong> do executor.
-        </div>
+        </Linha>
+        <p className={DICA}>
+          É também o número que recebe os{' '}
+          <strong className="text-zinc-300">alertas de disco cheio</strong> do executor.
+        </p>
+      </Cartao>
+
+      <div className="flex justify-end">
+        <Botao variante="primario" tamanho="lg" icone={Save} onClick={salvar}
+               disabled={salvando} className="w-full sm:w-auto">
+          {salvando ? 'Salvando…' : 'Salvar notificações'}
+        </Botao>
       </div>
 
-      <button className="primario" onClick={salvar} disabled={salvando}>
-        {salvando ? 'Salvando…' : <><Save className="w-4 h-4" aria-hidden="true" />Salvar notificações</>}
-      </button>
-
-      <div className="cartao" style={{ marginTop: '1rem' }}>
-        <h2 className="flex items-center gap-2"><Search className="w-4 h-4 text-indigo-400" aria-hidden="true" />Quem receberia?</h2>
-        <div className="dica" style={{ marginBottom: '.6rem' }}>
-          Confere a configuração <strong>salva</strong> — salve antes para testar o que acabou de mudar.
-        </div>
-        <div className="campo">
-          <select value={cidadeSim} onChange={(e) => simular(e.target.value)}>
+      <Cartao icone={Search} titulo="Quem receberia?" className="space-y-4">
+        <p className="text-xs text-zinc-500 leading-relaxed">
+          Confere a configuração <strong className="text-zinc-300">salva</strong> — salve
+          antes para testar o que acabou de mudar.
+        </p>
+        <div className="max-w-sm">
+          <select className={CAMPO} value={cidadeSim} aria-label="Simular para a cidade"
+                  onChange={(e) => simular(e.target.value)}>
             <option value="">Simular para a cidade…</option>
             {cidades.map((c) => <option key={c}>{c}</option>)}
           </select>
         </div>
         {simulacao && (
           simulacao.destinos.length > 0 ? (
-            <div className="aviso ok">
-              <strong>{simulacao.cidade}</strong> (regional <em>{simulacao.regional}</em>) notificaria:{' '}
+            <Aviso tom="ok" icone={CheckCircle2}>
+              <strong className="font-semibold">{simulacao.cidade}</strong> (regional{' '}
+              <em>{simulacao.regional}</em>) notificaria:{' '}
               {simulacao.destinos.map((d) => `${d.rotulo} (${d.numero})`).join(', ')}
-            </div>
+            </Aviso>
           ) : (
-            <div className="aviso info">
-              <strong>{simulacao.cidade}</strong> (regional <em>{simulacao.regional}</em>) não
-              notificaria ninguém.
-            </div>
+            <Aviso tom="info" icone={Info}>
+              <strong className="font-semibold">{simulacao.cidade}</strong> (regional{' '}
+              <em>{simulacao.regional}</em>) não notificaria ninguém.
+            </Aviso>
           )
         )}
-      </div>
+      </Cartao>
     </>
   )
 }

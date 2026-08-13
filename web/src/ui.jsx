@@ -10,7 +10,7 @@
  * Toda a lógica continua nos componentes de tela, exatamente onde estava.
  */
 
-import { Loader2 } from 'lucide-react'
+import { Loader2, X } from 'lucide-react'
 
 // --- classes reaproveitadas por campos de formulário -----------------------
 // Exportadas como string (e não só como componente) porque alguns campos
@@ -218,6 +218,47 @@ export function Progresso({ valor = null, total = null, rotulo = null }) {
  *  círculo estático ao lado de "aguardando" lê-se como travado. */
 export function Girando({ className = 'w-4 h-4' }) {
   return <Loader2 className={`${className} animate-spin`} aria-hidden="true" />
+}
+
+/**
+ * Tabela de linhas editáveis — supervisores, cidades, exceções.
+ *
+ * As três telas de Configurações repetiam a mesma moldura: envelope com
+ * rolagem, cabeçalho e corpo. Coluna com rótulo vazio vira `sr-only`: um
+ * `<th>` mudo é lido como "coluna em branco" por leitor de tela, o que não
+ * ajuda ninguém.
+ */
+export function TabelaEditavel({ colunas, children }) {
+  return (
+    <div className="border border-zinc-800 rounded-xl overflow-hidden">
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-xs text-zinc-300">
+          <thead className={CABECALHO_TABELA}>
+            <tr>
+              {colunas.map((c, i) => (
+                <th key={i} className={c ? TH : `${TH} w-10`}>
+                  {c || <span className="sr-only">Remover</span>}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className={CORPO_TABELA}>{children}</tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
+
+/** Botão de remover uma linha. O `rotulo` vai para o leitor de tela dizendo
+ *  O QUE some — um "×" sozinho é mudo e some sem aviso. */
+export function BotaoRemover({ rotulo, onClick }) {
+  return (
+    <button type="button" onClick={onClick} aria-label={`Remover ${rotulo}`}
+            className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400
+                       hover:bg-rose-500/10 transition-colors">
+      <X className="w-4 h-4" aria-hidden="true" />
+    </button>
+  )
 }
 
 export function Vazio({ children }) {

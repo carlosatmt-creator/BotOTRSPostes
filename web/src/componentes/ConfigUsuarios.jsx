@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import { auth } from '../sessao.js'
-import { KeyRound, ShieldCheck, Trash2, User, UserPlus, Users } from 'lucide-react'
+import { AlertCircle, CheckCircle2, KeyRound, ShieldCheck, Trash2, User,
+         UserPlus, Users } from 'lucide-react'
+import { Aviso, Botao, CABECALHO_TABELA, CAMPO, CORPO_TABELA, Cartao, DICA,
+         LINHA_TABELA, Linha, Rotulo, Selo, TD, TH, Vazio } from '../ui.jsx'
 
 // Papel com ÍCONE: o administrador precisa saltar da lista, porque é a
 // conta que alcança o `.env` e a gestão de usuários.
@@ -87,85 +90,93 @@ export default function ConfigUsuarios({ eu }) {
     }
   }
 
-  if (carregando) return <div className="vazio">Carregando…</div>
+  if (carregando) return <Vazio>Carregando…</Vazio>
 
   return (
     <>
-      {erro && <div className="aviso erro">{erro}</div>}
-      {aviso && <div className="aviso ok">{aviso}</div>}
+      {erro && <Aviso tom="erro" icone={AlertCircle}>{erro}</Aviso>}
+      {aviso && <Aviso tom="ok" icone={CheckCircle2}>{aviso}</Aviso>}
 
-      <div className="cartao">
-        <h2 className="flex items-center gap-2"><Users className="w-4 h-4 text-indigo-400" aria-hidden="true" />Usuários</h2>
-        <div className="rolagem">
-          <table>
-            <thead>
-              <tr>
-                <th>Usuário</th><th>Papel</th><th>Último acesso</th><th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {lista.map((u) => (
-                <tr key={u.id}>
-                  <td>
-                    {u.usuario}
-                    {u.usuario === eu?.usuario && <span className="selo"> você</span>}
-                  </td>
-                  <td><Papel papel={u.papel} /></td>
-                  <td className="numero">
-                    {u.ultimo_acesso
-                      ? new Date(u.ultimo_acesso).toLocaleString('pt-BR')
-                      : 'nunca entrou'}
-                  </td>
-                  <td>
-                    <div className="acoes">
-                      <button className="secundario" onClick={() => redefinir(u)}>
-                        <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />Trocar senha
-                      </button>
-                      <button className="secundario perigo" onClick={() => excluir(u)}>
-                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />Excluir
-                      </button>
-                    </div>
-                  </td>
+      <Cartao icone={Users} titulo="Usuários">
+        <div className="border border-zinc-800 rounded-xl overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs text-zinc-300">
+              <thead className={CABECALHO_TABELA}>
+                <tr>
+                  <th className={TH}>Usuário</th>
+                  <th className={TH}>Papel</th>
+                  <th className={TH}>Último acesso</th>
+                  <th className={TH}><span className="sr-only">Ações</span></th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className={CORPO_TABELA}>
+                {lista.map((u) => (
+                  <tr key={u.id} className={LINHA_TABELA}>
+                    <td className={`${TD} font-medium text-zinc-100`}>
+                      <span className="flex items-center gap-2 flex-wrap">
+                        {u.usuario}
+                        {u.usuario === eu?.usuario && <Selo tom="info">você</Selo>}
+                      </span>
+                    </td>
+                    <td className={TD}><Papel papel={u.papel} /></td>
+                    <td className={`${TD} tabular-nums whitespace-nowrap text-zinc-400`}>
+                      {u.ultimo_acesso
+                        ? new Date(u.ultimo_acesso).toLocaleString('pt-BR')
+                        : <span className="text-zinc-600">nunca entrou</span>}
+                    </td>
+                    <td className={TD}>
+                      <div className="flex gap-2 flex-wrap justify-end">
+                        <Botao variante="secundario" tamanho="sm" icone={KeyRound}
+                               onClick={() => redefinir(u)}>Trocar senha</Botao>
+                        <Botao variante="perigo" tamanho="sm" icone={Trash2}
+                               onClick={() => excluir(u)}>Excluir</Botao>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
+      </Cartao>
 
-      <div className="cartao">
-        <h2 className="flex items-center gap-2"><UserPlus className="w-4 h-4 text-indigo-400" aria-hidden="true" />Novo usuário</h2>
-        <form onSubmit={criar}>
-          <div className="linha">
-            <div className="campo">
-              <label htmlFor="novo-usuario">Usuário:</label>
-              <input id="novo-usuario" value={novoUsuario} autoComplete="off"
+      <Cartao icone={UserPlus} titulo="Novo usuário">
+        <form onSubmit={criar} className="space-y-4">
+          <Linha>
+            <div>
+              <Rotulo htmlFor="novo-usuario">Usuário</Rotulo>
+              <input id="novo-usuario" className={CAMPO} value={novoUsuario}
+                     autoComplete="off"
                      onChange={(e) => definirNovoUsuario(e.target.value)} />
             </div>
-            <div className="campo">
-              <label htmlFor="novo-papel">Papel:</label>
-              <select id="novo-papel" value={novoPapel}
+            <div>
+              <Rotulo htmlFor="novo-papel">Papel</Rotulo>
+              <select id="novo-papel" className={CAMPO} value={novoPapel}
                       onChange={(e) => definirNovoPapel(e.target.value)}>
                 <option value="operador">Usuário normal</option>
                 <option value="admin">Administrador</option>
               </select>
             </div>
-          </div>
-          <div className="campo">
-            <label htmlFor="nova-senha">Senha (mínimo 8 caracteres):</label>
-            <input id="nova-senha" type="password" value={novaSenha} autoComplete="new-password"
+          </Linha>
+          <div>
+            <Rotulo htmlFor="nova-senha">Senha (mínimo 8 caracteres)</Rotulo>
+            <input id="nova-senha" type="password" className={CAMPO} value={novaSenha}
+                   autoComplete="new-password"
                    onChange={(e) => definirNovaSenha(e.target.value)} />
-            <div className="dica">
-              O usuário normal enxerga tudo, menos <strong>Parâmetros do .env</strong> e
-              esta aba de usuários.
-            </div>
+            <p className={DICA}>
+              O usuário normal enxerga tudo, menos{' '}
+              <strong className="text-zinc-300">Parâmetros do .env</strong> e esta aba
+              de usuários.
+            </p>
           </div>
-          <button className="primario" type="submit"
-                  disabled={!novoUsuario.trim() || novaSenha.length < 8}>
-            Criar usuário
-          </button>
+          <div className="flex justify-end">
+            <Botao variante="primario" tamanho="md" icone={UserPlus} type="submit"
+                   disabled={!novoUsuario.trim() || novaSenha.length < 8}>
+              Criar usuário
+            </Botao>
+          </div>
         </form>
-      </div>
+      </Cartao>
     </>
   )
 }

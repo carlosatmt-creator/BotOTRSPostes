@@ -5,6 +5,20 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.48.1] — 2026-08-13 — a camada de compatibilidade saiu
+
+### Alterado
+- **As 4 sub-abas de Configurações passaram para classes utilitárias**, e com isso a camada de compatibilidade que a v1.47.0 deixou no `estilos.css` pôde ser removida. **Nada muda na tela** — os valores computados são os mesmos, conferidos aba por aba no navegador. O `estilos.css` foi de **365 para 66 linhas**, e a folha entregue de 38,8 para 31,4 KB (7,5 → 6,3 KB comprimida).
+- Antes de apagar, varri os 14 componentes procurando qualquer uma das ~40 classes semânticas em `className` estático ou dinâmico: nenhuma restava. Apagar sem essa varredura teria deixado telas sem estilo em silêncio.
+
+### Corrigido
+- **Um `className` duplicado no botão "Proteger a senha atual com hash"**, que eu introduzi na v1.47.0 quando o script de troca de emojis inseriu um atributo num elemento que já tinha outro. Em JSX o último vence, então funcionava por acidente. Uma varredura por prop repetida dentro de uma única tag mostrou que era o único caso do projeto.
+
+### Notas técnicas
+- **Acessibilidade que não existia**, e que só apareceu ao reescrever os campos: os `<input>` das tabelas de cidades, supervisores e exceções eram **campos mudos** para leitor de tela — nenhum tinha rótulo associado. Agora cada um traz `aria-label` dizendo o que é e de qual linha ("Número de Supervisor Rafael"). Os botões de remover eram um `×` textual, igualmente mudo; agora dizem **o que** removem.
+- **`TabelaEditavel` e `BotaoRemover` foram para `ui.jsx`**: a mesma moldura de tabela editável aparecia em três telas, com a mesma marcação copiada. Coluna de rótulo vazio vira `sr-only` — um `<th>` mudo é anunciado como "coluna em branco", o que não ajuda ninguém.
+- `autoComplete="new-password"` nos campos de senha nova (OTRS e usuário): sem isso o navegador oferece a senha salva de outro campo.
+
 ## [1.48.0] — 2026-08-13 — barras de progresso e os spinners parados
 
 ### Corrigido
