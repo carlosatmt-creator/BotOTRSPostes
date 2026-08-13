@@ -5,6 +5,21 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.48.2] — 2026-08-13 — acessibilidade do Formulário e do Histórico
+
+### Corrigido
+- **O erro de validação aparecia no topo e o foco ficava no botão, lá embaixo.** Quem clica em "Iniciar Automação" pelo teclado ouvia o alerta, mas não tinha como chegar até ele sem varrer o formulário inteiro de volta. Agora o foco salta para o resumo de erros.
+- **Nenhum campo era marcado como inválido.** A lista de problemas dizia "escolha a cidade" e a pessoa tinha que adivinhar qual dos 15 campos era. Agora o campo culpado leva `aria-invalid` e um `aria-describedby` apontando para a linha exata do resumo.
+- **Nenhum dos 3 campos obrigatórios se anunciava como tal** — cidade, assunto e localização agora têm `required`.
+- **O Histórico não tinha nenhum `<h2>`**: navegar por cabeçalho ia do título da página direto para nada. As três seções (contadores, filtros, tabela) ganharam títulos, dois deles só para leitor de tela.
+- **Filtrar e buscar trocavam a tabela em silêncio.** Uma região `aria-live` agora anuncia quantas solicitações sobraram — ou que nenhuma sobrou, que é a informação que mais importa.
+
+### Notas técnicas
+- **O foco usa `useEffect`, não `requestAnimationFrame`.** A primeira versão usava rAF e **não funcionava**: ele dispara antes de o React confirmar o DOM, então o `ref` do resumo ainda era `null` e o foco não saía do botão. Só o efeito roda depois do commit. Verificado no navegador, não presumido.
+- **Só a validação move o foco**, marcado por um `ref`. Sem essa trava, qualquer mudança na lista de erros roubaria o foco — inclusive um erro de rede chegando enquanto a pessoa digita em outro campo.
+- **`validarDetalhado()` devolve `[{campo, mensagem}]`** e `validarFormulario()` virou um `.map()` sobre ela. Manter as duas custou menos que reescrever as chamadas existentes, e há teste garantindo que continuam concordando. O `campo` é o **id do elemento na tela**: se divergir, o `aria-describedby` aponta para o nada e o vínculo se perde em silêncio — por isso existe teste sobre isso.
+- 4 testes novos no front (49 no total).
+
 ## [1.48.1] — 2026-08-13 — a camada de compatibilidade saiu
 
 ### Alterado

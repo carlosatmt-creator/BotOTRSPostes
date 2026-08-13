@@ -11,7 +11,7 @@ import {
 } from '../historico-dados.js'
 import {
   AlertCircle, AlertTriangle, Check, ChevronLeft, ChevronRight, Download,
-  FileText, MessageSquare, RefreshCw, Search, X,
+  FileText, Filter, MessageSquare, RefreshCw, Search, X,
 } from 'lucide-react'
 import {
   Aviso, Botao, CABECALHO_TABELA, CAMPO, CORPO_TABELA, CaixaDeMarcar, Cartao,
@@ -241,13 +241,16 @@ export default function Historico() {
         </Aviso>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <Metrica cor="bg-emerald-500" rotulo="Abertos" valor={abertos} />
-        <Metrica cor="bg-rose-500" rotulo="Fechados" valor={fechados} />
-        <Metrica icone={FileText} rotulo="Solicitações" valor={registros.length} />
-      </div>
+      <section aria-labelledby="titulo-contadores">
+        <h2 id="titulo-contadores" className="sr-only">Contadores de chamados</h2>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <Metrica cor="bg-emerald-500" rotulo="Abertos" valor={abertos} />
+          <Metrica cor="bg-rose-500" rotulo="Fechados" valor={fechados} />
+          <Metrica icone={FileText} rotulo="Solicitações" valor={registros.length} />
+        </div>
+      </section>
 
-      <Cartao className="space-y-4">
+      <Cartao icone={Filter} titulo="Filtros e atualização" className="space-y-4">
         <Linha>
           <div>
             <Rotulo htmlFor="filtro">Mostrar</Rotulo>
@@ -333,7 +336,17 @@ export default function Historico() {
         )}
       </Cartao>
 
-      <div className="bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden">
+      <section aria-labelledby="titulo-tabela"
+               className="bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden">
+        <h2 id="titulo-tabela" className="sr-only">Solicitações registradas</h2>
+        {/* `aria-live` porque filtrar e buscar trocam a tabela sem recarregar a
+            página: sem isto a lista muda em silêncio e quem não vê a tela não
+            sabe se sobrou alguma coisa. `polite` para não interromper. */}
+        <p className="sr-only" aria-live="polite">
+          {visiveis.length === 0
+            ? 'Nenhuma solicitação corresponde ao filtro.'
+            : `${visiveis.length} solicitação(ões) no filtro atual.`}
+        </p>
         {visiveis.length === 0 ? (
           <Vazio>Nenhuma solicitação corresponde ao filtro.</Vazio>
         ) : (
@@ -414,7 +427,7 @@ export default function Historico() {
             </div>
           </div>
         )}
-      </div>
+      </section>
 
       {envios === null ? (
         <p className="text-center text-xs text-zinc-500">

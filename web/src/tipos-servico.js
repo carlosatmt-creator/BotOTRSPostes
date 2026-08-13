@@ -57,27 +57,43 @@ export function perfilDoTipo(tipo) {
 }
 
 /**
- * Valida o formulário conforme o tipo. Devolve lista de problemas (vazia = ok).
+ * Valida o formulário conforme o tipo. Devolve `[{campo, mensagem}]`.
+ *
+ * O `campo` é o `id` do elemento na tela. Existe para a interface poder marcar
+ * o campo culpado com `aria-invalid` e ligá-lo à mensagem: sem isso, quem usa
+ * leitor de tela ouve "escolha a cidade" e tem que caçar qual dos 15 campos
+ * é. A lista de texto puro continua disponível em `validarFormulario()`.
  *
  * A quantidade de postes NÃO é checada aqui de propósito: nos tipos que não a
  * têm ela nem é enviada, e nos que têm o próprio input já limita a números.
  */
-export function validarFormulario(tipo, campos) {
+export function validarDetalhado(tipo, campos) {
   const perfil = perfilDoTipo(tipo)
   const problemas = []
-  if (!campos.cidade) problemas.push('Escolha a cidade.')
-  if ((campos.assunto || '').trim().length < 5)
-    problemas.push('O assunto precisa de pelo menos 5 caracteres.')
-  if (!(campos.localizacao || '').trim()) problemas.push('Localização é obrigatória.')
+  if (!campos.cidade) problemas.push({ campo: 'cidade', mensagem: 'Escolha a cidade.' })
+  if ((campos.assunto || '').trim().length < 5) {
+    problemas.push({ campo: 'assunto',
+                     mensagem: 'O assunto precisa de pelo menos 5 caracteres.' })
+  }
+  if (!(campos.localizacao || '').trim()) {
+    problemas.push({ campo: 'local', mensagem: 'Localização é obrigatória.' })
+  }
 
   // Só faz sentido cobrar agendamento de quem pode agendar: a notificação vai
   // para a fila na hora, e cobrar data dela travaria o envio sem motivo.
   if (perfil.agendavel && campos.agendar) {
     if (!campos.dataAg || !campos.horaAg) {
-      problemas.push('Escolha a data e a hora do agendamento.')
+      problemas.push({ campo: 'ag-data',
+                       mensagem: 'Escolha a data e a hora do agendamento.' })
     } else if (new Date(`${campos.dataAg}T${campos.horaAg}`) <= (campos.agora || new Date())) {
-      problemas.push('O agendamento está no passado. Escolha data e hora futuras.')
+      problemas.push({ campo: 'ag-data',
+                       mensagem: 'O agendamento está no passado. Escolha data e hora futuras.' })
     }
   }
   return problemas
+}
+
+/** Só as mensagens. Mantida porque é o que a maior parte da tela precisa. */
+export function validarFormulario(tipo, campos) {
+  return validarDetalhado(tipo, campos).map((p) => p.mensagem)
 }

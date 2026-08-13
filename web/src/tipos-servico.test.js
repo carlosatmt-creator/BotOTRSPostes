@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   TIPOS_DA_ABA_NOTIFICACOES, TIPO_MUTIRAO, TIPO_NOTIFICACAO, TIPO_TROCA_POSTES,
-  perfilDoTipo, validarFormulario,
+  perfilDoTipo, validarDetalhado, validarFormulario,
 } from './tipos-servico.js'
 
 const ok = { cidade: 'Nova Ponte', assunto: 'Troca de postes na rua X', localizacao: 'link' }
@@ -76,5 +76,38 @@ describe('validarFormulario', () => {
     // sobrevivesse à troca de tipo, cobrar data travaria o envio de um
     // formulário que está correto.
     expect(validarFormulario(TIPO_NOTIFICACAO, { ...ok, agendar: true })).toEqual([])
+  })
+})
+
+describe('validarDetalhado', () => {
+  it('diz QUAL campo tem cada problema', () => {
+    const p = validarDetalhado(TIPO_TROCA_POSTES, { cidade: '', assunto: 'ab', localizacao: '' })
+    expect(p.map((x) => x.campo)).toEqual(['cidade', 'assunto', 'local'])
+  })
+
+  it('o campo é o id do elemento na tela', () => {
+    // A tela monta `aria-describedby="erro-${campo}"` e o `id` da <li>. Se o
+    // nome divergir do id do input, o vínculo aponta para o nada e o leitor de
+    // tela volta a não dizer qual campo está errado — em silêncio.
+    const p = validarDetalhado(TIPO_TROCA_POSTES, { cidade: '', assunto: 'ok assim', localizacao: 'x' })
+    expect(p[0].campo).toBe('cidade')
+    expect(p[0].mensagem).toBe('Escolha a cidade.')
+  })
+
+  it('erro de agendamento aponta para o campo de data', () => {
+    const p = validarDetalhado(TIPO_MUTIRAO, {
+      cidade: 'Nova Ponte', assunto: 'Mutirão na rua X', localizacao: 'link',
+      agendar: true, dataAg: '2020-01-01', horaAg: '08:00',
+    })
+    expect(p).toHaveLength(1)
+    expect(p[0].campo).toBe('ag-data')
+  })
+
+  it('validarFormulario continua devolvendo só as mensagens', () => {
+    // A API antiga é a que o resto da tela usa; quebrá-la para acrescentar o
+    // campo teria custado mais do que manter as duas.
+    const campos = { cidade: '', assunto: 'ab', localizacao: '' }
+    expect(validarFormulario(TIPO_TROCA_POSTES, campos))
+      .toEqual(validarDetalhado(TIPO_TROCA_POSTES, campos).map((p) => p.mensagem))
   })
 })

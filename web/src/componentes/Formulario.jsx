@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api.js'
 import PainelExecucao from './PainelExecucao.jsx'
 import Agendamento from './Agendamento.jsx'
-import { TIPO_TROCA_POSTES, perfilDoTipo, validarFormulario } from '../tipos-servico.js'
+import { TIPO_TROCA_POSTES, perfilDoTipo, validarDetalhado } from '../tipos-servico.js'
 import {
   AlertCircle, Building2, CalendarClock, CheckCircle2, ClipboardList, Clock,
   File as FileIcon, Layers, Loader2, Mail, MessageSquare, Paperclip, Play, X,
@@ -48,13 +48,29 @@ export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }
   const [horaAg, definirHoraAg] = useState('')
   const [arquivos, definirArquivos] = useState([])
   const [enviandoAnexo, definirEnviandoAnexo] = useState(false)
+  // `[{campo, mensagem}]`: o campo permite marcar o input culpado.
   const [erros, definirErros] = useState([])
+  // Para onde o foco vai quando a validação recusa. Sem isto, quem clica
+  // em 'Iniciar Automação' no fim do formulário fica com o foco no botão
+  // enquanto o erro aparece lá no topo — invisível para quem não vê a tela.
+  const resumoDeErros = useRef(null)
+  // Só a validação move o foco. Sem esta marca, QUALQUER mudança em `erros`
+  // roubaria o foco — inclusive um erro de rede chegando enquanto a pessoa
+  // digita noutro campo.
+  const deveFocarErro = useRef(false)
   const [sucesso, definirSucesso] = useState(null)
   const [execucaoId, definirExecucaoId] = useState(null)
   const [salvando, definirSalvando] = useState(false)
 
+  // Props de acessibilidade de um campo com erro: marca como inválido e
+  // aponta para a linha correspondente do resumo.
+  const comErro = (id) => (erros.some((e) => e.campo === id)
+    ? { 'aria-invalid': 'true', 'aria-describedby': `erro-${id}` }
+    : {})
+
   useEffect(() => {
-    api.cidades().then(definirCidades).catch((e) => definirErros([e.message]))
+    api.cidades().then(definirCidades)
+      .catch((e) => definirErros([{ campo: null, mensagem: e.message }]))
   }, [])
 
   const cidades = useMemo(
@@ -95,6 +111,16 @@ export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }
     return () => clearTimeout(t)
   }, [horario])
 
+  // `useEffect` e não `requestAnimationFrame`: o rAF dispara antes de o React
+  // confirmar o DOM, então o `ref` do resumo ainda era null e o foco não saía
+  // do botão. Foi exatamente o que aconteceu na primeira versão disto.
+  useEffect(() => {
+    if (erros.length && deveFocarErro.current) {
+      deveFocarErro.current = false
+      resumoDeErros.current?.focus()
+    }
+  }, [erros])
+
   async function anexar(evento) {
     const escolhidos = Array.from(evento.target.files || [])
     if (!escolhidos.length) return
@@ -108,7 +134,7 @@ export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }
       })))
       definirArquivos((atuais) => [...atuais, ...enviados])
     } catch (e) {
-      definirErros([`Falha ao enviar anexo: ${e.message}`])
+      definirErros([{ campo: 'anexos', mensagem: `Falha ao enviar anexo: ${e.message}` }])
     } finally {
       definirEnviandoAnexo(false)
       evento.target.value = ''
@@ -123,10 +149,15 @@ export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }
   }
 
   async function enviar() {
-    const problemas = validarFormulario(tipoServico, {
+    const problemas = validarDetalhado(tipoServico, {
       cidade, assunto, localizacao, agendar, dataAg, horaAg,
     })
-    if (problemas.length) { definirErros(problemas); definirSucesso(null); return }
+    if (problemas.length) {
+      definirErros(problemas)
+      definirSucesso(null)
+      deveFocarErro.current = true
+      return
+    }
 
     definirErros([]); definirSalvando(true)
     const dados = {
@@ -156,7 +187,7 @@ export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }
       }
       limpar()
     } catch (e) {
-      definirErros([e.message])
+      definirErros([{ campo: null, mensagem: e.message }])
     } finally {
       definirSalvando(false)
     }
@@ -166,10 +197,19 @@ export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }
     <>
       {erros.length > 0 && (
         <Aviso tom="erro" icone={AlertCircle}>
-          <strong className="font-semibold">Corrija antes de continuar:</strong>
-          <ul className="list-disc pl-5 mt-1.5 space-y-0.5">
-            {erros.map((e, i) => <li key={i}>{e}</li>)}
-          </ul>
+          {/* `tabIndex={-1}` torna o resumo focável por código sem entrar na
+              ordem de tabulação — é o alvo para onde o foco salta quando a
+              validação recusa. */}
+          <div ref={resumoDeErros} tabIndex={-1} className="focus:outline-none">
+            <strong className="font-semibold">
+              Corrija antes de continuar ({erros.length}):
+            </strong>
+            <ul className="list-disc pl-5 mt-1.5 space-y-0.5">
+              {erros.map((e, i) => (
+                <li key={i} id={e.campo ? `erro-${e.campo}` : undefined}>{e.mensagem}</li>
+              ))}
+            </ul>
+          </div>
         </Aviso>
       )}
       {sucesso && <Aviso tom="ok" icone={CheckCircle2}>{sucesso}</Aviso>}
@@ -202,7 +242,7 @@ export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }
           </div>
           <div>
             <Rotulo htmlFor="cidade">Cidade</Rotulo>
-            <select id="cidade" className={CAMPO} value={cidade}
+            <select id="cidade" className={CAMPO} required {...comErro('cidade')} value={cidade}
                     onChange={(e) => definirCidade(e.target.value)}>
               <option value="">Selecione…</option>
               {cidades.map((c) => <option key={c}>{c}</option>)}
@@ -284,7 +324,7 @@ export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }
 
         <div>
           <Rotulo htmlFor="assunto">Assunto do ticket</Rotulo>
-          <input id="assunto" className={CAMPO} value={assunto}
+          <input id="assunto" className={CAMPO} required {...comErro('assunto')} value={assunto}
                  onChange={(e) => { definirAssunto(e.target.value); definirAssuntoTocado(true) }} />
         </div>
         <div>
@@ -295,7 +335,7 @@ export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }
         </div>
         <div>
           <Rotulo htmlFor="local">Link ou geolocalização</Rotulo>
-          <input id="local" className={CAMPO} value={localizacao}
+          <input id="local" className={CAMPO} required {...comErro('local')} value={localizacao}
                  placeholder="https://maps.google.com/?q=…"
                  onChange={(e) => definirLocalizacao(e.target.value)} />
         </div>
