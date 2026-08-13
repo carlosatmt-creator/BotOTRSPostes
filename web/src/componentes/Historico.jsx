@@ -9,6 +9,31 @@ import {
   montarCsv,
   urlDoChamado,
 } from '../historico-dados.js'
+import {
+  AlertCircle, AlertTriangle, Check, ChevronLeft, ChevronRight, Download,
+  FileText, Loader2, MessageSquare, RefreshCw, Search, X,
+} from 'lucide-react'
+import {
+  Aviso, Botao, CABECALHO_TABELA, CAMPO, CORPO_TABELA, CaixaDeMarcar, Cartao,
+  LINHA_TABELA, Linha, NumeroChamado, Rotulo, Selo, TD, TH, Vazio,
+} from '../ui.jsx'
+
+/** Cartão de contagem do topo. A bolinha colorida repete o código de cor da
+ *  tabela, para "Abertos" e o selo verde de uma linha se lerem como a mesma
+ *  informação. */
+function Metrica({ cor, icone: Icone, rotulo, valor }) {
+  return (
+    <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4">
+      <div className="flex items-center gap-2 text-xs text-zinc-400 mb-1">
+        {cor
+          ? <span className={`w-2 h-2 rounded-full ${cor}`} aria-hidden="true" />
+          : <Icone className="w-3.5 h-3.5 text-indigo-400" aria-hidden="true" />}
+        {rotulo}
+      </div>
+      <p className="text-2xl font-bold text-zinc-100 tabular-nums">{valor}</p>
+    </div>
+  )
+}
 
 /**
  * Coluna "Avisado?": resultado da notificação por WhatsApp daquele chamado.
@@ -16,11 +41,21 @@ import {
  * Célula vazia (—) significa que não foi pedido aviso, não que falhou — a
  * diferença importa: um traço não é problema, um ❌ é.
  */
-function seloAviso(resumo) {
-  if (!resumo) return '—'
-  if (resumo.falhas && !resumo.ok) return `❌ falhou (${resumo.falhas})`
-  if (resumo.falhas) return `⚠️ ${resumo.ok} ok, ${resumo.falhas} falhou`
-  return `✅ ${resumo.ok}`
+function SeloAviso({ resumo }) {
+  if (!resumo) return <span className="text-zinc-600">—</span>
+  // Nenhum sucesso: é o caso que virou alarme de saúde na v1.46.0 — chamado
+  // criado e ninguém avisado. Vermelho, sem meio-termo.
+  if (resumo.falhas && !resumo.ok) {
+    return <Selo tom="erro" icone={X}>falhou ({resumo.falhas})</Selo>
+  }
+  if (resumo.falhas) {
+    return (
+      <Selo tom="aviso" icone={AlertTriangle}>
+        {resumo.ok} ok, {resumo.falhas} falhou
+      </Selo>
+    )
+  }
+  return <Selo tom="ok" icone={Check}>{resumo.ok}</Selo>
 }
 
 /** "há 12 min", "há 6h", "há 3 dias" — escala grosseira, de propósito. */
@@ -167,19 +202,19 @@ export default function Historico() {
     const n = (numero || '').trim()
     if (!n) return <>—</>
     const selo = situacao && (
-      <span className={`selo ${situacao === 'Aberto' ? 'aberto' : 'fechado'}`}>{situacao}</span>
+      <Selo tom={situacao === 'Aberto' ? 'ok' : 'neutro'}>{situacao}</Selo>
     )
     const href = urlDoChamado(n, ticketId, modelo, modeloId)
-    if (!href) return <>{n} {selo}</>
     return (
-      <>
-        <a href={href} target="_blank" rel="noreferrer">{n}</a>{' '}{selo}
-      </>
+      <span className="flex items-center gap-1.5 flex-wrap">
+        <NumeroChamado href={href || undefined}>{n}</NumeroChamado>
+        {selo}
+      </span>
     )
   }
 
-  if (carregando) return <div className="vazio">Carregando…</div>
-  if (erro && !registros.length) return <div className="aviso erro">{erro}</div>
+  if (carregando) return <Vazio>Carregando…</Vazio>
+  if (erro && !registros.length) return <Aviso tom="erro" icone={AlertCircle}>{erro}</Aviso>
 
   const pendente = status?.pedido_pendente_em
   const rodando = !!status?.consulta_em_andamento
@@ -192,168 +227,222 @@ export default function Historico() {
 
   return (
     <>
-      {erro && <div className="aviso erro">{erro}</div>}
+      {erro && <Aviso tom="erro" icone={AlertCircle}>{erro}</Aviso>}
 
       {/* Nunca deve acontecer: só chega aqui se a leitura bater na trava de
           lotes. Melhor dizer que a lista está cortada do que exibir contadores
           que parecem o total e não são. */}
       {truncado && (
-        <div className="aviso info">
-          ⚠️ A leitura parou nos {registros.length} registros mais recentes (trava de
+        <Aviso tom="info" icone={AlertTriangle}>
+          A leitura parou nos {registros.length} registros mais recentes (trava de
           segurança da tela). Os contadores abaixo valem só para esses.
-        </div>
+        </Aviso>
       )}
 
-      <div className="metricas">
-        <div className="metrica"><span className="rotulo">🟢 Abertos</span><strong>{abertos}</strong></div>
-        <div className="metrica"><span className="rotulo">🔴 Fechados</span><strong>{fechados}</strong></div>
-        <div className="metrica"><span className="rotulo">📋 Solicitações</span><strong>{registros.length}</strong></div>
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <Metrica cor="bg-emerald-500" rotulo="Abertos" valor={abertos} />
+        <Metrica cor="bg-rose-500" rotulo="Fechados" valor={fechados} />
+        <Metrica icone={FileText} rotulo="Solicitações" valor={registros.length} />
       </div>
 
-      <div className="cartao">
-        <div className="linha">
-          <div className="campo">
-            <label htmlFor="filtro">Mostrar:</label>
-            <select id="filtro" value={filtro} onChange={(e) => definirFiltro(e.target.value)}>
+      <Cartao className="space-y-4">
+        <Linha>
+          <div>
+            <Rotulo htmlFor="filtro">Mostrar</Rotulo>
+            <select id="filtro" className={CAMPO} value={filtro}
+                    onChange={(e) => definirFiltro(e.target.value)}>
               <option value="todos">Todos</option>
               <option value="abertos">Só com chamado aberto</option>
               <option value="fechados">Só totalmente fechados</option>
             </select>
           </div>
-          <div className="campo">
-            <label htmlFor="busca">Buscar:</label>
-            <input id="busca" value={busca} placeholder="assunto ou número do chamado"
-                   onChange={(e) => definirBusca(e.target.value)} />
+          <div>
+            <Rotulo htmlFor="busca">Buscar</Rotulo>
+            <div className="relative">
+              <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2
+                                 pointer-events-none" aria-hidden="true" />
+              <input id="busca" className={`${CAMPO} pl-9`} value={busca}
+                     placeholder="assunto ou número do chamado"
+                     onChange={(e) => definirBusca(e.target.value)} />
+            </div>
           </div>
-        </div>
+        </Linha>
 
-        <label className="checkbox" style={{ marginTop: '.2rem' }}>
-          <input type="checkbox" checked={detalhado}
-                 onChange={(e) => definirDetalhado(e.target.checked)} />
+        <CaixaDeMarcar id="detalhado" checked={detalhado}
+                       onChange={(e) => definirDetalhado(e.target.checked)}>
           Mostrar estado detalhado do OTRS
-        </label>
+        </CaixaDeMarcar>
 
-        <div className="barra-status">
-          <div className="dica">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3
+                        pt-4 border-t border-zinc-800/60">
+          <p className="text-xs text-zinc-400">
             {status?.verificado_em
               ? <>Status verificado no OTRS em{' '}
-                  <strong>{new Date(status.verificado_em).toLocaleString('pt-BR')}</strong>{' '}
-                  ({faz(status.verificado_em)}).</>
+                  <strong className="text-zinc-300">
+                    {new Date(status.verificado_em).toLocaleString('pt-BR')}
+                  </strong>{' '}({faz(status.verificado_em)}).</>
               : <>Status ainda não verificado no OTRS.</>}
-          </div>
-          <div className="acoes">
+          </p>
+          <div className="flex items-center gap-2 shrink-0">
             {/* Exporta o que está FILTRADO, não a página à vista: quem filtra
                 por "só abertos" e baixa espera a lista que pediu, inteira. */}
-            <button className="secundario" onClick={baixarPlanilha} disabled={!visiveis.length}
-                    title="Baixa as solicitações do filtro atual (todas as páginas)">
-              📊 Baixar planilha
-            </button>
+            <Botao variante="secundario" tamanho="sm" icone={Download}
+                   onClick={baixarPlanilha} disabled={!visiveis.length}
+                   title="Baixa as solicitações do filtro atual (todas as páginas)">
+              Baixar planilha
+            </Botao>
             {/* Travado durante a espera INTEIRA — pedido na fila e consulta em
                 curso. É o que impede o clique repetido de virar consulta
                 repetida, cada uma custando uma sessão do OTRS. */}
-            <button className="secundario" onClick={pedirAtualizacao} disabled={pedindo || ocupado}>
-              {ocupado ? '⏳ Consultando…' : '🔄 Atualizar agora'}
-            </button>
+            <Botao variante="primario" tamanho="sm"
+                   icone={ocupado ? Loader2 : RefreshCw}
+                   className={ocupado ? '[&>svg]:animate-spin' : ''}
+                   onClick={pedirAtualizacao} disabled={pedindo || ocupado}>
+              {ocupado ? 'Consultando…' : 'Atualizar agora'}
+            </Botao>
           </div>
         </div>
 
         {ocupado && (
-          <div className="aviso info" style={{ marginTop: '.7rem', marginBottom: 0 }}>
+          <Aviso tom="info" icone={Loader2}>
             {rodando ? (
-              <>⏳ <strong>Consultando o OTRS agora</strong> — {status.chamados_a_verificar} chamado(s),
-                cerca de um minuto. Esta tela se atualiza sozinha quando terminar.</>
+              <><strong className="font-semibold">Consultando o OTRS agora</strong> —{' '}
+                {status.chamados_a_verificar} chamado(s), cerca de um minuto. Esta tela
+                se atualiza sozinha quando terminar.</>
             ) : (
-              <>⏳ <strong>Atualização pedida às {new Date(pendente).toLocaleTimeString('pt-BR')}</strong> —
-                aguardando o executor pegar o trabalho (até 15 segundos).</>
+              <><strong className="font-semibold">
+                  Atualização pedida às {new Date(pendente).toLocaleTimeString('pt-BR')}
+                </strong> — aguardando o executor pegar o trabalho (até 15 segundos).</>
             )}
-          </div>
+          </Aviso>
         )}
-      </div>
+      </Cartao>
 
-      <div className="cartao rolagem">
+      <div className="bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden">
         {visiveis.length === 0 ? (
-          <div className="vazio">Nenhuma solicitação corresponde ao filtro.</div>
+          <Vazio>Nenhuma solicitação corresponde ao filtro.</Vazio>
         ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>Criado em</th><th>Assunto</th><th>Pai</th><th>Filho</th><th>Avisado?</th>
-                {detalhado && <><th>Estado Pai (OTRS)</th><th>Estado Filho (OTRS)</th></>}
-              </tr>
-            </thead>
-            <tbody>
-              {naPagina.map((r, i) => (
-                <tr key={`${r.chamado_pai}-${primeiro + i}`}>
-                  <td className="numero">{r.data_criacao}</td>
-                  <td>{r.assunto}</td>
-                  <td className="numero"><Chamado numero={r.chamado_pai} situacao={r.status_pai} ticketId={r.ticket_id_pai} /></td>
-                  <td className="numero"><Chamado numero={r.chamado_filho} situacao={r.status_filho} ticketId={r.ticket_id_filho} /></td>
-                  <td>{seloAviso(r.notificacoes)}</td>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs text-zinc-300">
+              <thead className={CABECALHO_TABELA}>
+                <tr>
+                  <th className={TH}>Criado em</th><th className={TH}>Assunto</th>
+                  <th className={TH}>Pai</th><th className={TH}>Filho</th>
+                  <th className={TH}>Avisado?</th>
                   {detalhado && (
-                    <>
-                      <td>{r.estado_pai || '—'}</td>
-                      <td>{r.estado_filho || '—'}</td>
-                    </>
+                    <><th className={TH}>Estado Pai (OTRS)</th>
+                      <th className={TH}>Estado Filho (OTRS)</th></>
                   )}
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className={CORPO_TABELA}>
+                {naPagina.map((r, i) => (
+                  <tr key={`${r.chamado_pai}-${primeiro + i}`} className={LINHA_TABELA}>
+                    <td className={`${TD} tabular-nums whitespace-nowrap text-zinc-400`}>
+                      {r.data_criacao}
+                    </td>
+                    <td className={`${TD} font-medium text-zinc-100`}>{r.assunto}</td>
+                    <td className={TD}>
+                      <Chamado numero={r.chamado_pai} situacao={r.status_pai}
+                               ticketId={r.ticket_id_pai} />
+                    </td>
+                    <td className={TD}>
+                      <Chamado numero={r.chamado_filho} situacao={r.status_filho}
+                               ticketId={r.ticket_id_filho} />
+                    </td>
+                    <td className={TD}><SeloAviso resumo={r.notificacoes} /></td>
+                    {detalhado && (
+                      <>
+                        <td className={TD}>{r.estado_pai || <span className="text-zinc-600">—</span>}</td>
+                        <td className={TD}>{r.estado_filho || <span className="text-zinc-600">—</span>}</td>
+                      </>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
         {visiveis.length > 0 && (
-          <div className="paginacao">
-            <span className="dica">
-              Exibindo {primeiro + 1}–{primeiro + naPagina.length} de {visiveis.length}
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-3
+                          p-3 border-t border-zinc-800 text-xs text-zinc-400">
+            <span>
+              Exibindo{' '}
+              <span className="tabular-nums text-zinc-300">
+                {primeiro + 1}–{primeiro + naPagina.length}
+              </span>{' '}
+              de <span className="tabular-nums text-zinc-300">{visiveis.length}</span>
               {visiveis.length !== registros.length && ` (filtrado de ${registros.length})`}
               {' '}solicitaç{visiveis.length === 1 ? 'ão' : 'ões'}.
             </span>
-            <div className="controles">
-              <label htmlFor="por-pagina" className="dica">Por página:</label>
+            <div className="flex items-center gap-2">
+              <label htmlFor="por-pagina" className="shrink-0">Por página:</label>
               <select id="por-pagina" value={porPagina}
-                      onChange={(e) => definirPorPagina(e.target.value)}>
+                      onChange={(e) => definirPorPagina(e.target.value)}
+                      className="bg-zinc-950 border border-zinc-700/80 rounded-lg px-2 py-1.5
+                                 text-xs text-zinc-200 focus:outline-none
+                                 focus:ring-2 focus:ring-indigo-500/50">
                 {OPCOES_POR_PAGINA.map((n) => <option key={n} value={String(n)}>{n}</option>)}
                 <option value="todos">Todos</option>
               </select>
-              <button className="secundario" disabled={paginaAtual <= 1}
-                      onClick={() => definirPagina(paginaAtual - 1)}>‹ Anterior</button>
-              <span className="dica">Página {paginaAtual} de {totalPaginas}</span>
-              <button className="secundario" disabled={paginaAtual >= totalPaginas}
-                      onClick={() => definirPagina(paginaAtual + 1)}>Próxima ›</button>
+              <Botao variante="secundario" tamanho="sm" icone={ChevronLeft}
+                     disabled={paginaAtual <= 1}
+                     onClick={() => definirPagina(paginaAtual - 1)}>Anterior</Botao>
+              <span className="whitespace-nowrap tabular-nums">
+                Página {paginaAtual} de {totalPaginas}
+              </span>
+              <Botao variante="secundario" tamanho="sm"
+                     disabled={paginaAtual >= totalPaginas}
+                     onClick={() => definirPagina(paginaAtual + 1)}>
+                Próxima <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </Botao>
             </div>
           </div>
         )}
       </div>
 
       {envios === null ? (
-        <div className="dica" style={{ textAlign: 'center' }}>
+        <p className="text-center text-xs text-zinc-500">
           O detalhe dos envios de WhatsApp não pôde ser carregado.
-        </div>
+        </p>
       ) : envios.length > 0 && (
-        <details className="cartao">
-          <summary>
-            📲 Notificações de WhatsApp ({envios.length}
+        <details className="bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden">
+          <summary className="flex items-center gap-2 p-4 cursor-pointer text-sm
+                              font-semibold text-zinc-100 hover:bg-zinc-800/30 transition-colors">
+            <MessageSquare className="w-4 h-4 text-zinc-400" aria-hidden="true" />
+            Notificações de WhatsApp ({envios.length}
             {envios.filter((e) => !e.sucesso).length
               ? `, ${envios.filter((e) => !e.sucesso).length} com falha` : ''})
           </summary>
-          <div className="rolagem" style={{ marginTop: '.8rem' }}>
-            <table>
-              <thead>
+          <div className="overflow-x-auto border-t border-zinc-800">
+            <table className="w-full text-left text-xs text-zinc-300">
+              <thead className={CABECALHO_TABELA}>
                 <tr>
-                  <th>Enviado em</th><th>Chamado</th><th>Cidade</th>
-                  <th>Destinatário</th><th>Número</th><th>Anexo</th><th>Resultado</th>
+                  <th className={TH}>Enviado em</th><th className={TH}>Chamado</th>
+                  <th className={TH}>Cidade</th><th className={TH}>Destinatário</th>
+                  <th className={TH}>Número</th><th className={TH}>Anexo</th>
+                  <th className={TH}>Resultado</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody className={CORPO_TABELA}>
                 {envios.map((e) => (
-                  <tr key={e.id}>
-                    <td className="numero">{e.enviado_em}</td>
-                    <td className="numero">{e.chamado || '—'}</td>
-                    <td>{e.cidade || '—'}</td>
-                    <td>{e.destinatario || '—'}</td>
-                    <td className="numero">{e.numero || '—'}</td>
-                    <td>{e.com_anexo ? 'sim' : 'não'}</td>
-                    <td title={e.erro || ''}>
-                      {e.sucesso ? '✅ enviado' : `❌ ${(e.erro || 'falhou').slice(0, 60)}`}
+                  <tr key={e.id} className={LINHA_TABELA}>
+                    <td className={`${TD} tabular-nums whitespace-nowrap`}>{e.enviado_em}</td>
+                    <td className={TD}>
+                      {e.chamado
+                        ? <NumeroChamado>{e.chamado}</NumeroChamado>
+                        : <span className="text-zinc-600">—</span>}
+                    </td>
+                    <td className={TD}>{e.cidade || <span className="text-zinc-600">—</span>}</td>
+                    <td className={TD}>{e.destinatario || <span className="text-zinc-600">—</span>}</td>
+                    <td className={`${TD} font-mono tabular-nums`}>
+                      {e.numero || <span className="text-zinc-600">—</span>}
+                    </td>
+                    <td className={TD}>{e.com_anexo ? 'sim' : 'não'}</td>
+                    <td className={TD} title={e.erro || ''}>
+                      {e.sucesso
+                        ? <Selo tom="ok" icone={Check}>enviado</Selo>
+                        : <span className="text-rose-400">{(e.erro || 'falhou').slice(0, 60)}</span>}
                     </td>
                   </tr>
                 ))}
