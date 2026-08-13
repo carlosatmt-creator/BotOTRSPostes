@@ -88,6 +88,8 @@ npm test --prefix web                 # suíte do front (vitest)
 
 **A lógica testável do front mora fora dos componentes.** `web/src/historico-dados.js` tem a camada de dados da aba Histórico (carga em lotes, filtro, contagem, fatiamento de página, planilha) e é o que `historico-dados.test.js` cobre, em Node puro, sem navegador. Lógica nova que valha um teste entra num módulo assim — dentro do `.jsx` ela só se prova clicando.
 
+**O visual é Tailwind v4 + `lucide-react`, dark-only (v1.47.0).** O Tailwind entra como **plugin do Vite** e se configura no próprio CSS (`@theme` em `estilos.css`) — não há `tailwind.config.js`, e nunca use `cdn.tailwindcss.com`: ele depende de internet e não faz purge. Os primitivos compartilhados (cartão, botão, selo, aviso, tabela, campos) moram em `web/src/ui.jsx`; classe de componente novo sai de lá, não copiada de outro arquivo. **As 4 sub-abas de Configurações ainda usam classes semânticas** (`.cartao`, `.campo`), repintadas com os tokens do Tailwind no fim do `estilos.css` — o CSS antigo estiliza os FILHOS por seletor de descendente, então trocar só a classe do pai deixaria label e input sem estilo. Converter aquelas quatro exige tocar em cada elemento.
+
 O front em produção é o **bundle**: `npm run build` em `web/` gera `web/dist`, que sobe junto com o código. Não há build no servidor.
 
 Antes de mexer na estrutura, rode `python -m pyflakes api.py executor_main.py web_server.py core/*.py tests/*.py`: ele acha nome indefinido em **qualquer** caminho do arquivo, inclusive nos que nenhum teste exercita. Os mesmos dois comandos rodam no GitHub Actions a cada push (`.github/workflows/testes.yml`).

@@ -5,6 +5,25 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.47.0] — 2026-08-12 — interface redesenhada (dark/indigo, Tailwind + lucide)
+
+### Alterado
+- **Toda a camada visual foi refeita** seguindo o guia de design pedido: fundo `zinc-950`, cartões `zinc-900` com cantos arredondados, destaque em índigo e selos de estado coloridos. **Nenhuma mudança de lógica**: os mesmos estados, os mesmos efeitos, o mesmo payload para a API. Os 45 testes do front e os 359 do backend passaram sem alteração em nenhuma etapa — eles cobrem os módulos `.js`, que não foram tocados.
+- **Todos os emojis da interface viraram ícones `lucide-react`.** Duas exceções deliberadas: `<option>` não aceita SVG dentro, então ali o texto vai sozinho; e as setas “→” em texto corrido não são emoji, são pontuação.
+- **A interface é dark-only agora.** Havia tema claro por `prefers-color-scheme`, que exigia um segundo jogo completo de cores semânticas e vivia atrás em contraste. Num sistema de operação usado sempre no mesmo lugar, o segundo tema era uma superfície a mais para errar.
+- **A sub-navegação de Configurações virou "pílulas"**, não sublinhado como as abas de cima: duas fileiras de abas iguais empilhadas confundem qual delas governa o conteúdo.
+
+### Adicionado
+- **`web/src/ui.jsx`** — cartão, botão, selo, aviso, tabela e campos. Sem isto as mesmas oito classes de um `<input>` apareceriam em cada um dos ~40 campos da interface, e mudar a cor de foco viraria caça a ocorrências.
+- **Tailwind v4 como plugin do Vite.** Os protótipos usavam `cdn.tailwindcss.com`, que serve para rascunho e não para isto: baixa o Tailwind inteiro em tempo de execução, depende de internet — coisa que um sistema self-hosted não pode assumir — e não faz *purge*. O plugin varre o JSX e gera só as classes usadas.
+
+### Notas técnicas
+- **A cor passou a carregar informação, não só decoração.** Os status de agendamento e a coluna "Avisado?" do Histórico eram emoji dentro de string; viraram selos com tom semântico. O vermelho de "nenhum destinatário avisado" é exatamente o caso que virou alarme de saúde na v1.46.0 — agora ele se lê de relance na tabela, não só no Telegram.
+- **As 4 sub-abas de Configurações seguem com classes semânticas** (`.cartao`, `.campo`, `.aviso`), mas a folha foi **repintada com os tokens do Tailwind**: mesmo `zinc-900`, mesmo raio, mesmo foco índigo — conferido pelos valores computados no navegador, não a olho. Não troquei os `className` por utilitários porque o CSS antigo estiliza os **filhos** por seletor de descendente (`.campo label`, `.campo input`): mexer só na classe do pai deixaria todo label e todo input daquelas telas sem estilo nenhum. Converter direito exige tocar em cada elemento dos quatro arquivos, e isso fica para uma passada separada — visualmente já não há diferença.
+- **O Changelog estiliza por seletor de descendente** (`[&_h2]:…`) porque `renderizar()` converte o markdown em elementos **sem classe**; escrever classe em cada tag obrigaria a passar um mapa de estilos por toda a função de conversão.
+- **Bundle**: 252 → 281 KB (77 → 86 KB comprimido). O `lucide-react` entra por *tree-shaking* — só os ~35 ícones usados. A folha de estilo cresceu de 7,3 para 37,6 KB (2,1 → 7,3 KB comprimido) e encolhe quando a camada de compatibilidade sair.
+- Convertido em cinco etapas, cada uma commitada funcionando e verificada no navegador. O CSS antigo permaneceu no arquivo durante a transição de propósito: apagá-lo antes da hora deixaria metade da interface sem estilo nenhum, o que é bem pior que "metade com o visual antigo".
+
 ## [1.46.0] — 2026-08-12 — chamado criado e ninguém avisado vira alarme
 
 ### Adicionado
