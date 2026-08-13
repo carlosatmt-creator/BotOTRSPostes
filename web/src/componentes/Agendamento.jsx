@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { HORARIO_PADRAO } from '../api.js'
+import { AlertTriangle, CalendarCheck, CalendarClock, Clock, Play, Ban } from 'lucide-react'
+import { Aviso, CAMPO, DICA, Linha, MARCADOR, ROTULO, Rotulo } from '../ui.jsx'
 
 const AGORA = () => new Date()
 const brData = (d) => d.toLocaleDateString('pt-BR')
@@ -59,68 +61,78 @@ export default function Agendamento({
   const depoisDaObra = dataAg > dataObra
 
   return (
-    <div className="campo">
-      <label>Quando criar o chamado:</label>
-      <div className="opcoes">
-        <label className="checkbox">
-          <input type="radio" name="quando" checked={!agendar} onChange={() => definirAgendar(false)} />
-          ▶️ Criar chamado agora
+    <div className="pt-4 border-t border-zinc-800/60">
+      <span className={ROTULO}>Quando criar o chamado</span>
+      <div className="flex flex-wrap gap-x-8 gap-y-3">
+        <label className="flex items-center gap-2 text-sm text-zinc-300 hover:text-zinc-100 cursor-pointer">
+          <input type="radio" name="quando" className={MARCADOR}
+                 checked={!agendar} onChange={() => definirAgendar(false)} />
+          <Play className="w-4 h-4 text-indigo-400" aria-hidden="true" />
+          Criar chamado agora
         </label>
-        <label className="checkbox">
-          <input type="radio" name="quando" checked={agendar} onChange={() => definirAgendar(true)} />
-          🗓️ Agendar chamado
+        <label className="flex items-center gap-2 text-sm text-zinc-300 hover:text-zinc-100 cursor-pointer">
+          <input type="radio" name="quando" className={MARCADOR}
+                 checked={agendar} onChange={() => definirAgendar(true)} />
+          <CalendarClock className="w-4 h-4 text-indigo-400" aria-hidden="true" />
+          Agendar chamado
         </label>
       </div>
 
       {agendar && (
-        <>
-          <div className="linha" style={{ marginTop: '.7rem' }}>
-            <div className="campo">
-              <label htmlFor="ag-data">Data do agendamento:</label>
-              <input id="ag-data" type="date" value={dataAg}
+        <div className="mt-4 space-y-3">
+          <Linha>
+            <div>
+              <Rotulo htmlFor="ag-data">Data do agendamento</Rotulo>
+              <input id="ag-data" type="date" className={CAMPO} value={dataAg}
                      onChange={(e) => definirDataAg(e.target.value)} />
             </div>
-            <div className="campo">
-              <label htmlFor="ag-hora">Hora do agendamento:</label>
+            <div>
+              <Rotulo htmlFor="ag-hora">Hora do agendamento</Rotulo>
               {/* step de 60s: o padrão do navegador esconde os minutos e
                   impediria gravar horas como 12:29, que aparecem nas
                   notificações. */}
-              <input id="ag-hora" type="time" step="60" value={horaAg}
+              <input id="ag-hora" type="time" step="60" className={CAMPO} value={horaAg}
                      onChange={(e) => definirHoraAg(e.target.value)} />
             </div>
-          </div>
+          </Linha>
 
-          <div className="dica">
-            {horarioLido
-              ? <>⏰ Hora sugerida a partir do campo <strong>Horário</strong> (“{horarioTexto}” → {horarioLido}).</>
-              : <>⏰ Não foi possível ler um horário em “{horarioTexto}” — sugerindo o
-                 padrão <strong>{HORARIO_PADRAO}</strong>. Ajuste se precisar.</>}
-          </div>
+          <p className={`${DICA} flex items-start gap-1.5`}>
+            <Clock className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>
+              {horarioLido
+                ? <>Hora sugerida a partir do campo <strong className="text-zinc-300">Horário</strong>{' '}
+                   (“{horarioTexto}” → {horarioLido}).</>
+                : <>Não foi possível ler um horário em “{horarioTexto}” — sugerindo o
+                   padrão <strong className="text-zinc-300">{HORARIO_PADRAO}</strong>. Ajuste se precisar.</>}
+            </span>
+          </p>
 
           {noPassado ? (
-            <div className="aviso erro" style={{ marginTop: '.7rem' }}>
-              ⛔ O agendamento está no passado ({brDataHora(quando)}). Escolha uma data e hora
-              futuras — agora são {brDataHora(AGORA())}.
-            </div>
+            <Aviso tom="erro" icone={Ban}>
+              O agendamento está no passado ({brDataHora(quando)}). Escolha uma data e
+              hora futuras — agora são {brDataHora(AGORA())}.
+            </Aviso>
           ) : (
             <>
               {depoisDaObra && (
-                <div className="aviso info" style={{ marginTop: '.7rem' }}>
-                  ⚠️ O agendamento ({brData(new Date(`${dataAg}T00:00:00`))}) cai <strong>depois</strong> da
-                  troca de postes ({brData(new Date(`${dataObra}T00:00:00`))}). Dá para continuar, mas o
+                <Aviso tom="info" icone={AlertTriangle}>
+                  O agendamento ({brData(new Date(`${dataAg}T00:00:00`))}) cai{' '}
+                  <strong className="font-semibold">depois</strong> da troca de postes
+                  ({brData(new Date(`${dataObra}T00:00:00`))}). Dá para continuar, mas o
                   chamado nasceria com a obra já realizada.
-                </div>
+                </Aviso>
               )}
               {quando && (
-                <div className="aviso azul" style={{ marginTop: '.7rem' }}>
-                  📅 Chamado será criado em <strong>{brDataHora(quando)}</strong>{' '}
+                <Aviso tom="info" icone={CalendarCheck}>
+                  Chamado será criado em{' '}
+                  <strong className="font-semibold">{brDataHora(quando)}</strong>{' '}
                   ({distanciaDaObra(dataAg, dataObra)} da troca de postes em{' '}
                   {brData(new Date(`${dataObra}T00:00:00`))}).
-                </div>
+                </Aviso>
               )}
             </>
           )}
-        </>
+        </div>
       )}
     </div>
   )

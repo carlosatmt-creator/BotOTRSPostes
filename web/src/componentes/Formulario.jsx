@@ -2,10 +2,14 @@ import { useEffect, useMemo, useState } from 'react'
 import { api } from '../api.js'
 import PainelExecucao from './PainelExecucao.jsx'
 import Agendamento from './Agendamento.jsx'
+import { TIPO_TROCA_POSTES, perfilDoTipo, validarFormulario } from '../tipos-servico.js'
 import {
-  TIPOS_DA_ABA_NOTIFICACOES, TIPO_NOTIFICACAO, TIPO_TROCA_POSTES,
-  perfilDoTipo, validarFormulario,
-} from '../tipos-servico.js'
+  AlertCircle, Building2, CalendarClock, CheckCircle2, ClipboardList, Clock,
+  File as FileIcon, Layers, Loader2, Mail, MessageSquare, Paperclip, Play, X,
+} from 'lucide-react'
+import {
+  Aviso, Botao, CAMPO, CaixaDeMarcar, Cartao, DICA, Linha, MARCADOR, ROTULO, Rotulo,
+} from '../ui.jsx'
 
 const hoje = () => new Date().toISOString().slice(0, 10)
 const paraBR = (iso) => iso.split('-').reverse().join('/')
@@ -161,158 +165,195 @@ export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }
   return (
     <>
       {erros.length > 0 && (
-        <div className="aviso erro">
-          Corrija antes de continuar:
-          <ul>{erros.map((e, i) => <li key={i}>{e}</li>)}</ul>
-        </div>
+        <Aviso tom="erro" icone={AlertCircle}>
+          <strong className="font-semibold">Corrija antes de continuar:</strong>
+          <ul className="list-disc pl-5 mt-1.5 space-y-0.5">
+            {erros.map((e, i) => <li key={i}>{e}</li>)}
+          </ul>
+        </Aviso>
       )}
-      {sucesso && <div className="aviso ok">{sucesso}</div>}
+      {sucesso && <Aviso tom="ok" icone={CheckCircle2}>{sucesso}</Aviso>}
       {execucaoId && <PainelExecucao id={execucaoId} aoFechar={() => definirExecucaoId(null)} />}
 
       {tiposOferecidos.length > 0 && (
-        <div className="cartao">
-          <h2>🗂️ Tipo de serviço</h2>
+        <Cartao icone={Layers} titulo="Tipo de serviço">
           {/* Visualmente checkbox, por pedido — mas com comportamento de
               escolha única: marcar um desmarca o outro. Os dois tipos levam a
               campos diferentes, e marcar ambos não teria significado. */}
-          <div className="opcoes">
+          <div className="flex flex-wrap gap-x-8 gap-y-3">
             {tiposOferecidos.map((t) => (
-              <label className="checkbox" key={t}>
-                <input type="checkbox" checked={tipoServico === t}
-                       onChange={() => definirTipoServico(t)} />
+              <CaixaDeMarcar key={t} id={`tipo-${t}`} checked={tipoServico === t}
+                             onChange={() => definirTipoServico(t)}>
                 {perfilDoTipo(t).rotulo}
-              </label>
+              </CaixaDeMarcar>
             ))}
           </div>
-        </div>
+        </Cartao>
       )}
 
-      <div className="cartao">
-        <h2>🏢 Empresa e local</h2>
-        <div className="linha">
-          <div className="campo">
-            <label htmlFor="empresa">Empresa</label>
-            <select id="empresa" value={empresa} onChange={(e) => definirEmpresa(e.target.value)}>
+      <Cartao icone={Building2} titulo="Empresa e local">
+        <Linha>
+          <div>
+            <Rotulo htmlFor="empresa">Empresa</Rotulo>
+            <select id="empresa" className={CAMPO} value={empresa}
+                    onChange={(e) => definirEmpresa(e.target.value)}>
               {Object.keys(cidadesPorEmpresa).sort().map((e) => <option key={e}>{e}</option>)}
             </select>
           </div>
-          <div className="campo">
-            <label htmlFor="cidade">Cidade</label>
-            <select id="cidade" value={cidade} onChange={(e) => definirCidade(e.target.value)}>
+          <div>
+            <Rotulo htmlFor="cidade">Cidade</Rotulo>
+            <select id="cidade" className={CAMPO} value={cidade}
+                    onChange={(e) => definirCidade(e.target.value)}>
               <option value="">Selecione…</option>
               {cidades.map((c) => <option key={c}>{c}</option>)}
             </select>
-            {regiao && <div className="dica">Regional identificada: <strong>{regiao}</strong></div>}
+            {regiao && (
+              <p className={DICA}>
+                Regional identificada: <strong className="text-zinc-300">{regiao}</strong>
+              </p>
+            )}
           </div>
-        </div>
+        </Linha>
 
-        <div className="linha">
-          <div className="campo">
-            <label htmlFor="data">{perfil.rotuloData}</label>
-            <input id="data" type="date" value={dataObra} onChange={(e) => definirDataObra(e.target.value)} />
+        <Linha className="mt-4">
+          <div>
+            <Rotulo htmlFor="data">{perfil.rotuloData}</Rotulo>
+            <input id="data" type="date" className={CAMPO} value={dataObra}
+                   onChange={(e) => definirDataObra(e.target.value)} />
           </div>
           {perfil.temHorario && (
-            <div className="campo">
-              <label htmlFor="horario">Horário (texto livre)</label>
-              <input id="horario" value={horario} placeholder="ex.: 08:00 às 17:00"
+            <div>
+              <Rotulo htmlFor="horario">Horário (texto livre)</Rotulo>
+              <input id="horario" className={CAMPO} value={horario}
+                     placeholder="ex.: 08:00 às 17:00"
                      onChange={(e) => definirHorario(e.target.value)} />
               {horarioLido && (
-                <div className="dica">
-                  Entendido como <strong>{horarioLido.usado}</strong>
+                <p className={DICA}>
+                  Entendido como <strong className="text-zinc-300">{horarioLido.usado}</strong>
                   {!horarioLido.horario_lido && ' (nada legível no texto; usando o padrão)'}
-                </div>
+                </p>
               )}
             </div>
           )}
-        </div>
+        </Linha>
 
         {perfil.temQtdPostes && (
-          <div className="linha">
-            <div className="campo">
-              <label htmlFor="qtd">Quantidade de postes</label>
-              <input id="qtd" type="number" min="1" value={qtdPostes} disabled={qtdNaoInformada}
+          <Linha className="mt-4 items-end">
+            <div>
+              <Rotulo htmlFor="qtd">Quantidade de postes</Rotulo>
+              <input id="qtd" type="number" min="1" className={CAMPO} value={qtdPostes}
+                     disabled={qtdNaoInformada}
                      onChange={(e) => definirQtdPostes(e.target.value)} />
             </div>
-            <div className="campo" style={{ display: 'flex', alignItems: 'flex-end' }}>
-              <label className="checkbox">
-                <input type="checkbox" checked={qtdNaoInformada}
-                       onChange={(e) => definirQtdNaoInformada(e.target.checked)} />
-                Quantidade não informada
-              </label>
-            </div>
-          </div>
+            <CaixaDeMarcar id="qtd-nao-informada" checked={qtdNaoInformada}
+                           className="pb-2.5"
+                           onChange={(e) => definirQtdNaoInformada(e.target.checked)}>
+              Quantidade não informada
+            </CaixaDeMarcar>
+          </Linha>
         )}
-      </div>
+      </Cartao>
 
-      <div className="cartao">
-        <h2>📱 Detalhes do chamado</h2>
+      <Cartao icone={ClipboardList} titulo="Detalhes do chamado" className="space-y-4">
         {/* A origem decide só o assunto padrão: vindo do grupo de WhatsApp o
             texto é sempre o mesmo, então vale sugerir; vindo de e-mail o
             operador cola o assunto do próprio e-mail. */}
         {perfil.temOrigem && (
-          <div className="campo">
-            <label>Origem da Solicitação:</label>
-            <div className="opcoes">
-              <label className="checkbox">
-                <input type="radio" name="origem" checked={origem === 'whatsapp'}
+          <div>
+            <span className={ROTULO}>Origem da solicitação</span>
+            <div className="flex flex-wrap gap-x-8 gap-y-3">
+              <label className="flex items-center gap-2 text-sm text-zinc-300
+                                hover:text-zinc-100 cursor-pointer">
+                <input type="radio" name="origem" className={MARCADOR}
+                       checked={origem === 'whatsapp'}
                        onChange={() => definirOrigem('whatsapp')} />
-                💬 Grupo WhatsApp
+                <MessageSquare className="w-4 h-4 text-emerald-400" aria-hidden="true" />
+                Grupo WhatsApp
               </label>
-              <label className="checkbox">
-                <input type="radio" name="origem" checked={origem === 'email'}
+              <label className="flex items-center gap-2 text-sm text-zinc-300
+                                hover:text-zinc-100 cursor-pointer">
+                <input type="radio" name="origem" className={MARCADOR}
+                       checked={origem === 'email'}
                        onChange={() => definirOrigem('email')} />
-                📧 E-mail
+                <Mail className="w-4 h-4 text-blue-400" aria-hidden="true" />
+                E-mail
               </label>
             </div>
           </div>
         )}
 
-        <div className="campo">
-          <label htmlFor="assunto">Assunto do Ticket:</label>
-          <input id="assunto" value={assunto}
+        <div>
+          <Rotulo htmlFor="assunto">Assunto do ticket</Rotulo>
+          <input id="assunto" className={CAMPO} value={assunto}
                  onChange={(e) => { definirAssunto(e.target.value); definirAssuntoTocado(true) }} />
         </div>
-        <div className="campo">
-          <label htmlFor="texto">Detalhes adicionais da solicitação:</label>
-          <textarea id="texto" value={texto} placeholder="Digite aqui os detalhes adicionais..."
+        <div>
+          <Rotulo htmlFor="texto">Detalhes adicionais da solicitação</Rotulo>
+          <textarea id="texto" rows="3" className={`${CAMPO} resize-y min-h-24`} value={texto}
+                    placeholder="Digite aqui os detalhes adicionais…"
                     onChange={(e) => definirTexto(e.target.value)} />
         </div>
-        <div className="campo">
-          <label htmlFor="local">Link ou Geolocalização:</label>
-          <input id="local" value={localizacao} placeholder="https://maps.google.com/?q=…"
+        <div>
+          <Rotulo htmlFor="local">Link ou geolocalização</Rotulo>
+          <input id="local" className={CAMPO} value={localizacao}
+                 placeholder="https://maps.google.com/?q=…"
                  onChange={(e) => definirLocalizacao(e.target.value)} />
         </div>
 
-        <div className="campo">
-          <label htmlFor="anexos">Anexos (imagens ou PDF)</label>
+        <div className="pt-4 border-t border-zinc-800/60">
+          <span className={ROTULO}>Anexos (imagens ou PDF)</span>
           {/* O botão nativo do `input type=file` traz o texto do NAVEGADOR — em
               português de Portugal vira "Escolher Ficheiros / Nenhum ficheiro
               selecionado", e não há como traduzir isso por HTML. A saída é
               esconder o input e usar o próprio `label` como botão: o clique no
-              label abre o seletor igual, e o texto ao lado é nosso. */}
-          <div className="upload">
+              label abre o seletor igual, e o texto ao lado é nosso.
+              `sr-only` em vez de `hidden` — assim o campo continua alcançável
+              pelo teclado e anunciado por leitor de tela. */}
+          <div className="flex items-center gap-3 flex-wrap">
             <input id="anexos" type="file" multiple accept=".png,.jpg,.jpeg,.pdf"
-                   onChange={anexar} className="arquivo-oculto" />
-            <label htmlFor="anexos" className="botao-upload">📎 Upload</label>
-            <span className="dica">
+                   onChange={anexar} className="sr-only peer" />
+            <label htmlFor="anexos"
+                   className="inline-flex items-center gap-2 bg-zinc-800 hover:bg-zinc-700
+                              text-zinc-200 border border-zinc-700 rounded-lg px-4 py-2
+                              text-xs font-medium cursor-pointer transition-colors
+                              peer-focus-visible:outline peer-focus-visible:outline-2
+                              peer-focus-visible:outline-indigo-500 peer-focus-visible:outline-offset-2">
+              <Paperclip className="w-4 h-4" aria-hidden="true" />
+              Escolher arquivos
+            </label>
+            <span className="text-xs text-zinc-500">
               {arquivos.length === 0
                 ? 'Nenhum arquivo selecionado'
                 : `${arquivos.length} arquivo${arquivos.length > 1 ? 's' : ''} selecionado${arquivos.length > 1 ? 's' : ''}`}
             </span>
           </div>
-          <div className="dica">
-            Imagens aparecem no corpo do chamado; PDFs vão como anexo. O WhatsApp leva um anexo,
-            com preferência para a imagem.
-          </div>
-          {enviandoAnexo && <div className="dica">Enviando…</div>}
+          <p className={DICA}>
+            Imagens aparecem no corpo do chamado; PDFs vão como anexo. O WhatsApp leva
+            um anexo, com preferência para a imagem.
+          </p>
+          {enviandoAnexo && (
+            <p className="text-xs text-indigo-400 mt-1.5 flex items-center gap-1.5">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> Enviando…
+            </p>
+          )}
           {arquivos.length > 0 && (
-            <ul style={{ margin: '.5rem 0 0', paddingLeft: '1.1rem', fontSize: '.85rem' }}>
+            <ul className="mt-3 space-y-1.5">
               {arquivos.map((a) => (
-                <li key={a.id}>
-                  {a.nome_original || a.nome} ({Math.round((a.tamanho || 0) / 1024)} KB){' '}
-                  <button className="secundario" style={{ padding: '0 .35rem' }}
-                          onClick={() => definirArquivos((l) => l.filter((x) => x.id !== a.id))}>
-                    remover
+                <li key={a.id}
+                    className="flex items-center justify-between gap-3 bg-zinc-950
+                               border border-zinc-800 rounded-lg px-3 py-2 text-xs">
+                  <span className="flex items-center gap-2 min-w-0 text-zinc-300">
+                    <FileIcon className="w-3.5 h-3.5 text-zinc-500 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{a.nome_original || a.nome}</span>
+                    <span className="text-zinc-600 shrink-0 tabular-nums">
+                      {Math.round((a.tamanho || 0) / 1024)} KB
+                    </span>
+                  </span>
+                  <button type="button"
+                          onClick={() => definirArquivos((l) => l.filter((x) => x.id !== a.id))}
+                          className="text-zinc-500 hover:text-rose-400 transition-colors shrink-0"
+                          aria-label={`Remover ${a.nome_original || a.nome}`}>
+                    <X className="w-4 h-4" aria-hidden="true" />
                   </button>
                 </li>
               ))}
@@ -320,10 +361,13 @@ export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }
           )}
         </div>
 
-        <label className="checkbox" style={{ marginBottom: '.9rem' }}>
-          <input type="checkbox" checked={enviarWhats} onChange={(e) => definirEnviarWhats(e.target.checked)} />
-          Avisar o supervisor por WhatsApp
-        </label>
+        <div className="pt-4 border-t border-zinc-800/60">
+          <CaixaDeMarcar id="avisar-whats" checked={enviarWhats}
+                         onChange={(e) => definirEnviarWhats(e.target.checked)}>
+            <MessageSquare className="w-4 h-4 text-emerald-400" aria-hidden="true" />
+            Avisar o supervisor por WhatsApp
+          </CaixaDeMarcar>
+        </div>
 
         {perfil.agendavel ? (
           <Agendamento
@@ -334,18 +378,23 @@ export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }
             horaAg={horaAg} definirHoraAg={definirHoraAg}
           />
         ) : (
-          <div className="dica" style={{ marginBottom: '.9rem' }}>
-            O chamado de <strong>{perfil.rotulo}</strong> é criado <strong>agora</strong>,
-            sem agendamento: a data acima é o prazo para responder, e adiar a
-            abertura consumiria justamente esse prazo.
-          </div>
+          <Aviso tom="info" icone={Clock}>
+            O chamado de <strong className="font-semibold">{perfil.rotulo}</strong> é criado{' '}
+            <strong className="font-semibold">agora</strong>, sem agendamento: a data acima
+            é o prazo para responder, e adiar a abertura consumiria justamente esse prazo.
+          </Aviso>
         )}
 
-        <button className="primario" onClick={enviar} disabled={salvando || enviandoAnexo}>
-          {salvando ? 'Enviando…'
-            : (agendar && perfil.agendavel) ? '🗓️ Agendar chamado' : '▶ Iniciar Automação'}
-        </button>
-      </div>
+        <div className="pt-2 flex justify-end">
+          <Botao variante="primario" tamanho="lg" onClick={enviar}
+                 icone={(agendar && perfil.agendavel) ? CalendarClock : Play}
+                 className="w-full sm:w-auto"
+                 disabled={salvando || enviandoAnexo}>
+            {salvando ? 'Enviando…'
+              : (agendar && perfil.agendavel) ? 'Agendar chamado' : 'Iniciar Automação'}
+          </Botao>
+        </div>
+      </Cartao>
     </>
   )
 }
