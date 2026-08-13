@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../api.js'
-import { AlertTriangle, Building2, Save } from 'lucide-react'
+import { AlertCircle, AlertTriangle, Building2, CheckCircle2, Plus, Save,
+         X } from 'lucide-react'
+import { Aviso, Botao, CABECALHO_TABELA, CAMPO, CORPO_TABELA, Cartao,
+         LINHA_TABELA, Rotulo, TH } from '../ui.jsx'
 
 export default function ConfigCidades() {
   const [porEmpresa, definirPorEmpresa] = useState({})
@@ -58,25 +61,28 @@ export default function ConfigCidades() {
     }
   }
 
-  if (erro && !empresa) return <div className="aviso erro">{erro}</div>
+  if (erro && !empresa) return <Aviso tom="erro" icone={AlertCircle}>{erro}</Aviso>
 
   return (
     <>
-      {erro && <div className="aviso erro">{erro}</div>}
-      {ok && <div className="aviso ok">{ok}</div>}
-      {avisos.map((a, i) => <div className="aviso info flex items-start gap-2" key={i}><AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />{a}</div>)}
+      {erro && <Aviso tom="erro" icone={AlertCircle}>{erro}</Aviso>}
+      {ok && <Aviso tom="ok" icone={CheckCircle2}>{ok}</Aviso>}
+      {avisos.map((a, i) => (
+        <Aviso tom="info" icone={AlertTriangle} key={i}>{a}</Aviso>
+      ))}
 
-      <div className="cartao">
-        <h2 className="flex items-center gap-2"><Building2 className="w-4 h-4 text-indigo-400" aria-hidden="true" />Cidades por empresa</h2>
-        <div className="dica" style={{ marginBottom: '.8rem' }}>
-          Cada cidade precisa de uma <strong>regional</strong>, que decide para qual fila ROT o
-          chamado filho vai. Regional sem fila mapeada faz a automação parar depois de criar o
-          chamado pai — por isso o servidor avisa quando isso acontece.
-        </div>
+      <Cartao icone={Building2} titulo="Cidades por empresa" className="space-y-4">
+        <p className="text-xs text-zinc-500 leading-relaxed">
+          Cada cidade precisa de uma <strong className="text-zinc-300">regional</strong>, que
+          decide para qual fila ROT o chamado filho vai. Regional sem fila mapeada faz a
+          automação parar depois de criar o chamado pai — por isso o servidor avisa quando
+          isso acontece.
+        </p>
 
-        <div className="campo">
-          <label htmlFor="emp-cid">Empresa:</label>
-          <select id="emp-cid" value={empresa} onChange={(e) => definirEmpresa(e.target.value)}>
+        <div className="max-w-xs">
+          <Rotulo htmlFor="emp-cid">Empresa</Rotulo>
+          <select id="emp-cid" className={CAMPO} value={empresa}
+                  onChange={(e) => definirEmpresa(e.target.value)}>
             {Object.keys(porEmpresa).sort().map((e) => <option key={e}>{e}</option>)}
           </select>
         </div>
@@ -85,45 +91,62 @@ export default function ConfigCidades() {
           {regionais.map((r) => <option key={r} value={r} />)}
         </datalist>
 
-        <div className="rolagem">
-          <table>
-            <thead>
-              <tr><th>Cidade</th><th>Regional</th><th style={{ width: '2rem' }} /></tr>
-            </thead>
-            <tbody>
-              {linhas.map((linha, i) => (
-                <tr key={i}>
-                  <td>
-                    <input value={linha.cidade} onChange={(e) => mudar(i, 'cidade', e.target.value)} />
-                  </td>
-                  <td>
-                    <input list="regionais" value={linha.regional}
-                           onChange={(e) => mudar(i, 'regional', e.target.value)} />
-                  </td>
-                  <td>
-                    <button className="secundario perigo" title="Remover"
-                            onClick={() => definirLinhas((l) => l.filter((_, j) => j !== i))}>×</button>
-                  </td>
+        <div className="border border-zinc-800 rounded-xl overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs text-zinc-300">
+              <thead className={CABECALHO_TABELA}>
+                <tr>
+                  <th className={TH}>Cidade</th>
+                  <th className={TH}>Regional</th>
+                  <th className={`${TH} w-10`}><span className="sr-only">Remover</span></th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className={CORPO_TABELA}>
+                {linhas.map((linha, i) => (
+                  <tr key={i} className={LINHA_TABELA}>
+                    <td className="p-2">
+                      <input className={CAMPO} value={linha.cidade}
+                             aria-label={`Cidade da linha ${i + 1}`}
+                             onChange={(e) => mudar(i, 'cidade', e.target.value)} />
+                    </td>
+                    <td className="p-2">
+                      <input list="regionais" className={CAMPO} value={linha.regional}
+                             aria-label={`Regional da linha ${i + 1}`}
+                             onChange={(e) => mudar(i, 'regional', e.target.value)} />
+                    </td>
+                    <td className="p-2">
+                      <button type="button"
+                              onClick={() => definirLinhas((l) => l.filter((_, j) => j !== i))}
+                              aria-label={`Remover ${linha.cidade || `linha ${i + 1}`}`}
+                              className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400
+                                         hover:bg-rose-500/10 transition-colors">
+                        <X className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
 
-        <div style={{ marginTop: '.7rem', display: 'flex', gap: '.5rem' }}>
-          <button className="secundario"
-                  onClick={() => definirLinhas((l) => [...l, { cidade: '', regional: '' }])}>
-            + Acrescentar cidade
-          </button>
-          <span className="dica" style={{ alignSelf: 'center' }}>
+        <div className="flex items-center gap-3 flex-wrap">
+          <Botao variante="secundario" tamanho="sm" icone={Plus}
+                 onClick={() => definirLinhas((l) => [...l, { cidade: '', regional: '' }])}>
+            Acrescentar cidade
+          </Botao>
+          <span className="text-xs text-zinc-500 tabular-nums">
             {linhas.length} cidade(s) nesta empresa
           </span>
         </div>
-      </div>
+      </Cartao>
 
-      <button className="primario" onClick={salvar} disabled={salvando}>
-        {salvando ? 'Salvando…' : <><Save className="w-4 h-4" aria-hidden="true" />Salvar cidades</>}
-      </button>
+      <div className="flex justify-end">
+        <Botao variante="primario" tamanho="lg" icone={Save} onClick={salvar}
+               disabled={salvando} className="w-full sm:w-auto">
+          {salvando ? 'Salvando…' : 'Salvar cidades'}
+        </Botao>
+      </div>
     </>
   )
 }

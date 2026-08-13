@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api.js'
-import { Hourglass, KeyRound, Lock, Save, ShieldAlert } from 'lucide-react'
+import { AlertCircle, CheckCircle2, Hourglass, KeyRound, Lock, Save,
+         ShieldAlert } from 'lucide-react'
+import { Aviso, Botao, CAMPO, CaixaDeMarcar, Cartao, DICA, Linha, Rotulo,
+         Vazio } from '../ui.jsx'
 
 const NUMERICOS = ['TIMEOUT_PADRAO', 'TIMEOUT_LOGIN', 'TIMEOUT_NAVEGACAO',
                    'NUMERO_TENTATIVAS', 'DELAY_ENTRE_TENTATIVAS']
@@ -53,73 +56,82 @@ export default function ConfigParametros({ senhaEmTextoPuro, aoProteger }) {
     }
   }
 
-  if (erro && !config) return <div className="aviso erro">{erro}</div>
-  if (!config) return <div className="vazio">Carregando…</div>
+  if (erro && !config) return <Aviso tom="erro" icone={AlertCircle}>{erro}</Aviso>
+  if (!config) return <Vazio>Carregando…</Vazio>
 
   return (
     <>
-      {erro && <div className="aviso erro">{erro}</div>}
-      {ok && <div className="aviso ok">{ok}</div>}
+      {erro && <Aviso tom="erro" icone={AlertCircle}>{erro}</Aviso>}
+      {ok && <Aviso tom="ok" icone={CheckCircle2}>{ok}</Aviso>}
 
       {senhaEmTextoPuro && (
-        <div className="aviso info">
-          <ShieldAlert className="w-4 h-4 inline shrink-0 mr-1.5" aria-hidden="true" /><strong>A senha deste painel está guardada em texto puro no `.env`.</strong> Quem
-          tiver acesso ao servidor (ou a um backup do arquivo) consegue lê-la. Converter para
-          hash não muda a senha que você digita.
-          <div style={{ marginTop: '.6rem' }}>
-            <button className="secundario" onClick={proteger} className="secundario"><KeyRound className="w-4 h-4" aria-hidden="true" />Proteger a senha atual com hash</button>
+        <Aviso tom="info" icone={ShieldAlert}>
+          <strong className="font-semibold">
+            A senha deste painel está guardada em texto puro no <code
+              className="font-mono text-xs">.env</code>.
+          </strong>{' '}
+          Quem tiver acesso ao servidor (ou a um backup do arquivo) consegue lê-la.
+          Converter para hash não muda a senha que você digita.
+          <div className="mt-3">
+            <Botao variante="secundario" tamanho="sm" icone={KeyRound} onClick={proteger}>
+              Proteger a senha atual com hash
+            </Botao>
           </div>
-        </div>
+        </Aviso>
       )}
 
-      <div className="cartao">
-        <h2 className="flex items-center gap-2"><Lock className="w-4 h-4 text-indigo-400" aria-hidden="true" />Credenciais do OTRS</h2>
-        <div className="campo">
-          <label htmlFor="usuario">Usuário:</label>
-          <input id="usuario" value={config.USUARIO || ''}
+      <Cartao icone={Lock} titulo="Credenciais do OTRS" className="space-y-4">
+        <div>
+          <Rotulo htmlFor="usuario">Usuário</Rotulo>
+          <input id="usuario" className={CAMPO} value={config.USUARIO || ''}
                  onChange={(e) => mudar('USUARIO', e.target.value)} />
         </div>
-        <div className="campo">
-          <label htmlFor="senha-otrs">Nova senha do OTRS:</label>
-          <input id="senha-otrs" type="password" value={senhaOtrs}
+        <div>
+          <Rotulo htmlFor="senha-otrs">Nova senha do OTRS</Rotulo>
+          <input id="senha-otrs" type="password" className={CAMPO} value={senhaOtrs}
+                 autoComplete="new-password"
                  onChange={(e) => definirSenhaOtrs(e.target.value)} />
-          <div className="dica">
+          <p className={DICA}>
             Deixe em branco para manter a atual. A senha salva nunca é reexibida —
             a API devolve apenas se existe uma configurada
             ({config.senha_configurada ? 'sim' : 'não'}).
-          </div>
+          </p>
         </div>
-        <div className="campo">
-          <label htmlFor="url">URL do OTRS:</label>
-          <input id="url" value={config.URL_SISTEMA || ''}
+        <div>
+          <Rotulo htmlFor="url">URL do OTRS</Rotulo>
+          <input id="url" className={CAMPO} value={config.URL_SISTEMA || ''}
                  onChange={(e) => mudar('URL_SISTEMA', e.target.value)} />
         </div>
-      </div>
+      </Cartao>
 
-      <div className="cartao">
-        <h2 className="flex items-center gap-2"><Hourglass className="w-4 h-4 text-indigo-400" aria-hidden="true" />Controle de fluxo e timeouts</h2>
-        <div className="linha">
+      <Cartao icone={Hourglass} titulo="Controle de fluxo e timeouts" className="space-y-4">
+        <Linha>
           {NUMERICOS.map((chave) => (
-            <div className="campo" key={chave}>
-              <label htmlFor={chave}>{chave.replaceAll('_', ' ').toLowerCase()}</label>
-              <input id={chave} type="number" min="1" value={config[chave] ?? ''}
+            <div key={chave}>
+              <Rotulo htmlFor={chave}>{chave.replaceAll('_', ' ').toLowerCase()}</Rotulo>
+              <input id={chave} type="number" min="1" className={CAMPO}
+                     value={config[chave] ?? ''}
                      onChange={(e) => mudar(chave, e.target.value)} />
             </div>
           ))}
+        </Linha>
+        <div>
+          <CaixaDeMarcar id="headless" checked={!!config.MODO_HEADLESS}
+                         onChange={(e) => mudar('MODO_HEADLESS', e.target.checked)}>
+            Executar o Chrome em modo headless (sem interface gráfica)
+          </CaixaDeMarcar>
+          <p className={DICA}>
+            Mantenha LIGADO no servidor: sem isso o Chrome não abre e toda execução falha.
+          </p>
         </div>
-        <label className="checkbox">
-          <input type="checkbox" checked={!!config.MODO_HEADLESS}
-                 onChange={(e) => mudar('MODO_HEADLESS', e.target.checked)} />
-          Executar o Chrome em modo headless (sem interface gráfica)
-        </label>
-        <div className="dica">
-          Mantenha LIGADO no servidor: sem isso o Chrome não abre e toda execução falha.
-        </div>
-      </div>
+      </Cartao>
 
-      <button className="primario" onClick={salvar} disabled={salvando}>
-        {salvando ? 'Gravando…' : <><Save className="w-4 h-4" aria-hidden="true" />Gravar alterações no .env</>}
-      </button>
+      <div className="flex justify-end">
+        <Botao variante="primario" tamanho="lg" icone={Save} onClick={salvar}
+               disabled={salvando} className="w-full sm:w-auto">
+          {salvando ? 'Gravando…' : 'Gravar alterações no .env'}
+        </Botao>
+      </div>
     </>
   )
 }
