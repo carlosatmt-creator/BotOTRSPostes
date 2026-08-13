@@ -79,10 +79,10 @@ export function ehAdmin(sessao) {
  */
 export function subAbasVisiveis(sessao) {
   const todas = [
-    { id: 'parametros', rotulo: '🔧 Parâmetros do .env', soAdmin: true },
-    { id: 'cidades', rotulo: '🏙️ Cidades', soAdmin: false },
-    { id: 'notificacoes', rotulo: '📱 Notificações', soAdmin: false },
-    { id: 'usuarios', rotulo: '👥 Usuários', soAdmin: true },
+    { id: 'parametros', rotulo: 'Parâmetros do .env', soAdmin: true },
+    { id: 'cidades', rotulo: 'Cidades', soAdmin: false },
+    { id: 'notificacoes', rotulo: 'Notificações', soAdmin: false },
+    { id: 'usuarios', rotulo: 'Usuários', soAdmin: true },
   ]
   return todas.filter((a) => !a.soAdmin || ehAdmin(sessao))
 }

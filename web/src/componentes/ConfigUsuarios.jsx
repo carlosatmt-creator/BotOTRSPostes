@@ -1,7 +1,20 @@
 import { useCallback, useEffect, useState } from 'react'
 import { auth } from '../sessao.js'
+import { KeyRound, ShieldCheck, Trash2, User, UserPlus, Users } from 'lucide-react'
 
-const ROTULO_PAPEL = { admin: '👑 Administrador', operador: '👤 Usuário normal' }
+// Papel com ÍCONE: o administrador precisa saltar da lista, porque é a
+// conta que alcança o `.env` e a gestão de usuários.
+function Papel({ papel }) {
+  const admin = papel === 'admin'
+  const Icone = admin ? ShieldCheck : User
+  return (
+    <span className={`inline-flex items-center gap-1.5 ${admin
+      ? 'text-indigo-400 font-medium' : 'text-zinc-400'}`}>
+      <Icone className="w-3.5 h-3.5" aria-hidden="true" />
+      {admin ? 'Administrador' : 'Usuário normal'}
+    </span>
+  )
+}
 
 /**
  * Gestão de usuários — só o administrador chega aqui.
@@ -82,7 +95,7 @@ export default function ConfigUsuarios({ eu }) {
       {aviso && <div className="aviso ok">{aviso}</div>}
 
       <div className="cartao">
-        <h2>👥 Usuários</h2>
+        <h2 className="flex items-center gap-2"><Users className="w-4 h-4 text-indigo-400" aria-hidden="true" />Usuários</h2>
         <div className="rolagem">
           <table>
             <thead>
@@ -97,7 +110,7 @@ export default function ConfigUsuarios({ eu }) {
                     {u.usuario}
                     {u.usuario === eu?.usuario && <span className="selo"> você</span>}
                   </td>
-                  <td>{ROTULO_PAPEL[u.papel] || u.papel}</td>
+                  <td><Papel papel={u.papel} /></td>
                   <td className="numero">
                     {u.ultimo_acesso
                       ? new Date(u.ultimo_acesso).toLocaleString('pt-BR')
@@ -106,10 +119,10 @@ export default function ConfigUsuarios({ eu }) {
                   <td>
                     <div className="acoes">
                       <button className="secundario" onClick={() => redefinir(u)}>
-                        🔑 Trocar senha
+                        <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />Trocar senha
                       </button>
                       <button className="secundario perigo" onClick={() => excluir(u)}>
-                        🗑️ Excluir
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />Excluir
                       </button>
                     </div>
                   </td>
@@ -121,7 +134,7 @@ export default function ConfigUsuarios({ eu }) {
       </div>
 
       <div className="cartao">
-        <h2>➕ Novo usuário</h2>
+        <h2 className="flex items-center gap-2"><UserPlus className="w-4 h-4 text-indigo-400" aria-hidden="true" />Novo usuário</h2>
         <form onSubmit={criar}>
           <div className="linha">
             <div className="campo">
@@ -133,8 +146,8 @@ export default function ConfigUsuarios({ eu }) {
               <label htmlFor="novo-papel">Papel:</label>
               <select id="novo-papel" value={novoPapel}
                       onChange={(e) => definirNovoPapel(e.target.value)}>
-                <option value="operador">👤 Usuário normal</option>
-                <option value="admin">👑 Administrador</option>
+                <option value="operador">Usuário normal</option>
+                <option value="admin">Administrador</option>
               </select>
             </div>
           </div>

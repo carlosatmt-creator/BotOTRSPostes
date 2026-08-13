@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../api.js'
+import { AlertTriangle, Building2, Save } from 'lucide-react'
 
 export default function ConfigCidades() {
   const [porEmpresa, definirPorEmpresa] = useState({})
@@ -63,10 +64,10 @@ export default function ConfigCidades() {
     <>
       {erro && <div className="aviso erro">{erro}</div>}
       {ok && <div className="aviso ok">{ok}</div>}
-      {avisos.map((a, i) => <div className="aviso info" key={i}>⚠️ {a}</div>)}
+      {avisos.map((a, i) => <div className="aviso info flex items-start gap-2" key={i}><AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />{a}</div>)}
 
       <div className="cartao">
-        <h2>🏙️ Cidades por empresa</h2>
+        <h2 className="flex items-center gap-2"><Building2 className="w-4 h-4 text-indigo-400" aria-hidden="true" />Cidades por empresa</h2>
         <div className="dica" style={{ marginBottom: '.8rem' }}>
           Cada cidade precisa de uma <strong>regional</strong>, que decide para qual fila ROT o
           chamado filho vai. Regional sem fila mapeada faz a automação parar depois de criar o
@@ -121,7 +122,7 @@ export default function ConfigCidades() {
       </div>
 
       <button className="primario" onClick={salvar} disabled={salvando}>
-        {salvando ? 'Salvando…' : '💾 Salvar cidades'}
+        {salvando ? 'Salvando…' : <><Save className="w-4 h-4" aria-hidden="true" />Salvar cidades</>}
       </button>
     </>
   )

@@ -93,7 +93,7 @@ export default function Agendados({ aoMudar }) {
     // Checagem na tela, antes de chamar a API: o servidor também
     // recusa data no passado, mas dizer isso aqui é mais rápido e mais claro.
     if (novo <= new Date()) {
-      definirErro('⛔ A nova data/hora precisa ser no futuro.')
+      definirErro('A nova data/hora precisa ser no futuro.')
       return
     }
     await agir((id) => api.remarcar(id, novo.toISOString()), ag.id)

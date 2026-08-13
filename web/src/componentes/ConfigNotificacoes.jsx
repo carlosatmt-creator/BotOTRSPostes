@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../api.js'
+import { ClipboardList, Map, Save, Search, User, Building2 } from 'lucide-react'
 
 export default function ConfigNotificacoes() {
   const [notif, definirNotif] = useState(null)
@@ -122,7 +123,7 @@ export default function ConfigNotificacoes() {
       </div>
 
       <div className="cartao">
-        <h2>👤 Supervisores</h2>
+        <h2 className="flex items-center gap-2"><User className="w-4 h-4 text-indigo-400" aria-hidden="true" />Supervisores</h2>
         <div className="dica" style={{ marginBottom: '.6rem' }}>
           O número precisa do código do país: <strong>55</strong> + DDD + número
           (ex.: 5534912345678). Desmarcar <em>Ativo</em> suspende as notificações da pessoa
@@ -168,7 +169,7 @@ export default function ConfigNotificacoes() {
       )}
 
       <div className="cartao">
-        <h2>🗺️ Supervisor de cada regional</h2>
+        <h2 className="flex items-center gap-2"><Map className="w-4 h-4 text-indigo-400" aria-hidden="true" />Supervisor de cada regional</h2>
         <div className="dica" style={{ marginBottom: '.6rem' }}>
           Vale para todas as cidades da regional, exceto as listadas como exceção abaixo.
         </div>
@@ -194,7 +195,7 @@ export default function ConfigNotificacoes() {
       </div>
 
       <div className="cartao">
-        <h2>🏙️ Exceções por cidade</h2>
+        <h2 className="flex items-center gap-2"><Building2 className="w-4 h-4 text-indigo-400" aria-hidden="true" />Exceções por cidade</h2>
         <div className="dica" style={{ marginBottom: '.6rem' }}>
           Para quando uma regional é dividida entre supervisores — é o caso de
           <strong> Noroeste de Minas</strong>. O que estiver aqui tem prioridade sobre a regional.
@@ -235,7 +236,7 @@ export default function ConfigNotificacoes() {
       </div>
 
       <div className="cartao">
-        <h2>📋 Cópia fixa</h2>
+        <h2 className="flex items-center gap-2"><ClipboardList className="w-4 h-4 text-indigo-400" aria-hidden="true" />Cópia fixa</h2>
         <label className="checkbox">
           <input type="checkbox" checked={!!notif.copia_fixa?.ativo}
                  onChange={(e) => mudarCopia('ativo', e.target.checked)} />
@@ -259,11 +260,11 @@ export default function ConfigNotificacoes() {
       </div>
 
       <button className="primario" onClick={salvar} disabled={salvando}>
-        {salvando ? 'Salvando…' : '💾 Salvar notificações'}
+        {salvando ? 'Salvando…' : <><Save className="w-4 h-4" aria-hidden="true" />Salvar notificações</>}
       </button>
 
       <div className="cartao" style={{ marginTop: '1rem' }}>
-        <h2>🔎 Quem receberia?</h2>
+        <h2 className="flex items-center gap-2"><Search className="w-4 h-4 text-indigo-400" aria-hidden="true" />Quem receberia?</h2>
         <div className="dica" style={{ marginBottom: '.6rem' }}>
           Confere a configuração <strong>salva</strong> — salve antes para testar o que acabou de mudar.
         </div>

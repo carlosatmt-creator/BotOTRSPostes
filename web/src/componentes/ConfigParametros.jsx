@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api.js'
+import { Hourglass, KeyRound, Lock, Save, ShieldAlert } from 'lucide-react'
 
 const NUMERICOS = ['TIMEOUT_PADRAO', 'TIMEOUT_LOGIN', 'TIMEOUT_NAVEGACAO',
                    'NUMERO_TENTATIVAS', 'DELAY_ENTRE_TENTATIVAS']
@@ -62,17 +63,17 @@ export default function ConfigParametros({ senhaEmTextoPuro, aoProteger }) {
 
       {senhaEmTextoPuro && (
         <div className="aviso info">
-          🔓 <strong>A senha deste painel está guardada em texto puro no `.env`.</strong> Quem
+          <ShieldAlert className="w-4 h-4 inline shrink-0 mr-1.5" aria-hidden="true" /><strong>A senha deste painel está guardada em texto puro no `.env`.</strong> Quem
           tiver acesso ao servidor (ou a um backup do arquivo) consegue lê-la. Converter para
           hash não muda a senha que você digita.
           <div style={{ marginTop: '.6rem' }}>
-            <button className="secundario" onClick={proteger}>🔐 Proteger a senha atual com hash</button>
+            <button className="secundario" onClick={proteger} className="secundario"><KeyRound className="w-4 h-4" aria-hidden="true" />Proteger a senha atual com hash</button>
           </div>
         </div>
       )}
 
       <div className="cartao">
-        <h2>🔐 Credenciais do OTRS</h2>
+        <h2 className="flex items-center gap-2"><Lock className="w-4 h-4 text-indigo-400" aria-hidden="true" />Credenciais do OTRS</h2>
         <div className="campo">
           <label htmlFor="usuario">Usuário:</label>
           <input id="usuario" value={config.USUARIO || ''}
@@ -96,7 +97,7 @@ export default function ConfigParametros({ senhaEmTextoPuro, aoProteger }) {
       </div>
 
       <div className="cartao">
-        <h2>⏳ Controle de fluxo e timeouts</h2>
+        <h2 className="flex items-center gap-2"><Hourglass className="w-4 h-4 text-indigo-400" aria-hidden="true" />Controle de fluxo e timeouts</h2>
         <div className="linha">
           {NUMERICOS.map((chave) => (
             <div className="campo" key={chave}>
@@ -117,7 +118,7 @@ export default function ConfigParametros({ senhaEmTextoPuro, aoProteger }) {
       </div>
 
       <button className="primario" onClick={salvar} disabled={salvando}>
-        {salvando ? 'Gravando…' : '💾 Gravar alterações no .env'}
+        {salvando ? 'Gravando…' : <><Save className="w-4 h-4" aria-hidden="true" />Gravar alterações no .env</>}
       </button>
     </>
   )

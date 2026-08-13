@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api.js'
+import { AlertCircle } from 'lucide-react'
+import { Aviso, Cartao, Vazio } from '../ui.jsx'
 
 /**
  * Renderiza o subconjunto de Markdown que o CHANGELOG usa, como elementos
@@ -81,8 +83,33 @@ export default function Changelog() {
       .catch((e) => definirErro(e.message))
   }, [])
 
-  if (erro) return <div className="aviso erro">Não consegui ler o changelog: {erro}</div>
-  if (texto === null) return <div className="vazio">Carregando…</div>
+  if (erro) {
+    return (
+      <Aviso tom="erro" icone={AlertCircle}>Não consegui ler o changelog: {erro}</Aviso>
+    )
+  }
+  if (texto === null) return <Vazio>Carregando…</Vazio>
 
-  return <div className="cartao markdown">{renderizar(texto)}</div>
+  /* O markdown é convertido por `renderizar()` em elementos SEM classe — daí o
+     estilo vir daqui, por seletor de descendente. Escrever classe em cada tag
+     obrigaria a passar um mapa de estilos por toda a função de conversão. */
+  return (
+    <Cartao className="max-w-none
+      [&_h2]:text-lg [&_h2]:font-bold [&_h2]:text-zinc-100 [&_h2]:mt-6 [&_h2]:mb-2
+      [&_h2]:pb-2 [&_h2]:border-b [&_h2]:border-zinc-800 [&_h2:first-child]:mt-0
+      [&_h3]:text-sm [&_h3]:font-semibold [&_h3]:text-indigo-400 [&_h3]:mt-4 [&_h3]:mb-1.5
+      [&_h4]:text-sm [&_h4]:font-semibold [&_h4]:text-zinc-200 [&_h4]:mt-3
+      [&_p]:text-sm [&_p]:text-zinc-300 [&_p]:leading-relaxed [&_p]:mb-2
+      [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:space-y-1 [&_ul]:mb-3
+      [&_li]:text-sm [&_li]:text-zinc-300 [&_li]:leading-relaxed
+      [&_strong]:text-zinc-100 [&_strong]:font-semibold
+      [&_code]:font-mono [&_code]:text-xs [&_code]:bg-zinc-950 [&_code]:border
+      [&_code]:border-zinc-800 [&_code]:rounded [&_code]:px-1.5 [&_code]:py-0.5
+      [&_code]:text-indigo-300
+      [&_a]:text-indigo-400 [&_a]:underline [&_a]:underline-offset-2
+      [&_blockquote]:border-l-2 [&_blockquote]:border-indigo-500/40
+      [&_blockquote]:pl-3 [&_blockquote]:text-zinc-400 [&_blockquote]:italic">
+      {renderizar(texto)}
+    </Cartao>
+  )
 }

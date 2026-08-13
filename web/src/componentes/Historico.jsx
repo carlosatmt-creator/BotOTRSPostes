@@ -39,7 +39,7 @@ function Metrica({ cor, icone: Icone, rotulo, valor }) {
  * Coluna "Avisado?": resultado da notificação por WhatsApp daquele chamado.
  *
  * Célula vazia (—) significa que não foi pedido aviso, não que falhou — a
- * diferença importa: um traço não é problema, um ❌ é.
+ * diferença importa: um traço não é problema, um selo vermelho é.
  */
 function SeloAviso({ resumo }) {
   if (!resumo) return <span className="text-zinc-600">—</span>
