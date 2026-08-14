@@ -126,19 +126,27 @@ export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }
     if (!escolhidos.length) return
     definirEnviandoAnexo(true)
     definirErros([])
-    try {
-      // Sobe assim que a pessoa escolhe: quando o formulário for enviado, só
-      // os ids viajam, em JSON limpo.
-      const enviados = await Promise.all(escolhidos.map(async (a) => ({
-        nome: a.name, ...(await api.enviarAnexo(a)),
+    // `allSettled`, não `all`: com vários arquivos escolhidos de uma vez, um
+    // só que falhe (extensão recusada, upload interrompido) não pode jogar
+    // fora os que JÁ subiram — eles ficaram gravados em `temp_uploads/` no
+    // servidor, e com `Promise.all` o catch descartava os ids de todos,
+    // inclusive dos que deram certo. A pessoa via "falhou" e reenviava os
+    // mesmos arquivos de novo, duplicando o que já tinha ido.
+    const resultados = await Promise.allSettled(escolhidos.map(async (a) => ({
+      nome: a.name, ...(await api.enviarAnexo(a)),
+    })))
+    const enviados = resultados
+      .filter((r) => r.status === 'fulfilled')
+      .map((r) => r.value)
+    const falhas = resultados.filter((r) => r.status === 'rejected')
+    if (enviados.length) definirArquivos((atuais) => [...atuais, ...enviados])
+    if (falhas.length) {
+      definirErros(falhas.map((f) => ({
+        campo: 'anexos', mensagem: `Falha ao enviar anexo: ${f.reason.message}`,
       })))
-      definirArquivos((atuais) => [...atuais, ...enviados])
-    } catch (e) {
-      definirErros([{ campo: 'anexos', mensagem: `Falha ao enviar anexo: ${e.message}` }])
-    } finally {
-      definirEnviandoAnexo(false)
-      evento.target.value = ''
     }
+    definirEnviandoAnexo(false)
+    evento.target.value = ''
   }
 
   function limpar() {
@@ -150,7 +158,7 @@ export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }
 
   async function enviar() {
     const problemas = validarDetalhado(tipoServico, {
-      cidade, assunto, localizacao, agendar, dataAg, horaAg,
+      cidade, assunto, localizacao, agendar, dataAg, horaAg, qtdPostes, qtdNaoInformada,
     })
     if (problemas.length) {
       definirErros(problemas)
@@ -282,7 +290,7 @@ export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }
             <div>
               <Rotulo htmlFor="qtd">Quantidade de postes</Rotulo>
               <input id="qtd" type="number" min="1" className={CAMPO} value={qtdPostes}
-                     disabled={qtdNaoInformada}
+                     disabled={qtdNaoInformada} {...comErro('qtd')}
                      onChange={(e) => definirQtdPostes(e.target.value)} />
             </div>
             <CaixaDeMarcar id="qtd-nao-informada" checked={qtdNaoInformada}

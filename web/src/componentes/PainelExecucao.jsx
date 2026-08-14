@@ -55,24 +55,39 @@ export default function PainelExecucao({ id, aoFechar }) {
   useEffect(() => {
     let vivo = true
     let timer
+    let falhasSeguidas = 0
 
     async function consultar() {
       try {
         const novo = await api.execucao(id)
         if (!vivo) return
+        falhasSeguidas = 0
         definirEstado(novo)
+        // Uma consulta que deu certo apaga o erro de uma falha anterior — sem
+        // isto a tela ficava presa no aviso de erro para sempre, mesmo depois
+        // da rede voltar e o polling seguir normalmente.
+        definirErro(null)
         // Para de consultar quando termina: manter o timer rodando gastaria
         // requisição para sempre numa aba esquecida aberta.
         if (!novo.terminou) timer = setTimeout(consultar, 2000)
       } catch (e) {
-        if (vivo) definirErro(e.message)
+        if (!vivo) return
+        falhasSeguidas += 1
+        definirErro(e.message)
+        // O robô roda no executor, num processo à parte — uma falha de rede
+        // aqui não significa que ele parou. Desistir de primeira faria a tela
+        // dizer "falhou" para sempre enquanto o chamado continua sendo criado
+        // do mesmo jeito. Por isso insiste um pouco antes de desistir de vez.
+        if (falhasSeguidas < 5) timer = setTimeout(consultar, 2000)
       }
     }
     consultar()
     return () => { vivo = false; clearTimeout(timer) }
   }, [id])
 
-  if (erro) {
+  // Erro SEM nenhum estado conhecido ainda (a primeira consulta falhou, ou as
+  // tentativas seguintes se esgotaram): não há nada além do erro para mostrar.
+  if (erro && !estado) {
     return (
       <Aviso tom="erro" icone={AlertCircle}>
         Não consegui acompanhar a execução: {erro}
@@ -87,6 +102,15 @@ export default function PainelExecucao({ id, aoFechar }) {
 
   return (
     <section className="bg-zinc-900 border border-indigo-500/30 rounded-xl p-5 space-y-3">
+      {/* Erro COM um estado já conhecido: mantém a última tela vista (fila,
+          progresso, resultado) em vez de trocá-la por um card de erro — o
+          robô continua rodando no executor, então sumir com o que já se sabe
+          seria uma informação a menos, não a mais. */}
+      {erro && (
+        <Aviso tom="erro" icone={AlertCircle}>
+          Não consegui atualizar agora ({erro}). Continuando a tentar…
+        </Aviso>
+      )}
       <div className="flex items-center justify-between gap-3 border-b border-zinc-800/80 pb-3">
         <div className="flex items-center gap-2">
           <Bot className="w-4 h-4 text-indigo-400" aria-hidden="true" />

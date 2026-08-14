@@ -65,11 +65,18 @@ export default function Agendados({ aoMudar }) {
   // digitou seria desfeito a cada recarga da lista.
   useEffect(() => {
     definirEdicao((atual) => {
-      const novo = { ...atual }
+      // Só cria um objeto novo se ALGUMA entrada realmente mudar. Devolver
+      // `{ ...atual }` incondicionalmente (mesmo sem nenhuma atribuição no
+      // laço) cria uma referência nova a cada recarga da lista — e como
+      // `carregar()` roda depois de toda ação (agir(), remarcar, cancelar),
+      // isso re-renderizava a tela inteira mesmo quando nenhum agendamento
+      // tinha campo de edição pendente para atualizar.
+      let novo = atual
       for (const ag of lista) {
         const dia = ag.executar_em.slice(0, 10)
         const hora = ag.executar_em.slice(11, 16)
         if (!novo[ag.id] || novo[ag.id].origem !== ag.executar_em) {
+          if (novo === atual) novo = { ...atual }
           novo[ag.id] = { dia, hora, origem: ag.executar_em }
         }
       }

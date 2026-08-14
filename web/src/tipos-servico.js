@@ -64,8 +64,14 @@ export function perfilDoTipo(tipo) {
  * leitor de tela ouve "escolha a cidade" e tem que caçar qual dos 15 campos
  * é. A lista de texto puro continua disponível em `validarFormulario()`.
  *
- * A quantidade de postes NÃO é checada aqui de propósito: nos tipos que não a
- * têm ela nem é enviada, e nos que têm o próprio input já limita a números.
+ * A quantidade de postes só é cobrada nos tipos que a têm, quando o operador
+ * não marcou "não informada" — aí ficar em branco é o esperado. O input já é
+ * `type="number" min="1"`, mas isso só restringe o que dá para DIGITAR, não
+ * impede o campo de ficar vazio (um Backspace apaga o "1" inicial); sem esta
+ * checagem, um campo esvaziado virava uma string vazia mandada como
+ * quantidade, sem nenhum aviso na tela. `campos.qtdPostes` só é olhado
+ * quando o chamador de fato manda o campo — chamadas antigas que não sabem
+ * de quantidade (como os testes deste arquivo) continuam sem essa checagem.
  */
 export function validarDetalhado(tipo, campos) {
   const perfil = perfilDoTipo(tipo)
@@ -77,6 +83,14 @@ export function validarDetalhado(tipo, campos) {
   }
   if (!(campos.localizacao || '').trim()) {
     problemas.push({ campo: 'local', mensagem: 'Localização é obrigatória.' })
+  }
+
+  if (perfil.temQtdPostes && !campos.qtdNaoInformada && campos.qtdPostes !== undefined) {
+    const n = Number(campos.qtdPostes)
+    if (!campos.qtdPostes || !Number.isInteger(n) || n < 1) {
+      problemas.push({ campo: 'qtd',
+                       mensagem: 'Informe a quantidade de postes (ou marque "não informada").' })
+    }
   }
 
   // Só faz sentido cobrar agendamento de quem pode agendar: a notificação vai
