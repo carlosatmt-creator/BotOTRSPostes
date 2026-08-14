@@ -7,6 +7,7 @@ que a criação da tabela nova não estraga um banco que já tem dados.
 import json
 import os
 import sqlite3
+import threading
 from datetime import timedelta
 
 import pytest
@@ -386,3 +387,74 @@ def test_nao_antecipa_o_que_ja_terminou(core, dados_validos):
     ag_id, _ = _cria(core, dados_validos)
     core.cancelar_agendamento(ag_id)
     assert core.antecipar_agendamento(ag_id) is False
+
+
+# --------------------------------------------------------------------------
+# Origem: "agendado" x "imediato" (não é fila separada — ver core/banco.py)
+# --------------------------------------------------------------------------
+def test_criar_agendamento_direto_nao_marca_origem_imediata(core, dados_validos):
+    """Só `enfileirar_execucao()` marca 'imediato'; agendamento comum fica sem
+    marca — é o que os registros de sempre (D-1 da obra) são."""
+    ag_id, _ = _cria(core, dados_validos)
+    assert core.obter_agendamento(ag_id)["origem"] != core.AG_ORIGEM_IMEDIATO
+
+
+def test_enfileirar_execucao_marca_origem_imediata(core, dados_validos):
+    """A fila NÃO é uma estrutura nova: é o mesmo agendamento, só com a marca
+    de origem diferente — é o que faz a tela distinguir 'criar agora' de
+    'agendado para depois' sem duas tabelas.
+    """
+    ag_id = core.enfileirar_execucao(dados_validos, [], False, dados_validos["data"])
+    ag = core.obter_agendamento(ag_id)
+
+    assert ag["origem"] == core.AG_ORIGEM_IMEDIATO
+    assert ag["status"] == core.AG_PENDENTE, "só entra na fila; quem executa é o executor"
+    # `executar_em` = agora, então o executor pega no próximo ciclo, junto com
+    # o que venceu por atraso comum — é a mesma fila, o mesmo mecanismo.
+    executar, _ = core.agendamentos_a_executar()
+    assert ag_id in [a["id"] for a in executar]
+
+
+# --------------------------------------------------------------------------
+# Corrida entre cancelamento e reivindicação
+# --------------------------------------------------------------------------
+def test_cancelar_e_reivindicar_ao_mesmo_tempo_so_um_vence(core, dados_validos, anexo, anexos_dir):
+    """O mesmo cuidado de `test_duas_threads_no_mesmo_agendamento_abrem_um_chamado_so`
+    (test_executor.py), só que para a OUTRA corrida possível: o operador clica
+    "cancelar" na tela no instante em que o executor reivindica o mesmo
+    agendamento para abrir o chamado.
+
+    As duas operações são `UPDATE ... WHERE status IN (...)` atômicos, então o
+    SQLite serializa: uma delas tem que valer e a outra tem que falhar — nunca
+    as duas, e nunca nenhuma. Um resultado misto (cancelado E executando, ou
+    nenhum dos dois) seria o mesmo tipo de bug que a reivindicação atômica
+    existe para evitar do lado da criação duplicada.
+    """
+    ag_id, _ = _cria(core, dados_validos, anexos=[anexo])
+    guardado = os.path.join(anexos_dir, "foto_local.png")
+
+    resultados = {}
+
+    def _cancelar():
+        resultados["cancelou"] = core.cancelar_agendamento(ag_id)
+
+    def _reivindicar():
+        resultados["reivindicou"] = core.reivindicar_agendamento(ag_id)
+
+    threads = [threading.Thread(target=_cancelar), threading.Thread(target=_reivindicar)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert resultados["cancelou"] != resultados["reivindicou"], \
+        f"exatamente um dos dois tinha que vencer, veio {resultados}"
+
+    status_final = core.obter_agendamento(ag_id)["status"]
+    if resultados["cancelou"]:
+        assert status_final == core.AG_CANCELADO
+        assert not os.path.exists(guardado), "cancelamento que venceu tem que limpar o anexo"
+    else:
+        assert status_final == core.AG_EXECUTANDO
+        assert os.path.isfile(guardado), \
+            "reivindicação que venceu não pode perder o anexo que o robô ainda vai usar"
