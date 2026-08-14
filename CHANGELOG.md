@@ -5,6 +5,22 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [Não lançado] — 2026-08-13 — auditoria de bugs (backend, RPA, frontend)
+
+### Corrigido
+- **Path traversal na rota da SPA** (`web_server.py`): `..`/`%2e%2e` na URL podia escapar de `web/dist/` e ler qualquer arquivo legível pelo processo, inclusive o `.env` com as credenciais do OTRS. Contido com `realpath` + checagem de que o resultado continua dentro do diretório do bundle.
+- **Corrida no contador de tentativas de login** (`core/usuarios.py`): duas requisições concorrentes com senha errada liam o mesmo valor de `tentativas` e uma escrita perdia o incremento da outra, alargando a janela de força bruta. Passou a incrementar em SQL, atômico.
+- **Agendamento podia ficar preso em "executando" para sempre** (`core/executor.py`): uma exceção entre reivindicar o agendamento e abrir o navegador escapava sem tratamento, travando o registro (só um restart destravava) e abortando o processamento dos demais agendamentos da mesma rodada.
+- **Processo do Chrome/chromedriver virava zumbi** (`core/robo.py`) quando a configuração de timeout falhava logo após abrir o navegador — a exceção subia antes de `self.driver` ser atribuído, e ninguém mais tinha a referência para encerrar o processo.
+- **O painel de execução travava em erro para sempre** (`PainelExecucao.jsx`): um único soluço de rede no polling parava de tentar de novo e trocava a tela por um card de falha permanente, mesmo com o robô ainda rodando em background.
+- **Upload de múltiplos anexos descartava os que já tinham subido** (`Formulario.jsx`) quando um deles falhava — arriscando duplicar anexo no reenvio.
+- Mais 9 correções pontuais: leak de conexão SQLite se a criação/migração de tabela falhar (`core/banco.py`, `core/usuarios.py`), `.env` e o lockout do painel truncados por um crash no meio da escrita (`core/config.py`, `core/seguranca.py`), `AttributeError` num campo `None` explícito (`core/validacao.py`), timeout de login caindo no erro genérico em vez da mensagem específica (`core/robo.py`), uma falha isolada num agendamento não abortar mais o ciclo inteiro do executor (`core/executor.py`), quantidade de postes vazia não validada (`tipos-servico.js`), e um re-render desnecessário na lista de agendados (`Agendados.jsx`).
+
+### Notas técnicas
+- Auditoria em 4 frentes (backend/arquitetura, RPA/Selenium, frontend, QA) rodada em paralelo, cada correção revisada por um segundo agente antes de aplicada — nenhuma exigiu quebrar as regras de arquitetura do projeto (API não abre navegador, sem Alembic/WAL, dois segredos separados etc.).
+- 2 testes novos de concorrência real em `tests/test_agendamentos.py` (origem "imediato" da fila; corrida cancelar × reivindicar), sem alterar código de produção.
+- Sem bump de versão de propósito: são correções sobre a v1.48.2, não uma versão nova lançada.
+
 ## [1.48.2] — 2026-08-13 — acessibilidade do Formulário e do Histórico
 
 ### Corrigido
