@@ -496,16 +496,30 @@ class OTRSRobot:
             logger.info(f"Google Chrome ausente; usando Chromium do sistema: {navegador}")
             options.binary_location = navegador
         driver = webdriver.Chrome(service=Service(obter_caminho_chromedriver()), options=options)
-        # Sem isto, `driver.get()` não tem teto: rede que trava (NAT engolindo
-        # pacote, OTRS sem responder) prende a chamada por tempo indefinido, sem
-        # levantar exceção — e nenhum `WebDriverWait` ao redor chega a rodar,
-        # porque o comando síncrono nunca retorna. Isso é diferente do heartbeat
-        # do executor (`core/executor.py`), que só CONSTATA o travamento depois
-        # de minutos parado; aqui o Selenium é quem aborta, a tempo do `finally`
-        # de `executar()` fazer logout e liberar a trava, em vez de deixar uma
-        # sessão pendurada no OTRS (que tem limite de sessões por usuário).
-        driver.set_page_load_timeout(int(self.config.get("TIMEOUT_PAGE_LOAD", "60")))
-        driver.set_script_timeout(int(self.config.get("TIMEOUT_SCRIPT", "30")))
+        try:
+            # Sem isto, `driver.get()` não tem teto: rede que trava (NAT engolindo
+            # pacote, OTRS sem responder) prende a chamada por tempo indefinido, sem
+            # levantar exceção — e nenhum `WebDriverWait` ao redor chega a rodar,
+            # porque o comando síncrono nunca retorna. Isso é diferente do heartbeat
+            # do executor (`core/executor.py`), que só CONSTATA o travamento depois
+            # de minutos parado; aqui o Selenium é quem aborta, a tempo do `finally`
+            # de `executar()` fazer logout e liberar a trava, em vez de deixar uma
+            # sessão pendurada no OTRS (que tem limite de sessões por usuário).
+            driver.set_page_load_timeout(int(self.config.get("TIMEOUT_PAGE_LOAD", "60")))
+            driver.set_script_timeout(int(self.config.get("TIMEOUT_SCRIPT", "30")))
+        except Exception:
+            # O processo do Chrome/chromedriver já foi criado neste ponto. Se a
+            # configuração dos timeouts falhar (ex.: TIMEOUT_PAGE_LOAD inválido
+            # no .env), `_criar_driver` levanta ANTES de devolver `driver` para
+            # quem chamou — e como a atribuição a `self.driver` só acontece
+            # depois do `return`, ela nunca chega a ocorrer. Sem este `quit()`
+            # aqui, esse processo fica órfão: ninguém mais tem a referência para
+            # encerrá-lo, e ele vira zumbi até o container reiniciar.
+            try:
+                driver.quit()
+            except Exception:
+                pass
+            raise
         return driver
 
     def _fazer_login(self, wait_login, url_sistema, usuario, senha):
@@ -702,14 +716,14 @@ class OTRSRobot:
             
             # --- A. LOGIN ---
             self.log_status(f"🔐 Acessando {url_sistema}...")
-            self.driver.get(url_sistema)
-            
             try:
-                wait_login.until(EC.presence_of_element_located((By.CSS_SELECTOR, "#User"))).send_keys(usuario)
-                self.driver.find_element(By.CSS_SELECTOR, "#Password").send_keys(senha)
-                self.driver.find_element(By.CSS_SELECTOR, "#LoginButton").click()
-                wait_login.until(EC.presence_of_element_located((By.CSS_SELECTOR, "#nav-Tickets")))
-                self.base_index = self.driver.current_url.split("?")[0]
+                # Via `_fazer_login()` (e não inline) de propósito: o `driver.get()`
+                # precisa estar DENTRO do try/except de TimeoutException, senão um
+                # timeout logo na carga da página de login (rede lenta, OTRS fora do
+                # ar) escapava para o catch-all genérico lá embaixo e virava "Erro
+                # crítico" em vez da mensagem específica de login - a mesma que
+                # `consultar_status_chamados()` já usa passando por este helper.
+                self._fazer_login(wait_login, url_sistema, usuario, senha)
                 self.log_status("✅ Login efetuado com sucesso!")
             except TimeoutException:
                 self.log_status("❌ Falha no Login. Verifique as credenciais.")

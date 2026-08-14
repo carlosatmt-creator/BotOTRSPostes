@@ -52,32 +52,46 @@ def executar_agendamento(config, ag, status_cb=None):
         avisar("⏭️ Já foi reivindicado por outra execução; ignorando.")
         return False, None, None
 
-    dados = json.loads(ag["dados_json"])
-    dados["arquivos"] = [c for c in json.loads(ag.get("arquivos_json") or "[]") if os.path.isfile(c)]
+    # Da reivindicação até a trava, tudo dentro de um try/except: qualquer
+    # coisa inesperada aqui (JSON corrompido no banco, erro de I/O ao reler
+    # cidades.json, falha ao consultar a trava) tem que terminar o
+    # agendamento como AG_ERRO, nunca escapar como exceção. Sem este cercado,
+    # o agendamento já reivindicado ficava preso em "executando" para sempre
+    # (só `destravar_execucoes_interrompidas()` no arranque desprendia), e a
+    # exceção subia até `_ciclo_executor`, abortando o `for` e pulando os
+    # OUTROS agendamentos vencidos desta mesma rodada.
+    try:
+        dados = json.loads(ag["dados_json"])
+        dados["arquivos"] = [c for c in json.loads(ag.get("arquivos_json") or "[]") if os.path.isfile(c)]
 
-    faltando = len(json.loads(ag.get("arquivos_json") or "[]")) - len(dados["arquivos"])
-    if faltando:
-        # Não aborta: chamado sem foto ainda é melhor que chamado nenhum, mas
-        # tem que ficar registrado - a equipe de campo depende da localização.
-        avisar(f"⚠️ {faltando} anexo(s) do agendamento não estão mais em disco; seguindo sem eles.")
+        faltando = len(json.loads(ag.get("arquivos_json") or "[]")) - len(dados["arquivos"])
+        if faltando:
+            # Não aborta: chamado sem foto ainda é melhor que chamado nenhum, mas
+            # tem que ficar registrado - a equipe de campo depende da localização.
+            avisar(f"⚠️ {faltando} anexo(s) do agendamento não estão mais em disco; seguindo sem eles.")
 
-    # Revalida AGORA, não só na hora de agendar: entre o cadastro e a execução
-    # a cidade pode ter sido removida do cidades.json pela aba Configurações, e
-    # aí o chamado iria para a fila errada (ou falharia no meio do caminho).
-    #
-    # E antes de validar, relê o cidades.json se OUTRO processo o alterou: quem
-    # grava pela aba Configurações é o container da API, e sem isto o executor
-    # continuaria com o mapa do próprio arranque — recusando uma cidade que já
-    # tinha sido cadastrada, sem qualquer jeito de o operador corrigir sozinho.
-    recarregar_cidades_se_mudou()
-    erros = validar_dados(dados)
-    if erros:
-        msg = "; ".join(erros)
-        avisar(f"❌ Validação falhou na hora de executar: {msg}")
-        _finalizar_agendamento(ag["id"], AG_ERRO, erro=f"Validação: {msg}")
+        # Revalida AGORA, não só na hora de agendar: entre o cadastro e a execução
+        # a cidade pode ter sido removida do cidades.json pela aba Configurações, e
+        # aí o chamado iria para a fila errada (ou falharia no meio do caminho).
+        #
+        # E antes de validar, relê o cidades.json se OUTRO processo o alterou: quem
+        # grava pela aba Configurações é o container da API, e sem isto o executor
+        # continuaria com o mapa do próprio arranque — recusando uma cidade que já
+        # tinha sido cadastrada, sem qualquer jeito de o operador corrigir sozinho.
+        recarregar_cidades_se_mudou()
+        erros = validar_dados(dados)
+        if erros:
+            msg = "; ".join(erros)
+            avisar(f"❌ Validação falhou na hora de executar: {msg}")
+            _finalizar_agendamento(ag["id"], AG_ERRO, erro=f"Validação: {msg}")
+            return False, None, None
+
+        lock_obtido, dono = adquirir_lock_automacao(quem=f"agendamento #{ag['id']}")
+    except Exception as e:
+        logger.exception(f"[agendamento #{ag['id']}] erro inesperado antes de abrir o navegador")
+        _finalizar_agendamento(ag["id"], AG_ERRO, erro=f"{type(e).__name__}: {e}")
         return False, None, None
 
-    lock_obtido, dono = adquirir_lock_automacao(quem=f"agendamento #{ag['id']}")
     if not lock_obtido:
         # Não é erro: outra automação está rodando. Fica pendente e tenta
         # de novo no próximo ciclo - marcar como erro aqui perderia o chamado.
@@ -147,26 +161,42 @@ def _ciclo_executor(config):
     """Um passo: manda para revisão o que expirou e executa o que está na hora."""
     executar, revisar = agendamentos_a_executar()
 
+    # Cada agendamento isolado no seu próprio try/except: uma falha ao marcar
+    # UM para revisão (ou ao executar UM) não pode abortar o `for` e deixar os
+    # DEMAIS desta mesma rodada sem tratamento nenhum - o de criar chamado
+    # (`executar`) é o que mais importa, e ele nem seria alcançado se o `for`
+    # de `revisar`, que roda antes, quebrasse no meio.
     for ag in revisar:
-        marcar_para_revisao(
-            ag["id"],
-            f"Venceu em {ag['executar_em']} e a obra ({ag.get('data_obra')}) já passou.",
-        )
+        try:
+            marcar_para_revisao(
+                ag["id"],
+                f"Venceu em {ag['executar_em']} e a obra ({ag.get('data_obra')}) já passou.",
+            )
+        except Exception:
+            logger.exception(f"[executor] erro ao marcar agendamento #{ag.get('id')} para revisão; seguindo.")
 
     for ag in executar:
-        previsto = datetime.fromisoformat(ag["executar_em"])
-        inicio = agora_br()
-        atraso_min = int((inicio - previsto).total_seconds() // 60)
-        sucesso, pai, filho = executar_agendamento(config, ag)
-        # Log de auditoria numa linha só: previsto, real, atraso e desfecho.
-        # É por aqui que se investiga um agendamento que não saiu como esperado.
-        atual = obter_agendamento(ag["id"]) or {}
-        resultado = "OK" if sucesso else f"FALHOU ({atual.get('ultimo_erro') or 'adiado'})"
-        logger.info(
-            f"[executor] agendamento #{ag['id']} | previsto {previsto.strftime('%d/%m/%Y %H:%M')} "
-            f"| real {inicio.strftime('%d/%m/%Y %H:%M')} | atraso {atraso_min}min "
-            f"| resultado {resultado} | pai {pai or '-'} | filho {filho or '-'}"
-        )
+        try:
+            previsto = datetime.fromisoformat(ag["executar_em"])
+            inicio = agora_br()
+            atraso_min = int((inicio - previsto).total_seconds() // 60)
+            sucesso, pai, filho = executar_agendamento(config, ag)
+            # Log de auditoria numa linha só: previsto, real, atraso e desfecho.
+            # É por aqui que se investiga um agendamento que não saiu como esperado.
+            atual = obter_agendamento(ag["id"]) or {}
+            resultado = "OK" if sucesso else f"FALHOU ({atual.get('ultimo_erro') or 'adiado'})"
+            logger.info(
+                f"[executor] agendamento #{ag['id']} | previsto {previsto.strftime('%d/%m/%Y %H:%M')} "
+                f"| real {inicio.strftime('%d/%m/%Y %H:%M')} | atraso {atraso_min}min "
+                f"| resultado {resultado} | pai {pai or '-'} | filho {filho or '-'}"
+            )
+        except Exception:
+            # `executar_agendamento` já trata os próprios erros e devolve status;
+            # chegar uma exceção até aqui é o inesperado (ex.: `executar_em`
+            # malformado, banco indisponível no `obter_agendamento` de auditoria).
+            # Logar e seguir para o próximo agendamento da fila, não derrubar o
+            # ciclo inteiro.
+            logger.exception(f"[executor] erro inesperado processando agendamento #{ag.get('id')}; seguindo para o próximo.")
     return len(executar), len(revisar)
 
 # --- ATUALIZAÇÃO PERIÓDICA DO STATUS DOS CHAMADOS ---
