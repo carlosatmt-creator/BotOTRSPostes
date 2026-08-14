@@ -167,8 +167,15 @@ def _ler_lockout():
         return {"tentativas": 0, "bloqueado_ate": None}
 
 def _salvar_lockout(estado):
-    with open(LOCKOUT_FILE, "w", encoding="utf-8") as f:
+    # `os.replace` em vez de truncar `LOCKOUT_FILE` direto: um crash entre o
+    # open("w") e o dump antigo deixava o arquivo vazio, e `_ler_lockout` já
+    # trata "vazio/corrompido" como "sem bloqueio" - destravaria o painel
+    # sozinho bem no meio de um ataque de força bruta. Grava num temporário e
+    # troca de uma vez; mesmo padrão do `ConfigManager.save()`.
+    tmp_path = f"{LOCKOUT_FILE}.tmp{os.getpid()}"
+    with open(tmp_path, "w", encoding="utf-8") as f:
         json.dump(estado, f)
+    os.replace(tmp_path, LOCKOUT_FILE)
 
 def _registrar_tentativa_falha_painel():
     estado = _ler_lockout()

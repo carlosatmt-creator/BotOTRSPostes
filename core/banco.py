@@ -54,16 +54,24 @@ def _garantir_colunas(conn, tabela, colunas):
 
 def _conexao_historico():
     conn = sqlite3.connect(HISTORICO_DB_PATH)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS chamados (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            data_criacao TEXT NOT NULL,
-            assunto TEXT NOT NULL,
-            chamado_pai TEXT,
-            chamado_filho TEXT
-        )
-    """)
-    _garantir_colunas(conn, "chamados", _COLUNAS_STATUS)
+    # A criação/migração roda antes de devolver `conn` para o `with` de quem
+    # chama; se falhar aqui (tabela travada por outro processo no arranque,
+    # disco cheio), a conexão recém-aberta não está em nenhuma variável de
+    # quem chama para ser fechada - precisa fechar aqui mesmo, antes de propagar.
+    try:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS chamados (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                data_criacao TEXT NOT NULL,
+                assunto TEXT NOT NULL,
+                chamado_pai TEXT,
+                chamado_filho TEXT
+            )
+        """)
+        _garantir_colunas(conn, "chamados", _COLUNAS_STATUS)
+    except Exception:
+        conn.close()
+        raise
     return conn
 
 def classificar_estado_otrs(texto_estado):
@@ -148,20 +156,26 @@ def numeros_para_verificar(somente_pendentes=True):
 # como coluna em `chamados`.
 def _conexao_notificacoes():
     conn = sqlite3.connect(HISTORICO_DB_PATH)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS notificacoes_enviadas (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            enviado_em TEXT NOT NULL,
-            chamado TEXT,
-            cidade TEXT,
-            regiao TEXT,
-            destinatario TEXT,
-            numero TEXT,
-            com_anexo INTEGER DEFAULT 0,
-            sucesso INTEGER DEFAULT 0,
-            erro TEXT
-        )
-    """)
+    # Ver o comentário equivalente em `_conexao_historico`: se o CREATE TABLE
+    # falhar, é preciso fechar aqui - ninguém mais segura essa conexão.
+    try:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS notificacoes_enviadas (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                enviado_em TEXT NOT NULL,
+                chamado TEXT,
+                cidade TEXT,
+                regiao TEXT,
+                destinatario TEXT,
+                numero TEXT,
+                com_anexo INTEGER DEFAULT 0,
+                sucesso INTEGER DEFAULT 0,
+                erro TEXT
+            )
+        """)
+    except Exception:
+        conn.close()
+        raise
     return conn
 
 def registrar_notificacao(chamado, cidade, regiao, destinatario, numero,
@@ -385,24 +399,31 @@ AG_ORIGEM_IMEDIATO = "imediato"
 
 def _conexao_agendamentos():
     conn = sqlite3.connect(HISTORICO_DB_PATH)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS agendamentos (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            criado_em TEXT NOT NULL,
-            executar_em TEXT NOT NULL,
-            status TEXT NOT NULL,
-            dados_json TEXT NOT NULL,
-            arquivos_json TEXT,
-            enviar_whats INTEGER DEFAULT 0,
-            data_obra TEXT,
-            tentativas INTEGER DEFAULT 0,
-            ultimo_erro TEXT,
-            executado_em TEXT,
-            chamado_pai TEXT,
-            chamado_filho TEXT
-        )
-    """)
-    _garantir_colunas(conn, "agendamentos", _COLUNAS_AGENDAMENTOS)
+    # Ver o comentário equivalente em `_conexao_historico`: se o CREATE TABLE
+    # ou a migração falharem, é preciso fechar aqui - ninguém mais segura essa
+    # conexão.
+    try:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS agendamentos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                criado_em TEXT NOT NULL,
+                executar_em TEXT NOT NULL,
+                status TEXT NOT NULL,
+                dados_json TEXT NOT NULL,
+                arquivos_json TEXT,
+                enviar_whats INTEGER DEFAULT 0,
+                data_obra TEXT,
+                tentativas INTEGER DEFAULT 0,
+                ultimo_erro TEXT,
+                executado_em TEXT,
+                chamado_pai TEXT,
+                chamado_filho TEXT
+            )
+        """)
+        _garantir_colunas(conn, "agendamentos", _COLUNAS_AGENDAMENTOS)
+    except Exception:
+        conn.close()
+        raise
     return conn
 
 def _iso_br(dt):

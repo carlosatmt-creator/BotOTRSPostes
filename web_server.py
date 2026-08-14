@@ -352,15 +352,25 @@ if os.path.isdir(DIST):
         """
         return Response(content=ROBOTS, media_type="text/plain")
 
+    _DIST_REAL = os.path.realpath(DIST)
+
     @app.get("/{caminho:path}")
     def spa(caminho: str):
         """Devolve o index.html para qualquer rota — é uma página só.
 
         Arquivo real (favicon, etc.) é servido direto; o resto cai no index,
         senão recarregar numa sub-rota daria 404.
+
+        `caminho` vem direto da URL, então pode trazer `..` (literal ou
+        percent-encoded, tipo `%2e%2e`) tentando escapar de `web/dist/` e ler
+        qualquer arquivo do servidor — inclusive o `.env` com as credenciais do
+        OTRS. `os.path.join` sozinho não impede isso; por isso o `realpath`
+        seguido de conferir que o resultado continua DENTRO de `DIST`, o mesmo
+        padrão de contenção que `core/arquivos.py` usa para anexo.
         """
-        arquivo = os.path.join(DIST, caminho)
-        if caminho and os.path.isfile(arquivo):
+        arquivo = os.path.realpath(os.path.join(DIST, caminho))
+        dentro_do_dist = arquivo == _DIST_REAL or arquivo.startswith(_DIST_REAL + os.sep)
+        if caminho and dentro_do_dist and os.path.isfile(arquivo):
             return FileResponse(arquivo)
         # `no-cache` no index: ele guarda os nomes com hash dos assets, então um
         # index velho em cache apontaria para o bundle antigo e o deploy não

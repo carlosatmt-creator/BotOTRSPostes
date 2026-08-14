@@ -16,8 +16,14 @@ def validar_dados(dados):
     if not dados.get('localizacao') or len(dados['localizacao'].strip()) == 0:
         erros.append("Localização é obrigatória")
     
-    empresa = dados.get('empresa', 'OnNet')
-    city = dados.get('cidade', '').strip()
+    empresa = dados.get('empresa') or 'OnNet'
+    # `or ''` antes do strip, não `.get('cidade', '')`: o default do `.get` só
+    # entra em jogo quando a CHAVE não existe. Um `dados` com `cidade=None`
+    # explícito (chave presente, valor nulo) faz `.get` devolver None mesmo
+    # com o default, e `.strip()` num None derruba a validação inteira com
+    # AttributeError em vez de reportar "cidade inválida" - o mesmo cuidado
+    # que `assunto` e `localizacao` já tomam duas linhas abaixo.
+    city = (dados.get('cidade') or '').strip()
     if not city:
         erros.append("Cidade deve ser selecionada")
     else:

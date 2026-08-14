@@ -70,32 +70,40 @@ def _conexao():
     não alcançaria este módulo — os testes rodariam contra o banco de verdade.
     """
     conn = sqlite3.connect(_banco.HISTORICO_DB_PATH)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS usuarios (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            -- COLLATE NOCASE: "Carlos" e "carlos" são a MESMA pessoa. Sem isto
-            -- daria para criar dois usuários que ninguém distingue na tela.
-            usuario TEXT NOT NULL UNIQUE COLLATE NOCASE,
-            senha_hash TEXT NOT NULL,
-            papel TEXT NOT NULL,
-            ativo INTEGER NOT NULL DEFAULT 1,
-            criado_em TEXT NOT NULL,
-            ultimo_acesso TEXT,
-            tentativas INTEGER NOT NULL DEFAULT 0,
-            bloqueado_ate TEXT
-        )
-    """)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS sessoes (
-            token_hash TEXT PRIMARY KEY,
-            usuario_id INTEGER NOT NULL,
-            criada_em TEXT NOT NULL,
-            expira_em TEXT NOT NULL,
-            lembrar INTEGER NOT NULL DEFAULT 0
-        )
-    """)
-    _garantir_colunas(conn, "usuarios", _COLUNAS_USUARIOS)
-    _garantir_colunas(conn, "sessoes", _COLUNAS_SESSOES)
+    # A criação/migração roda fora do `with` de quem chama, então uma falha
+    # aqui (tabela travada por outro processo, disco cheio) tem que fechar a
+    # conexão antes de propagar — senão ela fica aberta sem que ninguém a
+    # tenha em mãos para fechar depois.
+    try:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS usuarios (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                -- COLLATE NOCASE: "Carlos" e "carlos" são a MESMA pessoa. Sem isto
+                -- daria para criar dois usuários que ninguém distingue na tela.
+                usuario TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                senha_hash TEXT NOT NULL,
+                papel TEXT NOT NULL,
+                ativo INTEGER NOT NULL DEFAULT 1,
+                criado_em TEXT NOT NULL,
+                ultimo_acesso TEXT,
+                tentativas INTEGER NOT NULL DEFAULT 0,
+                bloqueado_ate TEXT
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS sessoes (
+                token_hash TEXT PRIMARY KEY,
+                usuario_id INTEGER NOT NULL,
+                criada_em TEXT NOT NULL,
+                expira_em TEXT NOT NULL,
+                lembrar INTEGER NOT NULL DEFAULT 0
+            )
+        """)
+        _garantir_colunas(conn, "usuarios", _COLUNAS_USUARIOS)
+        _garantir_colunas(conn, "sessoes", _COLUNAS_SESSOES)
+    except Exception:
+        conn.close()
+        raise
     return conn
 
 
@@ -258,18 +266,37 @@ class UsuarioBloqueado(Exception):
 
 
 def _registrar_falha(conn, linha):
-    tentativas = (linha["tentativas"] or 0) + 1
-    bloqueado_ate = None
+    """Incrementa as tentativas do usuário e bloqueia se estourar o limite.
+
+    O incremento é feito em SQL (`tentativas = tentativas + 1`), não a partir do
+    valor já lido em `linha` (carregado antes desta chamada, por `autenticar`):
+    duas tentativas erradas simultâneas contra o mesmo usuário — duas
+    requisições concorrentes, cada uma com sua própria conexão — leriam o
+    mesmo `tentativas` antigo, e a segunda escrita perderia o incremento da
+    primeira ("lost update"). Isso deixava a trava de força bruta contar menos
+    tentativas do que realmente aconteceram, alargando a janela de tentativas
+    de senha na prática. Somar em SQL é atômico: o UPDATE lê e escreve dentro
+    da mesma operação, contra o valor que está no banco no momento em que a
+    trava de escrita do SQLite libera esta conexão, não o que estava em
+    memória quando a função foi chamada.
+    """
+    conn.execute(
+        "UPDATE usuarios SET tentativas = tentativas + 1, bloqueado_ate = NULL WHERE id = ?",
+        (linha["id"],),
+    )
+    tentativas = conn.execute(
+        "SELECT tentativas FROM usuarios WHERE id = ?", (linha["id"],)
+    ).fetchone()[0]
     if tentativas >= MAX_TENTATIVAS:
         bloqueado_ate = _iso_br(agora_br() + timedelta(minutes=BLOQUEIO_MINUTOS))
+        conn.execute(
+            "UPDATE usuarios SET bloqueado_ate = ? WHERE id = ?",
+            (bloqueado_ate, linha["id"]),
+        )
         logger.warning(
             f"[usuarios] '{linha['usuario']}' bloqueado por {BLOQUEIO_MINUTOS} min "
             f"após {tentativas} tentativas."
         )
-    conn.execute(
-        "UPDATE usuarios SET tentativas = ?, bloqueado_ate = ? WHERE id = ?",
-        (tentativas, bloqueado_ate, linha["id"]),
-    )
 
 
 # ---------------------------------------------------------------- sessões

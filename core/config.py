@@ -244,7 +244,17 @@ class ConfigManager:
                 if new_lines and not new_lines[-1].endswith("\n"):
                     new_lines.append("\n")
                 new_lines.append(f"{key}={val}\n")
-        
-        with open(self.filepath, "w", encoding="utf-8") as f:
+
+        # Grava num arquivo temporário e troca com `os.replace` (atômico no
+        # mesmo filesystem) em vez de truncar `self.filepath` direto com "w".
+        # O jeito antigo apagava o `.env` no instante em que abria o arquivo -
+        # se o processo morresse (kill, queda do container) entre o open() e o
+        # writelines(), o `.env` ficava truncado ou vazio, e com ele a senha e
+        # a URL do OTRS. `os.replace` só troca o conteúdo depois que o arquivo
+        # novo está inteiro no disco; um crash no meio deixa o `.env` antigo
+        # intacto.
+        tmp_path = f"{self.filepath}.tmp{os.getpid()}"
+        with open(tmp_path, "w", encoding="utf-8") as f:
             f.writelines(new_lines)
+        os.replace(tmp_path, self.filepath)
         os.environ.update(self.config)
