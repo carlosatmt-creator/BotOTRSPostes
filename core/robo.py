@@ -6,6 +6,7 @@ import os
 import re
 import time
 from functools import lru_cache, wraps
+from html import escape
 from urllib.parse import urljoin
 
 from selenium import webdriver
@@ -69,6 +70,23 @@ class ItemNaoEncontrado(Exception):
     o operador ver o erro. Diferente de um timeout, que costuma ser transitório.
     """
 
+def _config_int(instancia, chave, padrao):
+    """Inteiro vindo da config do robô, tolerando ausência e valor inválido.
+
+    Um `.env` com `NUMERO_TENTATIVAS=` (vazio) ou `TIMEOUT_...=30s` derrubava a
+    conversão no meio de um decorator - erro que não se parece em nada com a
+    causa e que só aparece na hora de abrir chamado.
+    """
+    config = getattr(instancia, "config", None)
+    if config is None or not hasattr(config, "get"):
+        return padrao
+    bruto = config.get(chave, padrao)
+    try:
+        return int(str(bruto).strip())
+    except (TypeError, ValueError):
+        logger.warning(f"⚠️ {chave}='{bruto}' não é um número inteiro; usando {padrao}.")
+        return padrao
+
 def retry(max_attempts=None, delay=None):
     def decorator(func):
         @wraps(func)
@@ -76,11 +94,20 @@ def retry(max_attempts=None, delay=None):
             instancia_robo = args[0] if args else None
             attempts = max_attempts
             wait_time = delay
-            
+
             if attempts is None:
-                attempts = int(instancia_robo.config.get("NUMERO_TENTATIVAS", "3")) if instancia_robo and hasattr(instancia_robo, 'config') else 3
+                attempts = _config_int(instancia_robo, "NUMERO_TENTATIVAS", 3)
             if wait_time is None:
-                wait_time = int(instancia_robo.config.get("DELAY_ENTRE_TENTATIVAS", "2")) if instancia_robo and hasattr(instancia_robo, 'config') else 2
+                wait_time = _config_int(instancia_robo, "DELAY_ENTRE_TENTATIVAS", 2)
+
+            # PISO DE UMA TENTATIVA. Com `NUMERO_TENTATIVAS=0` no .env o
+            # `range(1, 1)` era vazio: a função decorada NÃO RODAVA e o wrapper
+            # devolvia None sem erro nenhum. Em `selecionar_item` isso significa
+            # o campo do OTRS ficar com o valor padrão e o chamado ser criado na
+            # FILA ERRADA, calado - exatamente o desfecho que a escolha por nome
+            # (em vez de por posição) existe para impedir.
+            attempts = max(1, attempts)
+            wait_time = max(0, wait_time)
 
             for tentativa in range(1, attempts + 1):
                 try:
@@ -91,6 +118,9 @@ def retry(max_attempts=None, delay=None):
                         raise
                     logger.warning(f"⚠️ {func.__name__} falhou (tentativa {tentativa}/{attempts}). Aguardando {wait_time}s...")
                     time.sleep(wait_time)
+            # Inalcançável com o piso acima, e é para continuar assim: sair
+            # daqui devolvendo None é seguir com um campo do OTRS não preenchido.
+            raise RuntimeError(f"{func.__name__}: nenhuma tentativa chegou a rodar.")
         return wrapper
     return decorator
 
@@ -233,6 +263,15 @@ def montar_corpo_do_chamado(dados):
     return (f"{div_bar}\n{corpo}\n{div_bar}\n\n"
             f"{dados['texto']}\n\n{div_bar}")
 
+def _texto_para_html(texto):
+    """Texto puro em HTML para o CKEditor: escapa e preserva as quebras.
+
+    Sem o `<br/>`, o editor junta tudo numa linha só e o cabeçalho do chamado
+    (cidade, regional, localização, data) vira um parágrafo ilegível. O escape
+    é obrigatório: o texto livre do operador entra aqui.
+    """
+    return escape(texto or "").replace("\n", "<br/>")
+
 # JS que seleciona uma <option> e avisa o OTRS. O disparo tem que ser via
 # jQuery: os campos "Modernize" do OTRS escondem o <select> real e as
 # atualizações em cascata (Fila -> Serviço -> SLA) escutam o change do jQuery.
@@ -323,9 +362,23 @@ if (arguments[2]) { window.confirm = function () { return false; }; }
 const opcoes = Array.from(sel.options);
 // 1) casa pelo caminho depois de "||" (formato das filas), 2) pelo texto exato,
 // 3) por texto contido - nessa ordem, do mais específico para o mais genérico.
-let op = opcoes.find(o => (o.value || '').split('||').pop().trim().toLowerCase() === alvo)
-      || opcoes.find(o => (o.text  || '').trim().toLowerCase() === alvo)
-      || opcoes.find(o => (o.text  || '').trim().toLowerCase().includes(alvo));
+let regra = 'caminho';
+let op = opcoes.find(o => (o.value || '').split('||').pop().trim().toLowerCase() === alvo);
+if (!op) {
+    regra = 'texto exato';
+    op = opcoes.find(o => (o.text || '').trim().toLowerCase() === alvo);
+}
+// A regra do texto contido é a única que pode casar com MAIS DE UMA opção. Aí
+// ficar com a primeira é escolher por POSIÇÃO no dropdown - o critério que este
+// módulo inteiro existe para não usar. Devolvemos a lista das candidatas para
+// quem chamou registrar o aviso; a escolha segue determinística (a primeira).
+let ambiguas = [];
+if (!op) {
+    regra = 'texto contido';
+    const parciais = opcoes.filter(o => (o.text || '').trim().toLowerCase().includes(alvo));
+    if (parciais.length > 1) { ambiguas = parciais.map(o => (o.text || '').trim()).slice(0, 10); }
+    op = parciais[0];
+}
 if (!op) {
     return {ok: false, erro: 'item nao encontrado',
             disponiveis: opcoes.map(o => (o.text || '').trim()).filter(Boolean).slice(0, 40)};
@@ -333,7 +386,8 @@ if (!op) {
 sel.value = op.value;
 if (window.jQuery) { window.jQuery(sel).trigger('change'); }
 else { sel.dispatchEvent(new Event('change', {bubbles: true})); }
-return {ok: true, texto: (op.text || '').trim(), valor: op.value};
+return {ok: true, texto: (op.text || '').trim(), valor: op.value,
+        regra: regra, ambiguas: ambiguas};
 """
 
 class OTRSRobot:
@@ -397,6 +451,11 @@ class OTRSRobot:
         """
         self.log_status(f"📌 Preenchendo {nome_campo}...")
         try:
+            # Sem isto, chamar sem `wait_obj` levantava AttributeError - que NÃO
+            # está entre as exceções que o `retry` repete e nem se parece com a
+            # causa real no log.
+            if wait_obj is None:
+                wait_obj = WebDriverWait(self.driver, timeout_opcoes)
             wait_obj.until(EC.presence_of_element_located((By.CSS_SELECTOR, seletor_select)))
 
             # Espera o campo ter opções de verdade (mais que o "-" vazio).
@@ -419,6 +478,17 @@ class OTRSRobot:
                     f"Opções disponíveis: {disponiveis}"
                 )
 
+            ambiguas = resultado.get("ambiguas") or []
+            if ambiguas:
+                # Casou por "texto contido" em mais de uma opção: a escolhida foi
+                # a primeira do dropdown, ou seja, POSIÇÃO. Fica no log para que
+                # um catálogo novo do OTRS não mude o destino do chamado sem
+                # ninguém perceber - o conserto é usar o nome exato no mapa.
+                logger.warning(
+                    f"⚠️ {nome_campo}: '{texto_alvo}' casou por texto contido em "
+                    f"{len(ambiguas)} opções {ambiguas}; usei '{resultado.get('texto')}' "
+                    f"(a primeira do dropdown)."
+                )
             self.log_status(f"✅ OK ({nome_campo}: {resultado.get('texto')})")
             return resultado.get("texto")
         except Exception as e:
@@ -614,12 +684,24 @@ class OTRSRobot:
         if not numeros:
             return resultados
 
-        timeout_login = int(self.config.get("TIMEOUT_LOGIN", "15"))
-        timeout_navegacao = int(self.config.get("TIMEOUT_NAVEGACAO", "10"))
+        timeout_login = _config_int(self, "TIMEOUT_LOGIN", 15)
+        timeout_navegacao = _config_int(self, "TIMEOUT_NAVEGACAO", 10)
         url_sistema = self.config.get("URL_SISTEMA", "https://atende.sempre.net.br/")
         usuario = self.config.get("USUARIO", "")
         senha = self.config.get("SENHA", "")
         headless = str(self.config.get("MODO_HEADLESS", "True")).strip().lower() in ("true", "1", "yes", "sim")
+
+        # TETO DE TEMPO DA RODADA INTEIRA. Cada chamado tem os seus timeouts, mas
+        # 30 chamados (`OTRS_STATUS_MAX_POR_RODADA`) que dão errado somam
+        # 30 x (page load + espera do selo) e passam MUITO dos 15 minutos em que
+        # a trava de automação é considerada válida (`AUTOMACAO_LOCK_TIMEOUT_MIN`
+        # em core/seguranca.py). Passado esse prazo, outro processo entende a
+        # trava como órfã e a libera - com este navegador ainda dirigindo o OTRS.
+        # Parar antes disso é de graça: a consulta é somente leitura e
+        # `numeros_para_verificar()` devolve os mais antigos primeiro, então o
+        # que sobrar vai na rodada seguinte.
+        limite_s = _config_int(self, "TIMEOUT_CONSULTA_STATUS_S", 600)
+        comeco = time.monotonic()
 
         self.driver = None
         try:
@@ -635,6 +717,17 @@ class OTRSRobot:
                 return resultados
 
             for pos, numero in enumerate(numeros, start=1):
+                if limite_s > 0 and (time.monotonic() - comeco) > limite_s:
+                    logger.warning(
+                        f"⏱️ Consulta de status interrompida no {pos}º de {len(numeros)} "
+                        f"chamado(s): passou do teto de {limite_s}s da rodada. Os que "
+                        f"faltaram entram na próxima."
+                    )
+                    self.log_status(
+                        f"⏱️ Tempo da rodada esgotado; {len(numeros) - pos + 1} chamado(s) "
+                        f"ficam para a próxima consulta."
+                    )
+                    break
                 self.log_status(f"🔎 ({pos}/{len(numeros)}) Chamado {numero}...")
                 if ao_progredir:
                     # Antes de consultar, não depois: a tela precisa saber que
@@ -674,18 +767,36 @@ class OTRSRobot:
             self.log_status(f"❌ Erro ao consultar status: {e}")
             return resultados
         finally:
+            self._encerrar_navegador()
+
+    def _encerrar_navegador(self):
+        """Logout best-effort e `quit()` do Chrome. Sempre os dois, nesta ordem.
+
+        O `quit()` fica num `finally` do logout de propósito: `_fazer_logout()`
+        já engole `Exception`, mas não um `KeyboardInterrupt`/`SystemExit` que
+        chegue no meio dele (o executor recebe SIGTERM do Docker a cada
+        restart). Sem este encadeamento, esse caso deixava o chromedriver e o
+        Chrome vivos como zumbis - o processo do executor morria e ninguém mais
+        tinha a referência para encerrá-los.
+        """
+        try:
             self._fazer_logout()
+        finally:
             if self.driver:
                 try:
                     self.driver.quit()
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.warning(f"⚠️ Falha ao encerrar o navegador: {type(e).__name__}: {e}")
+                # Zerado para que uma segunda chamada (ou um `finally` aninhado)
+                # não tente encerrar uma sessão que já morreu.
+                self.driver = None
+                self.base_index = None
 
     def executar(self, dados):
         self.driver = None
-        timeout_padrao = int(self.config.get("TIMEOUT_PADRAO", "20"))
-        timeout_login = int(self.config.get("TIMEOUT_LOGIN", "15"))
-        timeout_navegacao = int(self.config.get("TIMEOUT_NAVEGACAO", "10"))
+        timeout_padrao = _config_int(self, "TIMEOUT_PADRAO", 20)
+        timeout_login = _config_int(self, "TIMEOUT_LOGIN", 15)
+        timeout_navegacao = _config_int(self, "TIMEOUT_NAVEGACAO", 10)
         url_sistema = self.config.get("URL_SISTEMA", "https://atende.sempre.net.br/")
         usuario = self.config.get("USUARIO", "")
         senha = self.config.get("SENHA", "")
@@ -778,7 +889,13 @@ class OTRSRobot:
 
 
             try:
-                iframe = self.driver.find_element(By.CSS_SELECTOR, "iframe.cke_wysiwyg_frame")
+                # COM ESPERA, e não `find_element` seco: o CKEditor do OTRS só
+                # troca o <textarea> pelo iframe depois de carregar, e nos dias
+                # lentos ele ainda não estava lá. O `find_element` falhava na
+                # hora e caíamos no caminho reserva - que, com o editor ativo,
+                # PERDE o texto (ver o `except` abaixo).
+                iframe = WebDriverWait(self.driver, timeout_navegacao).until(
+                    EC.presence_of_element_located((By.CSS_SELECTOR, "iframe.cke_wysiwyg_frame")))
                 self.driver.switch_to.frame(iframe)
                 corpo = self.driver.find_element(By.CSS_SELECTOR, "body")
                 corpo.click()
@@ -820,22 +937,67 @@ class OTRSRobot:
                 self.driver.switch_to.default_content()
             except Exception as e:
                 logger.warning(f"⚠️ Editor rich-text (iframe) não encontrado, usando campo de texto simples como fallback: {e}")
+                self.log_status("⚠️ Editor rich-text indisponível; escrevendo o corpo pelo caminho reserva.")
                 self.driver.switch_to.default_content()
-                campo_simples = self.driver.find_element(By.CSS_SELECTOR, "#RichText")
-                campo_simples.clear()
-                self.driver.execute_script("arguments[0].value = arguments[1];", campo_simples, texto_final)
+                # Se o CKEditor ESTÁ carregado e só o iframe é que não veio,
+                # escrever no <textarea> por baixo dele não adianta: no submit o
+                # editor sobrescreve o campo com o próprio conteúdo (vazio) e o
+                # chamado sai SEM cidade, sem localização e sem data - o corpo
+                # inteiro que a equipe de campo precisa ler. Nesse caso o texto
+                # entra pela API do editor.
+                escrito_no_editor = False
+                try:
+                    escrito_no_editor = bool(self.driver.execute_script(
+                        "if (!(window.CKEDITOR && CKEDITOR.instances)) { return false; }"
+                        "const inst = CKEDITOR.instances[arguments[0]]"
+                        "          || Object.values(CKEDITOR.instances)[0];"
+                        "if (!inst || typeof inst.setData !== 'function') { return false; }"
+                        "inst.setData(arguments[1]); return true;",
+                        "RichText", _texto_para_html(texto_final)))
+                except Exception as erro_editor:
+                    logger.warning(f"⚠️ CKEditor presente mas não aceitou o texto: {erro_editor}")
+                if not escrito_no_editor:
+                    campo_simples = self.driver.find_element(By.CSS_SELECTOR, "#RichText")
+                    campo_simples.clear()
+                    self.driver.execute_script("arguments[0].value = arguments[1];", campo_simples, texto_final)
             
             # --- E. UPLOAD DE ARQUIVOS ---
             if dados['arquivos']:
-                self.log_status(f"📎 Anexando {len(dados['arquivos'])} arquivo(s)...")
+                a_enviar = [a for a in dados['arquivos'] if os.path.exists(a)]
+                self.log_status(f"📎 Anexando {len(a_enviar)} arquivo(s)...")
+                enviados = 0
                 try:
-                    input_file = self.driver.find_element(By.CSS_SELECTOR, "input[type='file']")
-                    for arq in dados['arquivos']:
-                        if os.path.exists(arq):
+                    # Com espera: o campo de arquivo do OTRS é montado por JS
+                    # junto com o editor, e `find_element` seco perdia a corrida
+                    # em máquina carregada - o chamado saía sem a foto.
+                    input_file = wait.until(EC.presence_of_element_located(
+                        (By.CSS_SELECTOR, "input[type='file']")))
+                    for arq in a_enviar:
+                        # Um arquivo por try: sem isto, o primeiro que o OTRS
+                        # recusava (tamanho, extensão, sessão expirada) abortava
+                        # o laço e levava junto TODOS os anexos seguintes - a
+                        # foto da localização podia ser a segunda da lista.
+                        try:
                             input_file.send_keys(arq)
+                            enviados += 1
                             time.sleep(0.8)
+                        except Exception as e:
+                            logger.warning(f"⚠️ Erro ao anexar {os.path.basename(arq)}: {e}")
                 except Exception as e:
                     logger.warning(f"⚠️ Erro no upload: {e}")
+                # BARREIRA antes de enviar o chamado. O OTRS sobe cada arquivo
+                # por AJAX, e o `sleep` fixo acima é chute: numa foto grande ou
+                # numa rede lenta o clique em "Enviar" corria com o upload e o
+                # chamado nascia sem o anexo - justamente a imagem da localização
+                # de que a equipe de campo depende.
+                self.esperar_ajax()
+                if enviados < len(a_enviar):
+                    # Precisa aparecer no progresso, e não só no log do
+                    # container: quem acompanha pela tela não vê o log.
+                    self.log_status(
+                        f"⚠️ Apenas {enviados} de {len(a_enviar)} arquivo(s) foram anexados; "
+                        f"o chamado segue sem o restante."
+                    )
 
             # --- F. ENVIO E CAPTURA ---
             self.log_status("🚀 Enviando o chamado principal...")
@@ -843,7 +1005,34 @@ class OTRSRobot:
             
             link_notificacao = wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".MessageBox.Notice p a")))
             num_chamado = "".join(re.findall(r"\d+", link_notificacao.text))
-            self.log_status(f"🎉 Chamado {num_chamado} criado com sucesso!")
+            if not num_chamado:
+                # O aviso apareceu, então o chamado EXISTE no OTRS. Sem número
+                # ele fica invisível para o histórico e para o WhatsApp, e o
+                # agendamento termina como "erro sem pai" - convidando alguém a
+                # mandar executar de novo e abrir um SEGUNDO chamado igual.
+                # Segunda fonte: o parágrafo inteiro do aviso, casando só uma
+                # sequência longa de dígitos (o número do OTRS tem 13), para não
+                # confundir com qualquer outro número solto do texto.
+                try:
+                    texto_aviso = self.driver.find_element(
+                        By.CSS_SELECTOR, ".MessageBox.Notice p").text or ""
+                except Exception:
+                    texto_aviso = ""
+                achado = re.search(r"\d{8,}", texto_aviso)
+                num_chamado = achado.group(0) if achado else None
+                if num_chamado:
+                    logger.warning(f"⚠️ Número do chamado lido do texto do aviso: {num_chamado}.")
+                else:
+                    logger.error(
+                        "❌ O chamado pai foi criado mas o número não pôde ser lido do aviso "
+                        f"(texto: {texto_aviso[:200]!r}). Confira no OTRS antes de mandar executar de novo."
+                    )
+                    self.log_status(
+                        "⚠️ Chamado pai criado, mas NÃO consegui ler o número. "
+                        "Confira no OTRS antes de repetir a execução."
+                    )
+            if num_chamado:
+                self.log_status(f"🎉 Chamado {num_chamado} criado com sucesso!")
             tid_pai = self._ticket_id_do_link(link_notificacao)
 
             link_notificacao.click()
@@ -964,6 +1153,14 @@ class OTRSRobot:
                 self.esperar_ajax()
             except TimeoutException:
                 pass
+            except Exception as e:
+                # `NoAlertPresentException`: o alerta some sozinho entre o
+                # `until` e o `dismiss` (o OTRS o fecha ao terminar o AJAX). Só
+                # `TimeoutException` estava tratado, então essa corrida abortava
+                # a execução DEPOIS do chamado pai já criado - e o filho, que é o
+                # que vai para a equipe de campo, nunca nascia. Uma rede de
+                # segurança não pode derrubar o que ela protege.
+                logger.info(f"Alerta do OTRS já não estava presente ({type(e).__name__}); seguindo.")
 
             self.selecionar_item("SLA", "#SLAID", perfil["sla_filho"], wait_obj=wait)
             self.esperar_ajax()
@@ -1007,7 +1204,4 @@ class OTRSRobot:
                 self.log_status(f"⚠️ Atenção: o chamado pai {num_chamado} JÁ FOI CRIADO no OTRS.")
             return False, num_chamado, None
         finally:
-            self._fazer_logout()
-            if self.driver:
-                try: self.driver.quit()
-                except Exception: pass
+            self._encerrar_navegador()

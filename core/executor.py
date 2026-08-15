@@ -5,7 +5,7 @@ import os
 import time
 from datetime import datetime, timedelta
 
-from core.banco import (AG_ERRO, AG_EXECUTADO, _finalizar_agendamento,
+from core.banco import (AG_ERRO, AG_EXECUTADO, AG_PENDENTE, _finalizar_agendamento,
                         registrar_progresso,
                         _remover_anexos_agendamento, agendamentos_a_executar,
                         atualizar_status_no_historico,
@@ -27,6 +27,27 @@ from core.validacao import validar_dados
 from core.whatsapp import notificar_supervisor_whatsapp
 
 logger = logging.getLogger(__name__)
+
+def _encerrar_como_erro(ag_id, erro, chamado_pai=None, chamado_filho=None):
+    """Fecha o agendamento como AG_ERRO sem NUNCA levantar.
+
+    É o último passo dos dois tratadores de exceção de `executar_agendamento`.
+    Se ele próprio falhasse (banco ocupado, disco cheio), a exceção subiria com
+    o agendamento ainda em 'executando' — e o arranque seguinte o devolveria
+    para 'pendente', mandando executar de novo algo que pode já ter aberto
+    chamado no OTRS. Deixar em 'executando' e gritar no log é o lado seguro:
+    chamado duplicado não tem desfazer.
+    """
+    try:
+        _finalizar_agendamento(ag_id, AG_ERRO, chamado_pai, chamado_filho, erro=erro)
+        return True
+    except Exception:
+        logger.exception(
+            f"[agendamento #{ag_id}] NÃO foi possível gravar o encerramento com erro; "
+            f"o registro segue em 'executando'. Confira no OTRS se o chamado foi aberto "
+            f"antes de mandar executar de novo."
+        )
+        return False
 
 def executar_agendamento(config, ag, status_cb=None):
     """Roda o robô para um agendamento já gravado. Devolve (sucesso, pai, filho).
@@ -89,19 +110,42 @@ def executar_agendamento(config, ag, status_cb=None):
         lock_obtido, dono = adquirir_lock_automacao(quem=f"agendamento #{ag['id']}")
     except Exception as e:
         logger.exception(f"[agendamento #{ag['id']}] erro inesperado antes de abrir o navegador")
-        _finalizar_agendamento(ag["id"], AG_ERRO, erro=f"{type(e).__name__}: {e}")
+        _encerrar_como_erro(ag["id"], f"{type(e).__name__}: {e}")
         return False, None, None
 
     if not lock_obtido:
         # Não é erro: outra automação está rodando. Fica pendente e tenta
         # de novo no próximo ciclo - marcar como erro aqui perderia o chamado.
         quem_esta = (dono or {}).get("quem", "desconhecido")
-        avisar(f"⏳ Outra automação em andamento ({quem_esta}); adiando este agendamento.")
-        # Volta para pendente: a execução nem começou, e sem isso o agendamento
-        # ficaria preso em "executando" até o próximo restart do processo.
-        devolver_agendamento_para_pendente(ag["id"])
+        # DEVOLVER PRIMEIRO, AVISAR DEPOIS. O agendamento já está reivindicado
+        # ("executando"); devolvê-lo para pendente é o que impede que ele fique
+        # preso até o próximo restart do processo. `avisar()` grava progresso no
+        # mesmo banco e é só informação de tela - se ele falhasse ANTES (banco
+        # ocupado, disco cheio), a exceção pulava a devolução e o chamado nunca
+        # mais era tentado. Cada um no seu try/except pelo mesmo motivo: este
+        # trecho está fora do cercado que protege o resto da função.
+        try:
+            devolver_agendamento_para_pendente(ag["id"])
+        except Exception:
+            logger.exception(
+                f"[agendamento #{ag['id']}] falhou ao devolver para pendente depois da trava "
+                f"ocupada; ele pode ter ficado preso em 'executando' até o próximo arranque."
+            )
+        try:
+            avisar(f"⏳ Outra automação em andamento ({quem_esta}); adiando este agendamento.")
+        except Exception:
+            logger.exception(f"[agendamento #{ag['id']}] falha ao registrar o adiamento; seguindo.")
         return False, None, None
 
+    # Fora do try: se a exceção vier DEPOIS de `robot.executar()` (ao gravar o
+    # histórico, ao notificar), o número do pai já existe e precisa sobreviver
+    # até o tratador — senão o chamado fica aberto no OTRS sem ninguém saber.
+    # O do FILHO pelo mesmo motivo, e não só o do pai: se `salvar_chamado_historico()`
+    # ou a notificação estourarem depois de uma execução que deu certo, os DOIS
+    # chamados já existem no OTRS, e uma linha de erro que só cita o pai leva o
+    # operador a mandar executar de novo — abrindo um segundo par.
+    chamado_pai = None
+    chamado_filho = None
     try:
         robot = OTRSRobot(config, status_callback=avisar)
         sucesso, chamado_pai, chamado_filho = robot.executar(dados)
@@ -138,8 +182,8 @@ def executar_agendamento(config, ag, status_cb=None):
         return sucesso, chamado_pai, chamado_filho
     except Exception as e:
         logger.exception(f"[agendamento #{ag['id']}] erro inesperado")
-        _finalizar_agendamento(ag["id"], AG_ERRO, erro=f"{type(e).__name__}: {e}")
-        return False, None, None
+        _encerrar_como_erro(ag["id"], f"{type(e).__name__}: {e}", chamado_pai, chamado_filho)
+        return False, chamado_pai, chamado_filho
     finally:
         liberar_lock_automacao()
 
@@ -175,6 +219,14 @@ def _ciclo_executor(config):
         except Exception:
             logger.exception(f"[executor] erro ao marcar agendamento #{ag.get('id')} para revisão; seguindo.")
 
+    # Conta o que REALMENTE saiu de 'pendente' nesta rodada, não quantos
+    # candidatos havia. É o número que `_loop_executor` usa para decidir entre
+    # voltar já ou dormir: com uma trava órfã de outro processo (que só expira
+    # em 15 min), TODOS os vencidos são adiados e devolvidos para pendente, e
+    # contá-los como trabalho fazia o laço rodar sem pausa nenhuma —
+    # reivindicando, devolvendo e gravando progresso em disco a cada volta,
+    # durante 15 minutos, sem que nada pudesse avançar.
+    processados = 0
     for ag in executar:
         try:
             previsto = datetime.fromisoformat(ag["executar_em"])
@@ -184,6 +236,9 @@ def _ciclo_executor(config):
             # Log de auditoria numa linha só: previsto, real, atraso e desfecho.
             # É por aqui que se investiga um agendamento que não saiu como esperado.
             atual = obter_agendamento(ag["id"]) or {}
+            adiado = atual.get("status") == AG_PENDENTE
+            if not adiado:
+                processados += 1
             resultado = "OK" if sucesso else f"FALHOU ({atual.get('ultimo_erro') or 'adiado'})"
             logger.info(
                 f"[executor] agendamento #{ag['id']} | previsto {previsto.strftime('%d/%m/%Y %H:%M')} "
@@ -197,7 +252,11 @@ def _ciclo_executor(config):
             # Logar e seguir para o próximo agendamento da fila, não derrubar o
             # ciclo inteiro.
             logger.exception(f"[executor] erro inesperado processando agendamento #{ag.get('id')}; seguindo para o próximo.")
-    return len(executar), len(revisar)
+            # NÃO conta como processado de propósito: uma causa permanente (um
+            # `executar_em` malformado, que levanta em toda passagem) faria o
+            # laço girar sem pausa para sempre. Contando só o que mudou de
+            # estado, o pior caso vira uma linha de log por ciclo.
+    return processados, len(revisar)
 
 # --- ATUALIZAÇÃO PERIÓDICA DO STATUS DOS CHAMADOS ---
 # Antes isso só acontecia quando alguém clicava no botão do Histórico, o que na
