@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import secrets
+import threading
 from datetime import datetime, timedelta
 
 from core.config import BASE_DIR, LOG_DIR, agora_br
@@ -172,20 +173,60 @@ def _salvar_lockout(estado):
     # trata "vazio/corrompido" como "sem bloqueio" - destravaria o painel
     # sozinho bem no meio de um ataque de força bruta. Grava num temporário e
     # troca de uma vez; mesmo padrão do `ConfigManager.save()`.
-    tmp_path = f"{LOCKOUT_FILE}.tmp{os.getpid()}"
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(estado, f)
-    os.replace(tmp_path, LOCKOUT_FILE)
+    #
+    # O nome do temporário leva um sufixo ALEATÓRIO além do pid: só com o pid,
+    # duas gravações simultâneas do MESMO processo (o registro de falha numa
+    # thread e o reset noutra - o FastAPI atende dependência síncrona em
+    # threadpool) escreviam no mesmo arquivo, e o `os.replace` publicava a
+    # mistura das duas. JSON meio escrito é lido como "sem bloqueio", que é
+    # justamente o desfecho que este arquivo existe para impedir.
+    tmp_path = f"{LOCKOUT_FILE}.tmp{os.getpid()}-{secrets.token_hex(4)}"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(estado, f)
+        os.replace(tmp_path, LOCKOUT_FILE)
+    except OSError:
+        # Não deixa o temporário para trás quando a troca falha (disco cheio,
+        # permissão): eles se acumulariam ao lado do arquivo real sem que nada
+        # os varra.
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+        raise
+
+# Serializa o ler-somar-gravar do contador. FastAPI atende dependência SÍNCRONA
+# (é o caso de `exigir_senha_do_painel`) numa THREADPOOL: várias tentativas
+# erradas chegando juntas rodavam `_registrar_tentativa_falha_painel` em
+# paralelo, liam o mesmo `tentativas` e a última gravação apagava o incremento
+# das outras ("lost update") — o mesmo defeito que `_registrar_falha` em
+# `core/usuarios.py` resolve somando dentro do SQL. Aqui não há SQL: o estado é
+# um JSON, então quem serializa é esta trava.
+#
+# Ela vale por PROCESSO. Entre a API e o `web_server`, que compartilham o
+# arquivo, a corrida continua possível em teoria — e continua barata: o pior
+# caso é o atacante ganhar algumas tentativas a mais antes de as cinco
+# fecharem, nunca escapar do bloqueio, porque toda gravação só aumenta o
+# contador e a que vence ainda assim o aumenta.
+# `threading.Lock()`, e não um `nullcontext()`: a trava precisa de fato
+# excluir, senão os `with` abaixo viram enfeite e o comentário acima passa a
+# mentir. Ela também serializa o `os.replace` do `_salvar_lockout`, que no
+# Windows levanta PermissionError quando duas threads trocam o mesmo destino
+# ao mesmo tempo.
+_LOCKOUT_TRAVA = threading.Lock()
+
 
 def _registrar_tentativa_falha_painel():
-    estado = _ler_lockout()
-    estado["tentativas"] = estado.get("tentativas", 0) + 1
-    if estado["tentativas"] >= LOCKOUT_MAX_TENTATIVAS:
-        estado["bloqueado_ate"] = (agora_br() + timedelta(minutes=LOCKOUT_DURACAO_MINUTOS)).isoformat()
-    _salvar_lockout(estado)
+    with _LOCKOUT_TRAVA:
+        estado = _ler_lockout()
+        estado["tentativas"] = estado.get("tentativas", 0) + 1
+        if estado["tentativas"] >= LOCKOUT_MAX_TENTATIVAS:
+            estado["bloqueado_ate"] = (agora_br() + timedelta(minutes=LOCKOUT_DURACAO_MINUTOS)).isoformat()
+        _salvar_lockout(estado)
 
 def _resetar_lockout_painel():
-    _salvar_lockout({"tentativas": 0, "bloqueado_ate": None})
+    with _LOCKOUT_TRAVA:
+        _salvar_lockout({"tentativas": 0, "bloqueado_ate": None})
 
 def _painel_esta_bloqueado():
     bloqueado_ate = _ler_lockout().get("bloqueado_ate")

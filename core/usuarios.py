@@ -219,6 +219,29 @@ def trocar_senha(usuario_id, nova_senha, encerrar_sessoes=True):
 
 
 # ----------------------------------------------------------- autenticação
+# Hash de mentira, com o MESMO custo do real (mesmo algoritmo e mesmas 200k
+# iterações). Não é segredo nem credencial: existe só para gastar tempo.
+# Calculado na primeira falha, não no import — `core` não pode ficar mais lento
+# só por ser importado.
+_HASH_DE_MENTIRA = None
+
+
+def _gastar_o_tempo_de_uma_senha(senha):
+    """Confere a senha contra um hash descartável, e joga o resultado fora.
+
+    A mensagem única para "senha errada" e "usuário inexistente" (regra 22 do
+    `CLAUDE.md`) escondia a diferença do texto, mas não do RELÓGIO: usuário que
+    existe custava as ~200k iterações do PBKDF2, usuário que não existe voltava
+    na hora. A diferença é de ordens de grandeza e mensurável de fora — dá para
+    varrer uma lista de nomes e descobrir quais são reais, que é exatamente a
+    metade da credencial que a mensagem única recusa entregar.
+    """
+    global _HASH_DE_MENTIRA
+    if _HASH_DE_MENTIRA is None:
+        _HASH_DE_MENTIRA = gerar_hash_senha("nenhuma-senha-vale-contra-este-hash")
+    verificar_hash_senha(senha or "", _HASH_DE_MENTIRA)
+
+
 def autenticar(usuario, senha):
     """Confere usuário e senha. Devolve o dict do usuário, ou None.
 
@@ -244,9 +267,16 @@ def autenticar(usuario, senha):
                 (linha["id"],),
             )
 
-        if not linha or not linha["ativo"] or not verificar_hash_senha(senha or "", linha["senha_hash"]):
+        if not linha or not linha["ativo"]:
+            # Não há hash para conferir, mas é preciso gastar o mesmo tempo:
+            # ver `_gastar_o_tempo_de_uma_senha`.
+            _gastar_o_tempo_de_uma_senha(senha)
             if linha:
                 _registrar_falha(conn, linha)
+            return None
+
+        if not verificar_hash_senha(senha or "", linha["senha_hash"]):
+            _registrar_falha(conn, linha)
             return None
 
         conn.execute(

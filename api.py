@@ -208,6 +208,27 @@ def _data_ou_nada(valor):
         return None
 
 
+def _ja_venceu(carimbo, agora):
+    """True se o carimbo ISO já passou. Ilegível NÃO conta como vencido.
+
+    Existe para o `/saude`: comparar `datetime.fromisoformat()` direto fazia um
+    único `executar_em` corrompido derrubar a rota com **500** — e o Uptime
+    Kuma, que lê justamente esta rota, passaria a alarmar sem o diagnóstico no
+    corpo, que é a única coisa que diz a causa. "Na dúvida, não é vencido" é o
+    mesmo critério que `agendamentos_a_executar()` e `fila()` já usam.
+
+    O fuso é completado quando falta: `_iso_br` sempre grava com offset, mas um
+    registro de versão antiga (ou escrito à mão) viria ingênuo, e comparar
+    ingênuo com consciente levanta `TypeError` — outro 500 pelo mesmo motivo.
+    """
+    quando = _data_ou_nada(carimbo)
+    if quando is None:
+        return False
+    if quando.tzinfo is None:
+        quando = quando.replace(tzinfo=FUSO_BRASIL)
+    return quando < agora
+
+
 def _para_resposta(ag: dict) -> RespostaAgendamento:
     import json
     dados = json.loads(ag["dados_json"])
@@ -306,8 +327,8 @@ def saude(resposta: Response):
     """
     diag = diagnostico()
     abertos = listar_agendamentos(somente_abertos=True)
-    vencidos = [a for a in abertos
-                if datetime.fromisoformat(a["executar_em"]) < agora_br()]
+    agora = agora_br()
+    vencidos = [a for a in abertos if _ja_venceu(a.get("executar_em"), agora)]
     if not diag["ok"]:
         resposta.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     return {
@@ -753,6 +774,14 @@ class ConfigPainel(BaseModel):
     TIMEOUT_PADRAO: Optional[int] = None
     TIMEOUT_LOGIN: Optional[int] = None
     TIMEOUT_NAVEGACAO: Optional[int] = None
+    # Os dois tetos de PROTOCOLO do Selenium (v1.40.0). Entraram em
+    # `CHAVES_EDITAVEIS_PAINEL` — e portanto em `GET /config` — mas ficaram de
+    # fora deste modelo, que é `extra="forbid"`: quem lesse a configuração e
+    # devolvesse o mesmo objeto no `PUT` levava 422 e NÃO gravava nada, nem os
+    # campos válidos. O modelo de escrita tem que cobrir a mesma lista fechada
+    # que a leitura publica.
+    TIMEOUT_PAGE_LOAD: Optional[int] = None
+    TIMEOUT_SCRIPT: Optional[int] = None
     NUMERO_TENTATIVAS: Optional[int] = None
     DELAY_ENTRE_TENTATIVAS: Optional[int] = None
     MODO_HEADLESS: Optional[bool] = None
@@ -973,11 +1002,17 @@ def simular_notificacao(cidade: str):
 
 
 @app.get("/notificacoes/enviadas", tags=["histórico"], dependencies=_PROTEGIDO)
-def notificacoes_enviadas(chamado: Optional[str] = None, limite: int = 200):
+def notificacoes_enviadas(chamado: Optional[str] = None,
+                          limite: int = Query(200, ge=1, le=500)):
     """Quem foi avisado por WhatsApp, quando, e o erro quando falhou.
 
     Protegida como as demais rotas de notificação: a resposta traz número de
     telefone de gente. Filtre por `chamado` para responder a pergunta que
     motivou o registro — "o supervisor foi avisado deste chamado?".
+
+    O `limite` tem teto e piso pelo mesmo motivo de `GET /historico`, e aqui
+    pesa mais: sem eles, `?limite=-1` virava `LIMIT -1` no SQLite, que é o
+    "sem teto" dele — a rota despejava a tabela inteira de telefones numa
+    resposta só, justo a que existe para ser consultada por chamado.
     """
     return listar_notificacoes(chamado=chamado, limite=limite)

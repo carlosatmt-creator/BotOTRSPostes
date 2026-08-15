@@ -61,6 +61,45 @@ ROTAS_LIVRES = ("saude",)
 # e Notificações seguem liberadas para todo mundo que entrou.
 PREFIXOS_ADMIN = ("config",)
 
+
+def normalizar_caminho(caminho):
+    """Colapsa `.`, `..` e barras repetidas ANTES de decidir a permissão.
+
+    Sem isto, a decisão de segurança olhava um caminho e a requisição ia para
+    OUTRO. O `httpx` normaliza os segmentos de ponto ao montar a URL final
+    (medido: `/saude/../config` sai como `/config`), então
+    `GET /api/saude/../config` era classificado por `saude` — rota LIVRE — e
+    chegava em `/config` **sem sessão nenhuma**, com o `X-API-Key` e o
+    `X-Painel-Token` já injetados. Valia para escrita também:
+    `POST /api/saude/../execucoes` abria chamado real no OTRS para qualquer
+    visitante, que é exatamente a exposição que o portão da v1.42.0 fechou.
+    A variante `%2e%2e` chega aqui já decodificada pelo servidor ASGI, então
+    filtrar a string crua não bastaria.
+
+    Duas outras formas do mesmo furo: `/api//config` (segmento vazio) fazia
+    `raiz` virar `""`, escapando da checagem de admin, e `/api/x/../config`
+    dava a um operador comum o caminho para os Parâmetros do `.env`.
+
+    Normalizar (em vez de recusar) mantém o comportamento de sempre para
+    caminho legítimo: é a MESMA regra do RFC 3986 que o `httpx` aplicaria
+    adiante, só que agora quem autoriza e quem envia olham o mesmo caminho.
+    """
+    partes = []
+    for parte in caminho.split("/"):
+        if parte in ("", "."):
+            continue
+        if parte == "..":
+            if partes:
+                partes.pop()      # ".." antes da raiz não sobe: some, como no RFC
+            continue
+        partes.append(parte)
+    normalizado = "/".join(partes)
+    # Barra final é significativa para o roteador da API (redirect_slashes):
+    # preservá-la mantém a resposta igual à de antes desta correção.
+    if normalizado and caminho.endswith(("/", "/.", "/..")):
+        normalizado += "/"
+    return normalizado
+
 app = FastAPI(
     title="BotOTRSPostes — front",
     description="Serve o React, autentica a sessão e faz proxy para a API interna.",
@@ -126,6 +165,9 @@ async def proxy(caminho: str, request: Request):
     Verificado de fora antes desta mudança: `POST /api/agendamentos` respondia
     201. Esconder botões no front não resolveria nada: `curl` não vê botão.
     """
+    # Normaliza ANTES de qualquer decisão: quem autoriza e quem envia têm que
+    # olhar exatamente o mesmo caminho — ver `normalizar_caminho`.
+    caminho = normalizar_caminho(caminho)
     raiz = caminho.split("/")[0]
     if raiz not in ROTAS_LIVRES:
         usuario = exigir_sessao(request)

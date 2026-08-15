@@ -137,6 +137,23 @@ CHAVES_EDITAVEIS_PAINEL = {
     "MODO_HEADLESS": "booleano",
 }
 
+def _tem_quebra_de_linha(valor):
+    """True se o valor puder virar uma LINHA NOVA no `.env`.
+
+    A lista fechada `CHAVES_EDITAVEIS_PAINEL` existe para que ninguém grave
+    `OTRS_API_TOKEN` nem `SENHA_PAINEL_ADMIN` pela API — mas o `.env` é um
+    arquivo de uma chave por linha, e um valor com `\\n` dentro escapa da lista
+    inteira: `URL_SISTEMA=http://x\\nOTRS_API_TOKEN=escolhido-por-mim` grava
+    DUAS chaves, e a segunda é justamente a que autoriza escrever na API. O
+    mesmo truque regravaria `SENHA_PAINEL_ADMIN_HASH`.
+
+    Recusa `\\r` junto: sozinho ele não quebra linha no `.env`, mas o
+    `python-dotenv` normaliza fim de linha e o valor lido deixaria de ser o
+    gravado — melhor recusar do que gravar algo que ninguém consegue prever.
+    """
+    return any(c in str(valor) for c in ("\n", "\r", "\x00"))
+
+
 def validar_config_painel(valores):
     """Confere os valores antes de gravar no .env. Devolve lista de erros.
 
@@ -149,6 +166,10 @@ def validar_config_painel(valores):
         tipo = CHAVES_EDITAVEIS_PAINEL.get(chave)
         if tipo is None:
             erros.append(f"'{chave}' não é uma configuração editável pelo painel.")
+        elif _tem_quebra_de_linha(valor):
+            # Não repete o valor na mensagem: seria eco de conteúdo escolhido
+            # por quem chamou, e `SENHA` passa por aqui.
+            erros.append(f"'{chave}' não pode conter quebra de linha.")
         elif tipo == "inteiro":
             try:
                 if int(str(valor)) <= 0:
@@ -221,6 +242,18 @@ class ConfigManager:
         self.config[key] = str(value)
 
     def save(self):
+        # Última barreira antes do disco: um valor com quebra de linha vira uma
+        # CHAVE NOVA no `.env` e escapa da lista fechada `CHAVES_EDITAVEIS_PAINEL`
+        # (ver `_tem_quebra_de_linha`). A rota da API já recusa isso com 422; aqui
+        # é o backstop para qualquer outro caminho que chegue ao `set()`, e por
+        # isso levanta em vez de "consertar" calado — corrigir o valor gravaria
+        # algo diferente do que se pediu, e o `.env` guarda credencial.
+        for chave, valor in self.config.items():
+            if _tem_quebra_de_linha(valor):
+                raise ValueError(
+                    f"Valor de '{chave}' contém quebra de linha e não pode ir para o .env."
+                )
+
         lines = []
         written_keys = set()
         if os.path.exists(self.filepath):
