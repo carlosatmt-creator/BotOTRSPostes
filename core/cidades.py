@@ -7,6 +7,7 @@ import json
 import logging
 import os
 
+from core.arquivos import gravar_json_atomico
 from core.config import BASE_DIR
 
 logger = logging.getLogger(__name__)
@@ -21,10 +22,42 @@ class CidadesIndisponiveis(Exception):
 # (antes eram ~100 linhas de dicionário direto no código da tela).
 CIDADES_JSON_PATH = os.path.join(BASE_DIR, "cidades.json")
 
+def _conferir_formato(dados):
+    """Garante que o JSON lido é mesmo `{empresa: {cidade: regional}}`.
+
+    JSON válido não quer dizer estrutura válida: um arquivo com uma LISTA no
+    topo (ou com uma lista no lugar do mapa de uma empresa) passava reto.
+    Quem pagava era `recarregar_cidades_se_mudou()`, que faz
+    `CIDADES_POR_EMPRESA.clear()` e só então `.update(novo)` — o `update` com
+    algo que não é mapa levanta DEPOIS do `clear()` e deixa o processo com o
+    mapa VAZIO, exatamente o oposto do que aquela função promete ("mantém o
+    mapa anterior"). Dali em diante todo agendamento falharia na validação com
+    "cidade não cadastrada", e nada apontaria o arquivo como culpado.
+
+    Levanta `ValueError` de propósito: serve tanto à LEITURA (que traduz para
+    `CidadesIndisponiveis`) quanto à GRAVAÇÃO. No `PUT /cidades/{empresa}` da
+    API o `except (OSError, ValueError)` já existente vira um 500 **com a
+    mensagem acima dentro** ("Não foi possível gravar: ..."); uma
+    `CidadesIndisponiveis` escaparia daquele `except` e daria o 500 genérico
+    do FastAPI, sem dizer o que estava errado.
+    """
+    if not isinstance(dados, dict):
+        raise ValueError(
+            "O arquivo `cidades.json` precisa ser um objeto {empresa: {cidade: regional}}."
+        )
+    for empresa, mapa in dados.items():
+        if not isinstance(mapa, dict):
+            raise ValueError(
+                f"Em `cidades.json`, a empresa '{empresa}' precisa ser um objeto "
+                f"{{cidade: regional}}."
+            )
+    return dados
+
+
 def carregar_cidades_por_empresa():
     try:
         with open(CIDADES_JSON_PATH, "r", encoding="utf-8") as f:
-            return json.load(f)
+            return _conferir_formato(json.load(f))
     except FileNotFoundError:
         logger.error(f"❌ Arquivo cidades.json não encontrado em {CIDADES_JSON_PATH}")
         raise CidadesIndisponiveis(
@@ -36,6 +69,28 @@ def carregar_cidades_por_empresa():
         raise CidadesIndisponiveis(
             f"O arquivo `cidades.json` está com um erro de formatação: {e}"
         )
+    except (OSError, UnicodeDecodeError) as e:
+        # Qualquer OUTRO problema de leitura (permissão, arquivo virou
+        # diretório, byte inválido) também precisa sair como
+        # `CidadesIndisponiveis`, e não como o erro cru.
+        #
+        # Não é só cosmética: quem chama isto em produção é
+        # `recarregar_cidades_se_mudou()`, de dentro de `executar_agendamento`.
+        # Lá, um erro que NÃO seja `CidadesIndisponiveis` escapa do `except`
+        # da função e cai no cercado que marca o agendamento como AG_ERRO — ou
+        # seja, uma falha passageira ao reler um arquivo de apoio faria o
+        # chamado NÃO ser aberto, mesmo com o mapa de cidades intacto em
+        # memória. É o desfecho que este projeto inteiro existe para evitar.
+        logger.error(f"❌ cidades.json ilegível: {e}")
+        raise CidadesIndisponiveis(
+            f"O arquivo `cidades.json` não pôde ser lido: {e}"
+        )
+    except ValueError as e:
+        # Só chega aqui o que `_conferir_formato` recusou: JSON válido, forma
+        # errada. (`JSONDecodeError` é subclasse de `ValueError`, mas já foi
+        # tratado na cláusula acima, que vem antes.)
+        logger.error(f"❌ cidades.json com estrutura inesperada: {e}")
+        raise CidadesIndisponiveis(str(e))
 
 CIDADES_POR_EMPRESA = carregar_cidades_por_empresa()
 
@@ -71,12 +126,18 @@ def recarregar_cidades_se_mudou():
         return False
     try:
         novo = carregar_cidades_por_empresa()
-    except CidadesIndisponiveis:
+    except Exception:
         # Arquivo temporariamente inválido (troca não terminou de propagar,
         # por exemplo). Mantém o mapa velho em memória em vez de esvaziar —
         # continuar validando contra o que já se sabia é mais seguro que
         # recusar tudo por um arquivo que só está sendo escrito agora.
-        logger.exception("[cidades] cidades.json mudou mas está inválido; mantendo o mapa anterior.")
+        #
+        # `Exception`, e não só `CidadesIndisponiveis`: quem chama isto é
+        # `executar_agendamento`, de dentro do cercado que marca AG_ERRO. Uma
+        # releitura que falhe por um motivo imprevisto NÃO pode transformar-se
+        # em chamado não aberto — o mapa em memória continua servindo, e é
+        # esta função inteira que é um extra, não o contrário.
+        logger.exception("[cidades] cidades.json mudou mas não pôde ser lido; mantendo o mapa anterior.")
         return False
     CIDADES_POR_EMPRESA.clear()
     CIDADES_POR_EMPRESA.update(novo)
@@ -89,26 +150,24 @@ def salvar_cidades_por_empresa(dados):
 
     Vale o cuidado extra porque um cidades.json truncado no meio de uma escrita
     derruba o app INTEIRO na próxima carga - `carregar_cidades_por_empresa()`
-    chama `st.stop()` quando o JSON está inválido. Escrevendo num temporário e
-    usando os.replace (troca atômica), o arquivo bom nunca fica pela metade.
+    levanta `CidadesIndisponiveis` quando o JSON está inválido. Escrevendo num
+    temporário e usando os.replace (troca atômica), o arquivo bom nunca fica
+    pela metade.
+
+    O como está em `gravar_json_atomico()`, compartilhado com o
+    notificacoes.json: temporário de nome ÚNICO (o `.tmp` de nome fixo que
+    estava aqui era clobberado por duas gravações simultâneas, que é o cenário
+    normal das rotas síncronas do FastAPI), `fsync` antes do `replace`, e
+    `.bak` gravado com o mesmo cuidado.
     """
     if not isinstance(dados, dict) or not dados:
         raise ValueError("Estrutura de cidades vazia ou inválida; nada foi gravado.")
+    # Mesma conferência de forma que a leitura faz: gravar `{"OnNet": []}` aqui
+    # produziria um arquivo que a próxima carga recusa - e aí ninguém consegue
+    # abrir a tela nem para desfazer.
+    _conferir_formato(dados)
 
-    if os.path.exists(CIDADES_JSON_PATH):
-        try:
-            with open(CIDADES_JSON_PATH, "rb") as origem:
-                conteudo = origem.read()
-            with open(CIDADES_JSON_PATH + ".bak", "wb") as destino:
-                destino.write(conteudo)
-        except OSError as e:
-            logger.warning(f"⚠️ Não foi possível fazer backup do cidades.json: {e}")
-
-    temporario = CIDADES_JSON_PATH + ".tmp"
-    with open(temporario, "w", encoding="utf-8") as f:
-        # ensure_ascii=False preserva os acentos ("Patrocínio", não "Patrocínio")
-        json.dump(dados, f, ensure_ascii=False, indent=2, sort_keys=True)
-    os.replace(temporario, CIDADES_JSON_PATH)
+    gravar_json_atomico(CIDADES_JSON_PATH, dados)
 
     # Atualiza o mapa em memória NO LUGAR (clear/update, não rebind): quem fez
     # `from core import CIDADES_POR_EMPRESA` segurou uma referência ao objeto, e

@@ -22,7 +22,7 @@ from datetime import datetime, timedelta
 from core.banco import (agendamentos_a_executar, agendamentos_com_erro,
                         chamados_sem_aviso,
                         verificacao_mais_recente)
-from core.config import LOG_DIR, agora_br
+from core.config import FUSO_BRASIL, LOG_DIR, agora_br
 from core.notificacoes import carregar_notificacoes, normalizar_numero_whatsapp
 
 logger = logging.getLogger(__name__)
@@ -89,6 +89,25 @@ BACKUP_MARCADOR = os.path.join(LOG_DIR, "ultimo-backup.json")
 ALERTA_COOLDOWN_H = int(os.getenv("OTRS_ALERTA_COOLDOWN_H", "6"))
 
 
+def _com_fuso(momento):
+    """Devolve o carimbo SEMPRE com fuso, assumindo Brasília quando vier sem.
+
+    Os dois arquivos lidos aqui (`.executor_heartbeat.json` e
+    `ultimo-backup.json`) são escritos por processos que carimbam com fuso, mas
+    `datetime.fromisoformat` aceita string SEM offset sem reclamar — e aí o
+    `agora_br() - carimbo` lá no `diagnostico()` levanta `TypeError` ("can't
+    subtract offset-naive and offset-aware"). Isso derrubaria o `/saude`
+    INTEIRO por causa de um arquivo de apoio: o monitor receberia 500 sem
+    corpo, e o motivo real (disco, executor, fila...) nunca chegaria a
+    ninguém, que é exatamente o desfecho que este módulo existe para evitar.
+
+    Um carimbo sem offset só pode ter vindo de um arquivo editado à mão ou de
+    uma versão antiga; tratá-lo como horário de Brasília é o palpite certo,
+    porque é o fuso em que tudo neste projeto é gravado.
+    """
+    return momento if momento.tzinfo is not None else momento.replace(tzinfo=FUSO_BRASIL)
+
+
 # --- SINAL DE VIDA DO EXECUTOR ---
 def registrar_heartbeat():
     """Carimba que o executor está vivo. Nunca levanta exceção.
@@ -107,7 +126,7 @@ def ultimo_heartbeat():
     """Momento do último sinal de vida, ou None se nunca houve (ou é ilegível)."""
     try:
         with open(HEARTBEAT_FILE, encoding="utf-8") as f:
-            return datetime.fromisoformat(json.load(f)["em"])
+            return _com_fuso(datetime.fromisoformat(json.load(f)["em"]))
     except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
         return None
 
@@ -122,7 +141,7 @@ def ultimo_backup():
     try:
         with open(BACKUP_MARCADOR, encoding="utf-8") as fh:
             dados = json.load(fh)
-        return {**dados, "quando": datetime.fromisoformat(dados["quando"])}
+        return {**dados, "quando": _com_fuso(datetime.fromisoformat(dados["quando"]))}
     except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
         return None
 
@@ -240,7 +259,18 @@ def diagnostico():
                 f"Confira o container `otrs_backup`."
             )
 
-    verificado_em = verificacao_mais_recente()
+    # Único dado do retrato que NÃO decide o 503: é informação para a tela.
+    # Mesmo assim precisa do try, e pelo mesmo motivo das cinco consultas
+    # acima: sem ele, um banco travado (ou o disco cheio, que é justamente
+    # quando o SQLite começa a recusar leitura) faria `diagnostico()` levantar,
+    # o `/saude` devolver 500 SEM CORPO, e o motivo real morrer ali. O Kuma
+    # ainda alarmaria pelo código HTTP, mas ele só sabe dizer "status code";
+    # quem carrega o porquê é este dicionário.
+    try:
+        verificado_em = verificacao_mais_recente()
+    except Exception:
+        logger.exception("[saude] falha ao ler a última verificação de status")
+        verificado_em = None
     return {
         "ok": not problemas,
         "problemas": problemas,

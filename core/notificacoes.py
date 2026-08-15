@@ -4,6 +4,7 @@ import logging
 import os
 import re
 
+from core.arquivos import gravar_json_atomico
 from core.config import BASE_DIR
 
 logger = logging.getLogger(__name__)
@@ -37,10 +38,17 @@ def carregar_notificacoes():
             dados = json.load(f)
     except FileNotFoundError:
         return padrao
-    except json.JSONDecodeError as e:
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
         # Diferente do cidades.json, aqui NÃO derrubamos o app: sem notificação
         # o chamado continua sendo criado normalmente.
-        logger.error(f"❌ notificacoes.json inválido ({e}); usando a configuração padrão.")
+        #
+        # A lista cobre mais que `JSONDecodeError` porque os dois chamadores
+        # desta função estão em caminhos que não podem quebrar: o WhatsApp
+        # best-effort (`resolver_destinos_whatsapp`) e — pior — o
+        # `destino_de_alertas()` da saúde. Uma leitura que falhasse por
+        # permissão ou byte inválido deixaria o sistema SEM PARA QUEM alertar
+        # justamente na hora em que há o que alertar.
+        logger.error(f"❌ notificacoes.json ilegível ({e}); usando a configuração padrão.")
         return padrao
     if not isinstance(dados, dict):
         return padrao
@@ -49,20 +57,18 @@ def carregar_notificacoes():
     return dados
 
 def salvar_notificacoes(dados):
-    """Grava notificacoes.json com backup e escrita atômica (mesmo cuidado do cidades.json)."""
+    """Grava notificacoes.json com backup e escrita atômica (mesmo cuidado do cidades.json).
+
+    O "mesmo cuidado" passou a ser literalmente o mesmo código:
+    `gravar_json_atomico()`. Antes as duas cópias haviam divergido do que
+    prometiam — temporário de nome FIXO (`<arquivo>.tmp`), que duas gravações
+    simultâneas pelas rotas síncronas do FastAPI truncam uma para a outra, e
+    sem `fsync`, então o `os.replace` podia publicar um arquivo ainda vazio se
+    a máquina caísse no intervalo.
+    """
     if not isinstance(dados, dict):
         raise ValueError("Configuração de notificações inválida; nada foi gravado.")
-    if os.path.exists(NOTIFICACOES_JSON_PATH):
-        try:
-            with open(NOTIFICACOES_JSON_PATH, "rb") as origem, \
-                 open(NOTIFICACOES_JSON_PATH + ".bak", "wb") as destino:
-                destino.write(origem.read())
-        except OSError as e:
-            logger.warning(f"⚠️ Não foi possível fazer backup do notificacoes.json: {e}")
-    temporario = NOTIFICACOES_JSON_PATH + ".tmp"
-    with open(temporario, "w", encoding="utf-8") as f:
-        json.dump(dados, f, ensure_ascii=False, indent=2, sort_keys=True)
-    os.replace(temporario, NOTIFICACOES_JSON_PATH)
+    gravar_json_atomico(NOTIFICACOES_JSON_PATH, dados)
     logger.info("notificacoes.json atualizado.")
 
 def validar_notificacoes(dados):

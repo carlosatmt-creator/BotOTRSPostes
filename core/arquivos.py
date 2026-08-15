@@ -1,4 +1,5 @@
-"""Anexos: pasta temporária, limpeza de órfãos e tipos de arquivo."""
+"""Arquivos em disco: anexos temporários e gravação segura de JSON de apoio."""
+import json
 import logging
 import os
 import uuid
@@ -7,6 +8,62 @@ from datetime import datetime, timedelta
 from core.config import BASE_DIR
 
 logger = logging.getLogger(__name__)
+
+
+# --- GRAVAÇÃO SEGURA DE JSON DE APOIO ---
+# Mora aqui, e não em cada módulo, porque `cidades.json` e `notificacoes.json`
+# correm exatamente o mesmo risco e a receita é a mesma. Vale o cuidado porque
+# um `cidades.json` truncado derruba o app INTEIRO na carga seguinte: o núcleo
+# levanta `CidadesIndisponiveis` e não há tela de cidade nenhuma.
+def gravar_json_atomico(caminho, dados, com_backup=True):
+    """Grava JSON de forma atômica, com `.bak` do conteúdo anterior.
+
+    Três detalhes que a versão anterior (uma em cada módulo) não tinha:
+
+    - **O temporário tem nome ÚNICO.** Antes era o caminho fixo `<arquivo>.tmp`.
+      As rotas de configuração da API são síncronas e o FastAPI as roda num
+      pool de threads, então duas gravações simultâneas abriam o MESMO `.tmp`:
+      a segunda truncava o arquivo enquanto a primeira ainda escrevia, e o
+      `os.replace` da primeira publicava o conteúdo pela metade — justamente o
+      arquivo quebrado que a escrita atômica existe para impedir.
+    - **`flush` + `fsync` antes do `replace`.** Sem isso o `os.replace` é
+      atômico quanto ao *nome*, mas o conteúdo ainda pode estar só no cache do
+      SO; uma queda de energia no intervalo publica um arquivo vazio. É o mesmo
+      par que a poda do histórico já usa antes de apagar linha do banco.
+    - **O temporário é removido se algo falhar no meio**, para uma falha de
+      disco não deixar lixo acumulando na raiz do projeto.
+
+    O `.bak` também passa a ser gravado atomicamente: ele é a única cópia de
+    recuperação, e um `.bak` truncado por concorrência não recupera nada.
+    """
+    if com_backup and os.path.exists(caminho):
+        try:
+            with open(caminho, "rb") as origem:
+                conteudo = origem.read()
+            _escrever_atomico(caminho + ".bak", conteudo)
+        except OSError as e:
+            logger.warning(f"⚠️ Não foi possível fazer backup de {os.path.basename(caminho)}: {e}")
+
+    texto = json.dumps(dados, ensure_ascii=False, indent=2, sort_keys=True)
+    # ensure_ascii=False preserva os acentos ("Patrocínio", não "Patrocínio")
+    _escrever_atomico(caminho, texto.encode("utf-8"))
+
+
+def _escrever_atomico(caminho, conteudo_bytes):
+    """Escreve `conteudo_bytes` em `caminho` por temporário único + `os.replace`."""
+    temporario = f"{caminho}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        with open(temporario, "wb") as f:
+            f.write(conteudo_bytes)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temporario, caminho)
+    except Exception:
+        try:
+            os.remove(temporario)
+        except OSError:
+            pass
+        raise
 
 # As imagens anexadas são gravadas em temp_uploads/ e apagadas no fim de cada
 # automação - mas só quando ela termina. Se falhar no meio (ou o container

@@ -55,6 +55,7 @@ HISTORICO_MESES = int(os.getenv("OTRS_HISTORICO_MESES", "36"))
 
 PREFIXO = "historico-"
 SUFIXO = ".db"
+PARCIAL = ".parcial"
 MARCADOR = "ultimo-backup.json"
 ARQUIVO_MORTO = "historico-arquivado.jsonl"
 
@@ -99,7 +100,12 @@ def conferir(caminho):
 
 
 def rotacionar(destino_dir, manter):
-    """Deixa só os `manter` backups mais recentes. Devolve quantos apagou."""
+    """Deixa só os `manter` backups mais recentes. Devolve quantos apagou.
+
+    Só enxerga arquivo terminado em `.db`: o `.parcial` de uma cópia em
+    andamento não pode contar como backup bom nem ser apagado por engano.
+    Quem limpa parcial abandonado é `_limpar_parciais()`.
+    """
     arquivos = sorted(
         f for f in os.listdir(destino_dir)
         if f.startswith(PREFIXO) and f.endswith(SUFIXO)
@@ -108,6 +114,40 @@ def rotacionar(destino_dir, manter):
     for f in sobrando:
         os.remove(os.path.join(destino_dir, f))
     return len(sobrando)
+
+
+def _limpar_parciais(destino_dir):
+    """Apaga `.parcial` deixados por rodadas que morreram no meio da cópia.
+
+    Existe porque o `.parcial` era um vazamento de disco silencioso: se
+    `copiar()` levantasse (disco do backup cheio, banco de origem travado, o
+    container morto no meio), o arquivo ficava lá — do TAMANHO DO BANCO
+    INTEIRO — e nunca era removido, porque `rotacionar()` só olha para `.db`.
+    Uma rodada por dia, um resto por dia, para sempre.
+
+    Num projeto cuja história começa com "um log encheu o disco e derrubou os
+    outros serviços do host", deixar o processo de backup ser a próxima causa
+    de disco cheio seria uma ironia cara. Nunca levanta: o backup de hoje é
+    mais importante que a faxina.
+    """
+    removidos = 0
+    try:
+        for nome in os.listdir(destino_dir):
+            if not (nome.startswith(PREFIXO) and nome.endswith(PARCIAL)):
+                continue
+            try:
+                os.remove(os.path.join(destino_dir, nome))
+                removidos += 1
+            except OSError:
+                continue
+    except OSError:
+        return 0
+    if removidos:
+        logger.warning(
+            f"[backup] {removidos} cópia(s) parcial(is) de rodadas anteriores "
+            f"removida(s) de {destino_dir}"
+        )
+    return removidos
 
 
 def _data_do_registro(data_criacao):
@@ -190,17 +230,29 @@ def fazer_backup(origem=ORIGEM, destino_dir=DESTINO, manter=MANTER):
         raise FileNotFoundError(f"banco de origem não existe: {origem}")
     os.makedirs(destino_dir, exist_ok=True)
 
+    # Antes de escrever mais um: resto de rodada anterior não pode acumular.
+    _limpar_parciais(destino_dir)
+
     carimbo = _agora().strftime("%Y%m%d-%H%M%S")
     # `.parcial` até estar verificado: assim uma queda no meio nunca deixa um
     # arquivo com nome de backup bom, que a rotação depois preservaria.
-    parcial = os.path.join(destino_dir, f"{PREFIXO}{carimbo}{SUFIXO}.parcial")
+    parcial = os.path.join(destino_dir, f"{PREFIXO}{carimbo}{SUFIXO}{PARCIAL}")
     final = os.path.join(destino_dir, f"{PREFIXO}{carimbo}{SUFIXO}")
 
-    copiar(origem, parcial)
-    ok, motivo, chamados = conferir(parcial)
-    if not ok:
-        os.remove(parcial)
-        raise RuntimeError(f"a cópia não passou na verificação ({motivo})")
+    # O `try` cobre a CÓPIA também, não só a verificação: antes, uma falha
+    # dentro de `copiar()` (o caso mais provável — é ela que escreve os
+    # megabytes) escapava sem apagar nada e deixava o parcial no disco.
+    try:
+        copiar(origem, parcial)
+        ok, motivo, chamados = conferir(parcial)
+        if not ok:
+            raise RuntimeError(f"a cópia não passou na verificação ({motivo})")
+    except Exception:
+        try:
+            os.remove(parcial)
+        except OSError:
+            pass
+        raise
 
     os.replace(parcial, final)
     removidos = rotacionar(destino_dir, manter)
@@ -233,20 +285,31 @@ def _uma_vez():
             f"[backup] {r['arquivo']} · {r['chamados']} chamados · "
             f"{r['bytes'] / 1024:.0f} KB · {r['antigos_removidos']} antigos removidos"
         )
-        # A poda vem DEPOIS, e só com o backup do dia já verificado: se ela
-        # falhar, o pior que acontece é o banco seguir com registro velho.
+    except Exception:
+        # Não propaga: no laço, uma falha de hoje não pode matar o backup de
+        # amanhã. O traceback vai para o `docker logs otrs_backup`.
+        logger.exception("[backup] FALHOU")
+        return False
+
+    # A poda vem DEPOIS, e só com o backup do dia já verificado: se ela falhar,
+    # o pior que acontece é o banco seguir com registro velho.
+    #
+    # Em `try` PRÓPRIO porque era isso que a frase acima prometia e o código
+    # não fazia: com as duas no mesmo bloco, uma poda que falhasse era logada
+    # como "[backup] FALHOU" — e quem lesse `docker logs otrs_backup` iria
+    # caçar um problema de backup que não existe, com a cópia do dia já
+    # gravada e verificada em disco. O `/saude`, que lê o marcador, diria (com
+    # razão) que o backup está em dia, e os dois pareceriam discordar.
+    try:
         arquivados = podar_historico(ORIGEM, DESTINO)
         if arquivados:
             logger.info(
                 f"[backup] {arquivados} solicitações com mais de "
                 f"{HISTORICO_MESES} meses foram para {ARQUIVO_MORTO}"
             )
-        return True
     except Exception:
-        # Não propaga: no laço, uma falha de hoje não pode matar o backup de
-        # amanhã. O traceback vai para o `docker logs otrs_backup`.
-        logger.exception("[backup] FALHOU")
-        return False
+        logger.exception("[backup] a PODA falhou (o backup do dia está gravado e verificado)")
+    return True
 
 
 def main():

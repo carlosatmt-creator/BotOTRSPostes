@@ -133,9 +133,31 @@ def notificar_supervisor_whatsapp(config, dados, chamado_filho, caminhos_imagens
     aviso extra, nunca pode derrubar o resultado de sucesso da criação do
     chamado no OTRS (que já aconteceu antes desta função ser chamada)."""
     def avisar(msg):
+        """Loga e repassa para quem acompanha. NUNCA levanta.
+
+        O `status_cb` é de quem chama (a tela, ou o `avisar` do executor, que
+        grava progresso no banco). Deixá-lo levantar aqui dentro causava dois
+        estragos, ambos piores que perder uma linha de progresso:
+
+        - Chamado DENTRO do laço de destinatários, logo depois de um envio bem
+          sucedido, a exceção caía no `except` do laço e o destinatário era
+          gravado como FALHA. Um chamado cujo aviso chegou entraria em
+          `chamados_sem_aviso()` e acenderia um 503 mentiroso, além de um
+          WhatsApp de alerta dizendo que ninguém foi avisado.
+        - Chamado no `except` externo (a última linha desta função), a exceção
+          escapava de `notificar_supervisor_whatsapp` inteira e subia até
+          `executar_agendamento`, que marca AG_ERRO — o chamado JÁ estava
+          criado no OTRS, mas a fila diria "chamado NÃO foi aberto", os anexos
+          não seriam limpos, e o operador seria levado a abrir um DUPLICADO.
+
+        O WhatsApp é aviso extra: não pode mudar o resultado de nada.
+        """
         logger.info(msg)
         if status_cb:
-            status_cb(msg)
+            try:
+                status_cb(msg)
+            except Exception:
+                logger.debug("status_cb do WhatsApp levantou; seguindo", exc_info=True)
 
     try:
         destinos = resolver_destinos_whatsapp(dados.get("cidade"), dados.get("regiao"))
@@ -186,6 +208,9 @@ def notificar_supervisor_whatsapp(config, dados, chamado_filho, caminhos_imagens
         return enviados > 0
     except Exception as e:
         logger.warning(f"⚠️ Falha ao notificar via WhatsApp (chamado seguiu criado normalmente): {e}", exc_info=True)
-        if status_cb:
-            status_cb(f"⚠️ Falha ao notificar via WhatsApp: {e}")
+        # `avisar`, não `status_cb` direto: este é o último ponto da função, e
+        # uma exceção aqui não teria mais nenhum `except` acima dela — sairia
+        # de `notificar_supervisor_whatsapp` levando junto o resultado de uma
+        # execução que DEU CERTO.
+        avisar(f"⚠️ Falha ao notificar via WhatsApp: {e}")
         return False
