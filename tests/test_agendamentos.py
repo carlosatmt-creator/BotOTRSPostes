@@ -458,3 +458,199 @@ def test_cancelar_e_reivindicar_ao_mesmo_tempo_so_um_vence(core, dados_validos, 
         assert status_final == core.AG_EXECUTANDO
         assert os.path.isfile(guardado), \
             "reivindicação que venceu não pode perder o anexo que o robô ainda vai usar"
+
+
+# --------------------------------------------------------------------------
+# As outras corridas possíveis sobre o MESMO registro
+# --------------------------------------------------------------------------
+# A janela não é teórica nem de milissegundos. `_ciclo_executor()` lê a lista de
+# vencidos UMA vez e depois percorre item a item, e cada item leva de 2 a 4 min
+# de Selenium — enquanto isso o operador continua mexendo na tela nos itens que
+# ainda não saíram. Ou seja: entre "o executor decidiu que vai executar #7" e "o
+# executor reivindica #7" passam MINUTOS em que remarcar, antecipar e cancelar
+# chegam no meio.
+#
+# O que nenhuma dessas corridas pode produzir é um `executando` rebaixado para
+# `pendente`: o executor reivindicaria de novo e nasceria um SEGUNDO chamado
+# para a mesma solicitação. Por isso as três operações do operador têm guard de
+# status e a reivindicação é um UPDATE condicional — o SQLite serializa os dois
+# e o perdedor não muda nada.
+def _correr(alvos):
+    """Roda as funções em threads de verdade, largando todas no mesmo instante.
+
+    A `Barrier` é o que faz a corrida existir: sem ela a primeira thread
+    normalmente termina antes de a segunda começar, e o teste passaria sem
+    nunca ter sobreposto nada. Exceções são coletadas e devolvidas — thread que
+    estoura sozinha não reprova teste nenhum, só imprime no console.
+    """
+    largada = threading.Barrier(len(alvos))
+    erros = []
+
+    def _envelope(fn):
+        def _rodar():
+            try:
+                largada.wait(timeout=5)
+                fn()
+            except Exception as e:                    # pragma: no cover - só falha
+                erros.append(e)
+        return _rodar
+
+    threads = [threading.Thread(target=_envelope(fn)) for fn in alvos]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    assert not any(t.is_alive() for t in threads), "alguma thread travou na corrida"
+    assert not erros, f"a corrida levantou exceção: {erros}"
+
+
+def test_remarcar_e_reivindicar_ao_mesmo_tempo_nao_rebaixa_a_execucao(core, dados_validos):
+    """Operador remarca no exato instante em que o executor reivindica.
+
+    Os dois começam de `pendente`, então a reivindicação SEMPRE vence — remarcar
+    deixa o status em `pendente`, e é justamente por isso que o resultado nunca
+    pode ser um agendamento `pendente` no fim: seria o mesmo registro voltando
+    para a fila com o robô já em cima dele.
+
+    Quem chegou primeiro se lê pela data: se a remarcação passou antes da
+    reivindicação, a data nova está gravada; se passou depois, ela foi recusada
+    e a data velha continua lá. As duas leituras têm que concordar — um `True`
+    de `atualizar_datahora_agendamento()` com a data velha no banco (ou o
+    contrário) significaria escrita perdida.
+    """
+    ag_id, marcado_para = _cria(core, dados_validos, dias=2)
+    novo = core.agora_br() + timedelta(days=9)
+    resultados = {}
+
+    _correr([
+        lambda: resultados.__setitem__("remarcou", core.atualizar_datahora_agendamento(ag_id, novo)),
+        lambda: resultados.__setitem__("reivindicou", core.reivindicar_agendamento(ag_id)),
+    ])
+
+    ag = core.obter_agendamento(ag_id)
+    assert resultados["reivindicou"] is True, \
+        "remarcar não pode roubar da reivindicação: o executor ficaria sem o agendamento"
+    assert ag["status"] == core.AG_EXECUTANDO, \
+        "nunca pode terminar em 'pendente' — o executor reivindicaria de novo e abriria um 2º chamado"
+    assert ag["executar_em"].startswith(novo.strftime("%Y-%m-%d")) == resultados["remarcou"], \
+        f"o retorno e o banco discordam sobre a remarcação: {resultados}, {ag['executar_em']}"
+    if not resultados["remarcou"]:
+        assert ag["executar_em"].startswith(marcado_para.strftime("%Y-%m-%d")), \
+            "remarcação recusada não pode ter mexido na data mesmo assim"
+
+
+def test_antecipar_e_reivindicar_ao_mesmo_tempo_nao_rebaixa_a_execucao(core, dados_validos):
+    """Mesma corrida pelo botão "Criar agora", que é o caminho mais provável.
+
+    É o clique que o operador dá JUSTAMENTE quando o executor está varrendo a
+    fila — ele quer que saia agora, e o executor já ia pegar. Antecipar também
+    devolve o status para `pendente`, então tem o mesmo potencial de rebaixar um
+    `executando`; o guard de `AG_STATUS_EDITAVEIS` é o que impede.
+    """
+    ag_id, _ = _cria(core, dados_validos, dias=5)
+    hoje = core.agora_br().strftime("%Y-%m-%d")
+    resultados = {}
+
+    _correr([
+        lambda: resultados.__setitem__("antecipou", core.antecipar_agendamento(ag_id)),
+        lambda: resultados.__setitem__("reivindicou", core.reivindicar_agendamento(ag_id)),
+    ])
+
+    ag = core.obter_agendamento(ag_id)
+    assert resultados["reivindicou"] is True, "antecipar não pode roubar da reivindicação"
+    assert ag["status"] == core.AG_EXECUTANDO, \
+        "'criar agora' no meio da reivindicação não pode devolver o registro para a fila"
+    assert ag["executar_em"].startswith(hoje) == resultados["antecipou"], \
+        f"o retorno e o banco discordam sobre a antecipação: {resultados}, {ag['executar_em']}"
+
+
+def test_dois_cancelamentos_simultaneos_valem_por_um(core, dados_validos, anexo, anexos_dir):
+    """Duplo clique em "Cancelar" — ou duas abas da tela abertas no mesmo item.
+
+    Cancelar é idempotente por resultado (o agendamento acaba cancelado das duas
+    formas), mas não por efeito: quem devolve `True` é quem apaga os anexos e
+    quem escreve no log. Dois `True` significaria contar duas vezes um
+    cancelamento que aconteceu uma vez só — e, num caminho que reagisse ao
+    retorno (notificar, estornar, decrementar), dobraria o efeito.
+    """
+    ag_id, _ = _cria(core, dados_validos, anexos=[anexo])
+    guardado = os.path.join(anexos_dir, "foto_local.png")
+    resultados = []
+
+    _correr([lambda: resultados.append(core.cancelar_agendamento(ag_id)) for _ in range(2)])
+
+    assert sorted(resultados) == [False, True], \
+        f"exatamente um dos dois cancelamentos tinha que valer, veio {resultados}"
+    assert core.obter_agendamento(ag_id)["status"] == core.AG_CANCELADO
+    assert not os.path.exists(guardado), "o cancelamento que valeu tem que limpar o anexo"
+    assert core.cancelar_agendamento(ag_id) is False, \
+        "cancelar de novo depois, sem corrida nenhuma, continua sendo não-operação"
+
+
+# --------------------------------------------------------------------------
+# "Criar agora" cancelado antes de o executor chegar nele
+# --------------------------------------------------------------------------
+def test_cancelar_antes_do_primeiro_ciclo_nao_abre_chamado(core, executor_mod, dados_validos, robo):
+    """Enfileirou, se arrependeu e cancelou antes de o executor acordar.
+
+    A fila não é estrutura separada: `enfileirar_execucao()` grava um
+    agendamento com `executar_em` = agora, e o executor só passa a cada
+    `EXECUTOR_INTERVALO_S`. Nessa fresta o cancelamento é normal (o registro
+    está `pendente`) e tem que valer — senão o operador vê "cancelado" na tela e
+    o chamado nasce no OTRS assim mesmo.
+    """
+    ag_id = core.enfileirar_execucao(dados_validos, [], False, dados_validos["data"])
+    assert core.cancelar_agendamento(ag_id) is True
+
+    executar, _ = core.agendamentos_a_executar()
+    assert ag_id not in [a["id"] for a in executar], "cancelado não pode continuar na fila"
+
+    executor_mod._ciclo_executor(config=None)
+
+    assert robo.chamadas == [], "o robô não pode ter sido chamado para um item cancelado"
+    assert core.obter_agendamento(ag_id)["status"] == core.AG_CANCELADO
+
+
+def test_cancelar_entre_a_gravacao_e_a_marca_de_origem_nao_ressuscita(
+        core, banco_mod, executor_mod, dados_validos, anexo, anexos_dir, robo, monkeypatch):
+    """A fresta de dentro do `enfileirar_execucao()`, que são DUAS escritas.
+
+    Primeiro `criar_agendamento()` grava e commita; só depois um segundo UPDATE
+    carimba `origem = 'imediato'`. Entre as duas o registro já existe, já é
+    visível para a tela e já é cancelável — e o UPDATE de origem não tem guard
+    de status nenhum (`WHERE id = ?`). Se ele mexesse no status, o cancelamento
+    seria desfeito por uma escrita puramente cosmética.
+
+    O cancelamento roda numa thread de verdade, presa exatamente nesse ponto,
+    porque é o único jeito de garantir a ordem: em corrida livre ele quase
+    sempre chegaria depois das duas escritas e o teste não provaria nada.
+    """
+    original = banco_mod.criar_agendamento
+    cancelamento = {}
+
+    def criar_e_ser_cancelado_no_meio(*args, **kwargs):
+        novo_id = original(*args, **kwargs)
+        # A tela cancela AQUI: depois do INSERT, antes do carimbo de origem.
+        t = threading.Thread(
+            target=lambda: cancelamento.__setitem__("ok", core.cancelar_agendamento(novo_id)))
+        t.start()
+        t.join(timeout=10)
+        assert not t.is_alive(), "o cancelamento travou no meio da gravação"
+        return novo_id
+
+    monkeypatch.setattr(banco_mod, "criar_agendamento", criar_e_ser_cancelado_no_meio)
+
+    ag_id = core.enfileirar_execucao(dados_validos, [anexo], False, dados_validos["data"])
+
+    assert cancelamento["ok"] is True, "o registro já tinha que estar cancelável"
+    ag = core.obter_agendamento(ag_id)
+    assert ag["status"] == core.AG_CANCELADO, \
+        "a marca de origem não pode ressuscitar um agendamento já cancelado"
+    assert ag["origem"] == core.AG_ORIGEM_IMEDIATO, \
+        "a marca é só descritiva; continua sendo gravada, apenas sem mexer no status"
+    assert not os.path.exists(os.path.join(anexos_dir, "foto_local.png")), \
+        "o anexo tem que ir embora junto com o cancelamento"
+
+    executor_mod._ciclo_executor(config=None)
+    assert robo.chamadas == [], "nenhum chamado pode nascer de um item cancelado na fresta"
+    assert core.obter_agendamento(ag_id)["status"] == core.AG_CANCELADO

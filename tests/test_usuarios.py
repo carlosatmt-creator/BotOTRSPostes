@@ -70,6 +70,31 @@ def test_senha_errada_e_usuario_inexistente_sao_indistinguiveis(usuarios, admin)
     assert usuarios.autenticar("ninguem", "senha-forte-123") is None
 
 
+def test_usuario_inexistente_custa_o_mesmo_que_senha_errada(usuarios, admin, monkeypatch):
+    """A mensagem única não adianta se o RELÓGIO responde antes dela.
+
+    Conferir senha custa ~200k iterações de PBKDF2; não achar o usuário custava
+    zero. Medir isso de fora separa os nomes que existem dos que não — a metade
+    da credencial que a resposta única recusa entregar. Por isso o caminho "não
+    existe" confere a senha contra um hash descartável.
+
+    O teste conta CHAMADAS em vez de cronometrar: relógio em suíte de teste
+    falha sozinho em máquina ocupada, e o que importa é o trabalho acontecer.
+    """
+    chamadas = []
+    original = usuarios.verificar_hash_senha
+    monkeypatch.setattr(usuarios, "verificar_hash_senha",
+                        lambda *a, **k: (chamadas.append(1), original(*a, **k))[1])
+
+    usuarios.autenticar("carlos", "senha-errada")
+    com_usuario = len(chamadas)
+    chamadas.clear()
+    usuarios.autenticar("ninguem-existe-assim", "senha-errada")
+
+    assert len(chamadas) == com_usuario == 1, \
+        "usuário inexistente tem que custar o mesmo PBKDF2 de uma senha errada"
+
+
 def test_usuario_inexistente_nao_e_registrado_como_tentativa(usuarios, admin):
     """Errar o NOME não pode contar contra ninguém — senão bastaria chutar
     nomes para bloquear pessoas que existem."""

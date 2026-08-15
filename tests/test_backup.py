@@ -188,6 +188,44 @@ def test_poda_desligada_nao_apaga_nada(banco_com_idades, tmp_path):
     assert len(_assuntos(banco_com_idades)) == 4
 
 
+def test_o_script_de_backup_so_usa_a_biblioteca_padrao():
+    """O container `otrs_backup` NÃO roda `pip install` — ver docker-compose.yml.
+
+    É o único serviço sem instalação de dependências no arranque, de propósito:
+    a rotina que protege o dado insubstituível não pode depender do PyPI estar
+    de pé. O preço é que qualquer `import` de terceiro aqui só falha em
+    produção, no arranque do container, e em silêncio para quem não olha o
+    `docker logs` — o backup simplesmente para de acontecer, e a única pista
+    aparece 24h depois, quando o `/saude` reclama do marcador velho.
+
+    O job `dependencias-de-producao` do CI não cobre este caso: ele importa os
+    três pontos de entrada dos serviços que instalam requisitos, e o backup não
+    é um deles.
+    """
+    import ast
+    import os
+    import sys
+
+    raiz = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    caminho = os.path.join(raiz, "scripts", "backup_historico.py")
+    with open(caminho, encoding="utf-8") as fh:
+        arvore = ast.parse(fh.read())
+
+    importados = set()
+    for no in ast.walk(arvore):
+        if isinstance(no, ast.Import):
+            importados.update(a.name.split(".")[0] for a in no.names)
+        elif isinstance(no, ast.ImportFrom) and no.module and no.level == 0:
+            importados.add(no.module.split(".")[0])
+
+    assert importados, "a leitura do script não achou import nenhum — varredura quebrada"
+    de_fora = importados - sys.stdlib_module_names
+    assert not de_fora, (
+        f"scripts/backup_historico.py passou a importar {sorted(de_fora)}, que o container "
+        "otrs_backup não instala: o backup diário pararia sem ninguém notar."
+    )
+
+
 def test_carimbo_ilegivel_fica_no_banco(tmp_path):
     """Na dúvida sobre a data, não apaga — o registro é insubstituível."""
     caminho = tmp_path / "historico.db"

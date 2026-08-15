@@ -43,6 +43,13 @@ _CAMINHOS = [
     (_seguranca, "AUTOMACAO_LOCK_FILE", ".automacao.json"),
     (_seguranca, "LOCKOUT_FILE", ".painel_lockout.json"),
     (_executor, "PEDIDO_STATUS_FILE", ".pedido_status.json"),
+    # Faltava aqui até esta versão, e a suíte escrevia no `logs/` REAL: o teste
+    # do arquivo corrompido deixava `logs/.progresso_status.json` com "{lixo"
+    # dentro, e `test_progresso_e_limpo_no_fim_da_consulta` APAGAVA o arquivo de
+    # uma consulta que o executor pudesse estar tocando naquele instante. É o
+    # mesmo diretório do bind mount de produção — daí a regra de que todo
+    # estado em disco que o `core/` escreve precisa estar nesta lista.
+    (_executor, "PROGRESSO_STATUS_FILE", ".progresso_status.json"),
     (_saude, "HEARTBEAT_FILE", ".executor_heartbeat.json"),
     (_saude, "ALERTA_DISCO_FILE", ".alerta_disco.json"),
     (_saude, "BACKUP_MARCADOR", "ultimo-backup.json"),

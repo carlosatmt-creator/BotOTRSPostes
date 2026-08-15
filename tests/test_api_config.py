@@ -87,6 +87,38 @@ def test_acesso_reporta_bloqueio_para_a_tela_de_login(cliente, core):
     assert r.status_code == 429
 
 
+def test_tentativas_simultaneas_nao_perdem_incremento(core):
+    """Cinco erros trancam o painel — mas só se os cinco forem CONTADOS.
+
+    O contador vive num JSON, e o ler-somar-gravar rodava sem trava nenhuma. O
+    FastAPI atende dependência síncrona numa threadpool, então tentativas
+    chegando juntas liam o mesmo valor e a última gravação apagava o
+    incremento das outras. Na prática isso alarga a janela de chutes contra a
+    senha do painel: quem erra em paralelo conta menos do que erra em fila.
+    """
+    import threading
+
+    from core import seguranca as s   # o módulo DONO do caminho já isolado
+
+    erros = []
+
+    def errar():
+        try:
+            s._registrar_tentativa_falha_painel()
+        except Exception as e:      # pragma: no cover - só para o assert falar
+            erros.append(e)
+
+    fios = [threading.Thread(target=errar) for _ in range(20)]
+    for f in fios:
+        f.start()
+    for f in fios:
+        f.join()
+
+    assert not erros
+    assert s._ler_lockout()["tentativas"] == 20, \
+        "toda tentativa errada precisa ser contada, mesmo chegando junto"
+
+
 def test_acerto_zera_o_contador(cliente, core):
     for _ in range(core.LOCKOUT_MAX_TENTATIVAS - 1):
         cliente.get("/config", headers={"X-Painel-Senha": "chute"})
@@ -153,6 +185,52 @@ def test_chave_proibida_junto_com_uma_valida_recusa_tudo(cliente, tmp_path):
     r = cliente.put("/config", json={"USUARIO": "valido", "OTRS_API_TOKEN": "invasor"})
     assert r.status_code == 422
     assert _env(tmp_path) == antes, "nem o campo válido podia ser gravado"
+
+
+def test_o_que_a_leitura_publica_a_escrita_aceita(cliente):
+    """`GET /config` e `PUT /config` precisam falar da MESMA lista fechada.
+
+    O modelo de escrita é `extra="forbid"`, então uma chave que a leitura
+    publica e o modelo não declara faz o round-trip mais óbvio (ler, mudar um
+    campo, devolver o objeto inteiro) responder 422 sem gravar nada. Foi o que
+    aconteceu com `TIMEOUT_PAGE_LOAD`/`TIMEOUT_SCRIPT`, acrescentados à lista
+    na v1.40.0 e esquecidos aqui.
+    """
+    import api
+    from core import CHAVES_EDITAVEIS_PAINEL
+
+    faltando = set(CHAVES_EDITAVEIS_PAINEL) - set(api.ConfigPainel.model_fields)
+    assert not faltando, f"editáveis que o PUT /config recusa: {sorted(faltando)}"
+
+    lido = cliente.get("/config").json()
+    devolver = {k: v for k, v in lido.items()
+                if k in CHAVES_EDITAVEIS_PAINEL and v is not None}
+    assert cliente.put("/config", json=devolver).status_code == 200, \
+        "devolver o que a leitura entregou tem que ser aceito"
+
+
+def test_quebra_de_linha_no_valor_nao_cria_chave_nova(cliente, tmp_path):
+    """A lista fechada é por CHAVE; o `.env` é por LINHA.
+
+    Um valor com `\\n` dentro escapava da lista inteira: o arquivo é uma chave
+    por linha, então `URL_SISTEMA=http://x\\nOTRS_API_TOKEN=escolhido` gravava
+    DUAS chaves — e a segunda é justamente a que autoriza escrever na API. Era
+    o mesmo `test_recusa_chave_fora_da_lista` acima, por dentro de um campo
+    aceito.
+    """
+    antes = _env(tmp_path)
+    for chave, valor in [
+        ("URL_SISTEMA", "https://otrs.exemplo/\nOTRS_API_TOKEN=escolhido-por-mim"),
+        ("USUARIO", "robo\nSENHA_PAINEL_ADMIN=minha-senha"),
+        ("SENHA", "x\rOTRS_PAINEL_TOKEN=meu"),
+    ]:
+        r = cliente.put("/config", json={chave: valor})
+        assert r.status_code == 422, f"'{chave}' com quebra de linha não podia passar"
+
+    env = _env(tmp_path)
+    assert env == antes, "nenhuma dessas tentativas podia tocar no .env"
+    assert "OTRS_API_TOKEN" not in env
+    assert "OTRS_PAINEL_TOKEN" not in env
 
 
 def test_grava_so_o_que_foi_enviado(cliente, tmp_path):

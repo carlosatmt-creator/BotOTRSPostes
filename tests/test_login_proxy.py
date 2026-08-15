@@ -77,6 +77,51 @@ def test_cookie_invalido_nao_vale(cliente, contas):
     assert cliente.get("/api/historico").status_code == 401
 
 
+# ------------------------------------------- o portão x segmentos de ponto
+# A rota livre `saude` era um buraco: o `httpx` normaliza `..` ao montar a URL
+# final (medido: `/saude/../config` chega em `/config`), então quem classificava
+# a permissão pelo primeiro segmento CRU liberava sem sessão uma requisição que
+# ia parar em outra rota — com o `X-API-Key` e o `X-Painel-Token` já injetados.
+# O `%2e%2e` é a forma que atravessa o cliente HTTP sem ser normalizada antes de
+# chegar aqui; o servidor ASGI a decodifica, então filtrar a string crua não
+# bastaria.
+def test_ponto_ponto_por_rota_livre_nao_abre_a_api(cliente, contas):
+    """O 201 da internet inteira, de volta por outra porta. Tem que ser 401."""
+    ClienteFalso.ultima = {}
+
+    r = cliente.post("/api/saude/%2e%2e/execucoes", json={})
+
+    assert r.status_code == 401, "sem sessão não se abre chamado, por caminho nenhum"
+    assert ClienteFalso.ultima == {}, "a requisição não pode ter chegado na API"
+
+
+def test_ponto_ponto_nao_leva_os_segredos_para_a_configuracao(cliente, contas):
+    ClienteFalso.ultima = {}
+
+    r = cliente.get("/api/saude/%2e%2e/config")
+
+    assert r.status_code == 401
+    assert ClienteFalso.ultima == {}, "o X-Painel-Token não pode ter sido injetado"
+
+
+def test_operador_nao_chega_na_configuracao_por_desvio(cliente, contas):
+    """Mesmo furo, um degrau acima: sessão de operador escapando do papel."""
+    _entrar(cliente, "joao", "senha-forte-456")
+
+    assert cliente.get("/api/x/%2e%2e/config").status_code == 403
+    assert cliente.get("/api//config").status_code == 403, \
+        "segmento vazio fazia a raiz virar '' e pular a checagem de admin"
+
+
+def test_caminho_normal_continua_chegando_igual(cliente, contas):
+    """A normalização não pode mudar o caminho de quem nunca abusou dele."""
+    _entrar(cliente, "chefe", "senha-forte-123")
+
+    cliente.get("/api/agendamentos/7")
+
+    assert ClienteFalso.ultima["destino"] == "/agendamentos/7"
+
+
 # ---------------------------------------------------------------- login
 def test_login_abre_a_api(cliente, contas):
     r = _entrar(cliente, "chefe", "senha-forte-123")
