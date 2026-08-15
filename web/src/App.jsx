@@ -53,6 +53,7 @@ export default function App() {
   // A distinção importa: sem ela a tela pisca o login por um instante a cada
   // carga de página de quem JÁ está logado pelo "lembrar-me".
   const [sessao, definirSessao] = useState(undefined)
+  const [saidaIncompleta, definirSaidaIncompleta] = useState(false)
 
   const perguntarQuemSou = useCallback(() => {
     auth.eu()
@@ -68,8 +69,18 @@ export default function App() {
     registrarPerdaDeSessao(() => definirSessao({ autenticado: false, ha_usuarios: true }))
   }, [])
 
+  // Quem encerra a sessão é o SERVIDOR — apagar o cookie sozinho deixaria o
+  // token valendo. Se a chamada falhar, a tela não pode simplesmente mostrar o
+  // login: em máquina compartilhada, quem chegasse depois apertaria F5 e
+  // entraria com a sessão de quem "saiu". Voltar ao login continua certo (é o
+  // que a pessoa pediu), mas ela precisa saber que o encerramento não valeu.
   async function sair() {
-    try { await auth.sair() } finally {
+    definirSaidaIncompleta(false)
+    try {
+      await auth.sair()
+    } catch {
+      definirSaidaIncompleta(true)
+    } finally {
       definirSessao({ autenticado: false, ha_usuarios: true })
       definirAba('formulario')
     }
@@ -126,8 +137,14 @@ export default function App() {
             </div>
             <h1 className="text-lg font-bold tracking-tight">Automações Chamados OTRS</h1>
           </div>
+          {saidaIncompleta && (
+            <Aviso tom="erro" icone={AlertTriangle}>
+              Não consegui encerrar a sessão no servidor — ela pode continuar
+              valendo neste navegador. Tente sair de novo ou feche o navegador.
+            </Aviso>
+          )}
           <Login haUsuarios={sessao.ha_usuarios !== false}
-                 aoEntrar={() => perguntarQuemSou()} />
+                 aoEntrar={() => { definirSaidaIncompleta(false); perguntarQuemSou() }} />
         </div>
       </div>
     )

@@ -89,10 +89,16 @@ const TAMANHOS = {
   lg: 'text-sm px-6 py-3',
 }
 
+// `type="button"` como PADRÃO, e não como detalhe: o padrão do HTML é
+// `submit`, então qualquer `<Botao>` colocado dentro de um `<form>` sem dizer o
+// tipo enviaria o formulário ao ser clicado — um "Acrescentar linha" viraria um
+// "Salvar". Quem quer submeter passa `type="submit"`, e o spread abaixo, por
+// vir depois, continua vencendo.
 export function Botao({ variante = 'secundario', tamanho = 'md', icone: Icone,
                         children, className = '', ...props }) {
   return (
-    <button className={`${BASE_BOTAO} ${VARIANTES[variante]} ${TAMANHOS[tamanho]} ${className}`}
+    <button type="button"
+            className={`${BASE_BOTAO} ${VARIANTES[variante]} ${TAMANHOS[tamanho]} ${className}`}
             {...props}>
       {Icone && <Icone className={tamanho === 'sm' ? 'w-3.5 h-3.5' : 'w-4 h-4'} aria-hidden="true" />}
       {children}

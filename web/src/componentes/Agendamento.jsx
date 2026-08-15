@@ -12,16 +12,34 @@ function distanciaDaObra(dataAg, dataObra) {
   const dia = 24 * 60 * 60 * 1000
   const so = (s) => { const d = new Date(`${s}T00:00:00`); return d.getTime() }
   const dias = Math.round((so(dataObra) - so(dataAg)) / dia)
+  // Data vazia ou ilegível: `dias` vira NaN e as comparações abaixo seriam
+  // todas falsas, escrevendo "D+NaN" na tela. Melhor não afirmar distância
+  // nenhuma do que afirmar um disparate.
+  if (!Number.isFinite(dias)) return 'distância indefinida'
   if (dias > 0) return `D-${dias}`
   if (dias === 0) return 'no mesmo dia'
   return `D+${Math.abs(dias)}`
 }
 
-/** D-1 da obra, em ISO (yyyy-mm-dd). */
+/**
+ * D-1 da obra, em ISO (yyyy-mm-dd).
+ *
+ * Devolve `''` para data ausente ou ilegível — e isso NÃO é preciosismo: o
+ * campo de data é apagável (o próprio controle do navegador tem o botão), e
+ * `dataObra` vazio fazia `new Date('T00:00:00')` virar Invalid Date. O
+ * `toISOString()` seguinte lançava RangeError DENTRO do efeito, sem nenhum
+ * error boundary acima — a tela inteira sumia e o operador perdia o
+ * formulário preenchido.
+ *
+ * Os componentes vêm do calendário LOCAL, e não de `toISOString()`: aquele
+ * converte para UTC e, em fuso positivo, devolveria um dia a menos.
+ */
 function diaAnterior(dataObraIso) {
   const d = new Date(`${dataObraIso}T00:00:00`)
+  if (Number.isNaN(d.getTime())) return ''
   d.setDate(d.getDate() - 1)
-  return d.toISOString().slice(0, 10)
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
 /**
@@ -56,9 +74,16 @@ export default function Agendamento({
     definirHoraAg(horarioLido || HORARIO_PADRAO)
   }, [dataObra, horarioTexto, horarioLido, assinatura, definirDataAg, definirHoraAg])
 
-  const quando = dataAg && horaAg ? new Date(`${dataAg}T${horaAg}`) : null
+  const bruto = dataAg && horaAg ? new Date(`${dataAg}T${horaAg}`) : null
+  // Guarda de borda: com os dois campos preenchidos, `<input type="date">` e
+  // `<input type="time">` só entregam valores que o `Date` entende, então hoje
+  // isto não dispara. Fica porque o dia em que `dataAg`/`horaAg` vierem de
+  // outra fonte (rascunho salvo, URL, colagem) um "Invalid Date" apareceria
+  // impresso no aviso "Chamado será criado em…" via `brDataHora`. O aviso de
+  // passado NÃO é afetado: comparação com Invalid Date é sempre falsa.
+  const quando = bruto && !Number.isNaN(bruto.getTime()) ? bruto : null
   const noPassado = quando && quando <= AGORA()
-  const depoisDaObra = dataAg > dataObra
+  const depoisDaObra = !!dataObra && !!dataAg && dataAg > dataObra
 
   return (
     <div className="pt-4 border-t border-zinc-800/60">
@@ -122,7 +147,7 @@ export default function Agendamento({
                   chamado nasceria com a obra já realizada.
                 </Aviso>
               )}
-              {quando && (
+              {quando && dataObra && (
                 <Aviso tom="info" icone={CalendarCheck}>
                   Chamado será criado em{' '}
                   <strong className="font-semibold">{brDataHora(quando)}</strong>{' '}

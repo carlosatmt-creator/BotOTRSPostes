@@ -59,6 +59,31 @@ function SeloAviso({ resumo }) {
   return <Selo tom="ok" icone={Check}>{resumo.ok}</Selo>
 }
 
+/**
+ * Célula de número de chamado, com o selo de situação ao lado.
+ *
+ * Fora do componente de propósito. Definida DENTRO dele, a função era um tipo
+ * novo a cada render, e o React não tem como saber que é a mesma coisa:
+ * desmontava e remontava as ~200 células de chamado da página a cada tecla
+ * digitada na busca e a cada sondagem de 30s.
+ *
+ * `ticketId` vem do histórico e pode faltar (chamado antigo, ainda não varrido
+ * pela consulta de status). `urlDoChamado` resolve a preferência e devolve null
+ * quando não dá para montar link — aí a célula vira texto simples, em vez de um
+ * href quebrado.
+ */
+function Chamado({ numero, situacao, ticketId, modelo, modeloId }) {
+  const n = (numero || '').trim()
+  if (!n) return <>—</>
+  const href = urlDoChamado(n, ticketId, modelo, modeloId)
+  return (
+    <span className="flex items-center gap-1.5 flex-wrap">
+      <NumeroChamado href={href || undefined}>{n}</NumeroChamado>
+      {situacao && <Selo tom={situacao === 'Aberto' ? 'ok' : 'neutro'}>{situacao}</Selo>}
+    </span>
+  )
+}
+
 /** "há 12 min", "há 6h", "há 3 dias" — escala grosseira, de propósito. */
 function faz(iso) {
   const minutos = (Date.now() - new Date(iso).getTime()) / 60000
@@ -76,7 +101,10 @@ export default function Historico() {
   const [erro, definirErro] = useState(null)
   const [pedindo, definirPedindo] = useState(false)
   const [detalhado, definirDetalhado] = useState(false)
-  const [envios, definirEnvios] = useState(null)
+  // `undefined` = ainda buscando; `null` = a busca falhou. Sem a distinção, a
+  // tela abria já dizendo "não pôde ser carregado" para todo mundo, e só
+  // desmentia a si mesma quando a resposta chegava.
+  const [envios, definirEnvios] = useState(undefined)
   const [truncado, definirTruncado] = useState(false)
   const [porPagina, definirPorPagina] = useState('25')
   const [pagina, definirPagina] = useState(1)
@@ -89,6 +117,11 @@ export default function Historico() {
     definirTruncado(h.truncado)
     definirStatus(s)
     ultimoVerificado.current = s.verificado_em
+    // Uma leitura que deu certo desmente o erro anterior. Sem isto, a falha da
+    // primeira carga (uma queda de rede de dois segundos) ficava no topo da
+    // tela para sempre: as recargas de fundo repovoam a tabela em silêncio e
+    // ninguém limpava o aviso, que passava a acusar um problema já resolvido.
+    definirErro(null)
     return s
   }, [])
 
@@ -156,17 +189,27 @@ export default function Historico() {
     const link = document.createElement('a')
     link.href = url
     link.download = `historico-chamados-${carimbo}.csv`
+    // Preso ao documento antes do clique: âncora solta não dispara download no
+    // Firefox, e o botão não fazia nada por lá.
+    link.style.display = 'none'
+    document.body.appendChild(link)
     link.click()
-    // Sem o revoke o Blob fica preso na memória da aba até recarregar.
-    URL.revokeObjectURL(url)
+    link.remove()
+    // Sem o revoke o Blob fica preso na memória da aba até recarregar — mas
+    // revogar na MESMA volta do laço de eventos cancela o download que acabou
+    // de começar em parte dos navegadores. Um tique depois já é seguro.
+    setTimeout(() => URL.revokeObjectURL(url), 0)
   }
 
   async function pedirAtualizacao() {
     definirErro(null); definirPedindo(true)
     try {
       const r = await api.atualizarStatus()
-      if (!r.pedido) definirErro(r.mensagem)
+      // A recarga vem ANTES de anunciar a recusa: `carregar()` limpa o erro em
+      // caso de sucesso, e na ordem inversa apagaria a mensagem que explica por
+      // que o pedido não foi aceito.
       await carregar()
+      if (!r.pedido) definirErro(r.mensagem)
     } catch (e) {
       definirErro(e.message)
     } finally {
@@ -194,25 +237,6 @@ export default function Historico() {
 
   const modelo = status?.url_chamado || ''
   const modeloId = status?.url_chamado_id || ''
-
-  // `ticketId` vem do histórico e pode faltar (chamado antigo, ainda não
-  // varrido pela consulta de status). `urlDoChamado` resolve a preferência e
-  // devolve null quando não dá para montar link — aí a célula vira texto
-  // simples, em vez de um href quebrado.
-  const Chamado = ({ numero, situacao, ticketId }) => {
-    const n = (numero || '').trim()
-    if (!n) return <>—</>
-    const selo = situacao && (
-      <Selo tom={situacao === 'Aberto' ? 'ok' : 'neutro'}>{situacao}</Selo>
-    )
-    const href = urlDoChamado(n, ticketId, modelo, modeloId)
-    return (
-      <span className="flex items-center gap-1.5 flex-wrap">
-        <NumeroChamado href={href || undefined}>{n}</NumeroChamado>
-        {selo}
-      </span>
-    )
-  }
 
   if (carregando) return <Vazio>Carregando…</Vazio>
   if (erro && !registros.length) return <Aviso tom="erro" icone={AlertCircle}>{erro}</Aviso>
@@ -372,11 +396,13 @@ export default function Historico() {
                     <td className={`${TD} font-medium text-zinc-100`}>{r.assunto}</td>
                     <td className={TD}>
                       <Chamado numero={r.chamado_pai} situacao={r.status_pai}
-                               ticketId={r.ticket_id_pai} />
+                               ticketId={r.ticket_id_pai}
+                               modelo={modelo} modeloId={modeloId} />
                     </td>
                     <td className={TD}>
                       <Chamado numero={r.chamado_filho} situacao={r.status_filho}
-                               ticketId={r.ticket_id_filho} />
+                               ticketId={r.ticket_id_filho}
+                               modelo={modelo} modeloId={modeloId} />
                     </td>
                     <td className={TD}><SeloAviso resumo={r.notificacoes} /></td>
                     {detalhado && (
@@ -429,11 +455,12 @@ export default function Historico() {
         )}
       </section>
 
-      {envios === null ? (
+      {envios === null && (
         <p className="text-center text-xs text-zinc-500">
           O detalhe dos envios de WhatsApp não pôde ser carregado.
         </p>
-      ) : envios.length > 0 && (
+      )}
+      {envios?.length > 0 && (
         <details className="bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden">
           <summary className="flex items-center gap-2 p-4 cursor-pointer text-sm
                               font-semibold text-zinc-100 hover:bg-zinc-800/30 transition-colors">

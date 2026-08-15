@@ -8,15 +8,31 @@
 // requisição. Isto decide o que MOSTRAR: esconder uma aba que o servidor
 // negaria evita o operador clicar e levar um 403 sem entender por quê.
 
+import { notificarPerdaDeSessao } from './api.js'
+
 const BASE = '/auth'
 
-async function pedirAuth(rota, opcoes = {}) {
+/**
+ * @param {boolean} [publica] rota que responde 401 sem que haja sessão caída —
+ *   é o caso do `/login` com senha errada. Nas demais, um 401 significa
+ *   exatamente uma coisa: a sessão morreu (expirou, o admin excluiu a conta,
+ *   alguém saiu em outra aba). Antes disto o 401 virava só um texto de erro na
+ *   aba de Usuários, com todos os botões continuando a falhar e nada dizendo
+ *   que bastava entrar de novo — o mesmo tratamento que `api.js` já dava.
+ */
+async function pedirAuth(rota, opcoes = {}, publica = false) {
   const resp = await fetch(`${BASE}${rota}`, {
     // O cookie de sessão é HttpOnly: o JS não o lê nem o escreve. Só viaja
     // porque o fetch o inclui — e sem `same-origin` explícito ele não iria.
     credentials: 'same-origin',
     ...opcoes,
   })
+  if (resp.status === 401 && !publica) {
+    notificarPerdaDeSessao()
+    const erro = new Error('Sua sessão expirou. Entre novamente.')
+    erro.status = 401
+    throw erro
+  }
   if (!resp.ok) {
     let detalhe = `HTTP ${resp.status}`
     try {
@@ -32,13 +48,19 @@ async function pedirAuth(rota, opcoes = {}) {
 }
 
 export const auth = {
-  eu: () => pedirAuth('/eu'),
+  // `/eu` responde 200 com `autenticado: false` quando não há sessão, mas segue
+  // marcada como pública: se um dia devolvesse 401, avisar "sua sessão expirou"
+  // a quem nunca entrou seria mentira.
+  eu: () => pedirAuth('/eu', {}, true),
+  // 401 aqui é senha errada, não sessão caída — e 429 é bloqueio por tentativas.
   entrar: (usuario, senha, lembrar) => pedirAuth('/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ usuario, senha, lembrar }),
-  }),
-  sair: () => pedirAuth('/logout', { method: 'POST' }),
+  }, true),
+  // Sair com a sessão já vencida não é erro que mereça o aviso de sessão caída:
+  // é exatamente o resultado pedido.
+  sair: () => pedirAuth('/logout', { method: 'POST' }, true),
   trocarMinhaSenha: (senha) => pedirAuth('/senha', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

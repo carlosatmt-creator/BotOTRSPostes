@@ -20,6 +20,12 @@ export const HORARIO_PADRAO = '07:00'
 let aoPerderSessao = () => {}
 export const registrarPerdaDeSessao = (fn) => { aoPerderSessao = fn }
 
+// O `sessao.js` fala com `/auth`, que não passa por `pedir()` — e precisa do
+// MESMO aviso: um 401 lá (sessão expirada enquanto alguém estava na aba de
+// Usuários) é a mesma sessão caída, e sem isto a tela ficava presa exibindo
+// "HTTP 401" até a pessoa recarregar por conta própria.
+export const notificarPerdaDeSessao = () => { aoPerderSessao() }
+
 async function pedir(rota, opcoes = {}) {
   // O cookie de sessão é HttpOnly — o JS nem o lê. Ele só viaja porque o fetch
   // o inclui, e sem `same-origin` explícito não iria.

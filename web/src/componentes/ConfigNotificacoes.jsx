@@ -1,10 +1,26 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api.js'
 import { AlertCircle, Building2, CheckCircle2, ClipboardList, Info, Map,
          Plus, Save, Search, User } from 'lucide-react'
 import { Aviso, Botao, BotaoRemover, CAMPO, CaixaDeMarcar, Cartao, DICA,
          LINHA_TABELA, Linha, MARCADOR, Rotulo, TD, TabelaEditavel,
          Vazio } from '../ui.jsx'
+
+/**
+ * Opção para um valor guardado que não está mais entre as escolhas.
+ *
+ * Sem ela a tela MENTE: apagar (ou renomear) um supervisor deixa
+ * `por_regional`/`por_cidade` apontando para um nome que não é mais opção, e um
+ * `<select>` cujo `value` não existe entre as `<option>` cai visualmente na
+ * primeira — "— não notificar —". A regional parecia desatribuída, o estado
+ * continuava com o nome antigo, e o salvamento ia embora com ele: a API então
+ * recusa citando alguém que não aparece em lugar nenhum da tela. Vale igual
+ * para a cidade de uma exceção que saiu do cadastro de cidades.
+ */
+function OpcaoOrfa({ valor, lista, motivo }) {
+  if (!valor || lista.includes(valor)) return null
+  return <option value={valor}>{valor} ({motivo})</option>
+}
 
 export default function ConfigNotificacoes() {
   const [notif, definirNotif] = useState(null)
@@ -16,6 +32,7 @@ export default function ConfigNotificacoes() {
   const [salvando, definirSalvando] = useState(false)
   const [cidadeSim, definirCidadeSim] = useState('')
   const [simulacao, definirSimulacao] = useState(null)
+  const ultimaSimulacao = useRef('')
 
   useEffect(() => {
     Promise.all([api.lerNotificacoes(), api.cidades()])
@@ -94,11 +111,19 @@ export default function ConfigNotificacoes() {
   async function simular(cidade) {
     definirCidadeSim(cidade)
     definirSimulacao(null)
+    // O erro da simulação anterior não vale mais: sem esta linha ele ficava no
+    // topo da tela para sempre, acusando uma falha já superada.
+    definirErro(null)
+    // Duas trocas rápidas no seletor disparam duas requisições, e a primeira
+    // pode voltar por último — o resultado exibido seria o da cidade errada.
+    // Só a última pedida tem direito de escrever na tela.
+    ultimaSimulacao.current = cidade
     if (!cidade) return
     try {
-      definirSimulacao(await api.simularNotificacao(cidade))
+      const r = await api.simularNotificacao(cidade)
+      if (ultimaSimulacao.current === cidade) definirSimulacao(r)
     } catch (e) {
-      definirErro(e.message)
+      if (ultimaSimulacao.current === cidade) definirErro(e.message)
     }
   }
 
@@ -189,6 +214,8 @@ export default function ConfigNotificacoes() {
                         onChange={(e) => mudarRegional(r, e.target.value)}>
                   <option value="">— não notificar —</option>
                   {nomes.map((n) => <option key={n}>{n}</option>)}
+                  <OpcaoOrfa valor={notif.por_regional?.[r] || ''} lista={nomes}
+                             motivo="não está na lista de supervisores" />
                 </select>
               </td>
             </tr>
@@ -211,6 +238,8 @@ export default function ConfigNotificacoes() {
                           (l) => l.map((x, j) => (j === i ? { ...x, cidade: ev.target.value } : x)))}>
                   <option value="">Selecione…</option>
                   {cidades.map((c) => <option key={c}>{c}</option>)}
+                  <OpcaoOrfa valor={e.cidade} lista={cidades}
+                             motivo="não está mais no cadastro de cidades" />
                 </select>
               </td>
               <td className="p-2">
@@ -220,6 +249,8 @@ export default function ConfigNotificacoes() {
                           (l) => l.map((x, j) => (j === i ? { ...x, supervisor: ev.target.value } : x)))}>
                   <option value="">Selecione…</option>
                   {nomes.map((n) => <option key={n}>{n}</option>)}
+                  <OpcaoOrfa valor={e.supervisor} lista={nomes}
+                             motivo="não está na lista de supervisores" />
                 </select>
               </td>
               <td className="p-2">

@@ -21,13 +21,25 @@ export default function ConfigCidades() {
     }).catch((e) => definirErro(e.message))
   }, [])
 
+  // Só reconstrói as linhas. Limpar `ok`/`avisos` AQUI era o defeito: `salvar()`
+  // grava, mostra a resposta e recarrega `porEmpresa` do servidor — o que
+  // dispara este efeito e apagava, meio segundo depois, tanto o "salvo" quanto
+  // os avisos que acabavam de chegar. E são justamente esses avisos que dizem
+  // "regional sem fila ROT mapeada", a condição que faz a automação parar
+  // depois de criar o chamado pai. Quem limpa agora é a troca de empresa.
   useEffect(() => {
     if (!empresa) return
     definirLinhas(Object.entries(porEmpresa[empresa] || {})
       .sort((a, b) => a[0].localeCompare(b[0], 'pt-BR'))
       .map(([cidade, regional]) => ({ cidade, regional })))
-    definirOk(null); definirAvisos([])
   }, [empresa, porEmpresa])
+
+  const trocarEmpresa = (nova) => {
+    definirEmpresa(nova)
+    // A resposta do salvamento anterior falava da OUTRA empresa; mantê-la na
+    // tela ao lado da nova lista faria parecer que vale para esta.
+    definirOk(null); definirAvisos([]); definirErro(null)
+  }
 
   // Sugestões de regional: as que já estão em uso, nas duas empresas. A lista
   // fechada de verdade (FILA_ROT_POR_REGIONAL) vive no robô e não é exposta
@@ -41,8 +53,28 @@ export default function ConfigCidades() {
     definirLinhas((l) => l.map((x, j) => (j === i ? { ...x, [campo]: valor } : x)))
 
   async function salvar() {
-    definirErro(null); definirOk(null); definirAvisos([]); definirSalvando(true)
     const mapa = {}
+    // Cidade repetida com grafia IDÊNTICA some no objeto — a segunda linha
+    // sobrescreve a primeira e leva junto a regional dela, que decide a fila
+    // ROT do chamado filho. O servidor recusa repetição (`validar_mapa_cidades`),
+    // mas nunca chega a ver esta: o JSON já sai com uma chave só. Por isso a
+    // conferência é aqui.
+    const vistas = new Set()
+    const repetidas = []
+    for (const { cidade } of linhas) {
+      const chave = (cidade || '').trim().toLowerCase()
+      if (!chave) continue
+      if (vistas.has(chave)) repetidas.push((cidade || '').trim())
+      vistas.add(chave)
+    }
+    if (repetidas.length) {
+      definirOk(null); definirAvisos([])
+      definirErro(`Cidade repetida: ${[...new Set(repetidas)].join(', ')}. `
+                  + 'Deixe uma linha por cidade — a de baixo apagaria a de cima.')
+      return
+    }
+
+    definirErro(null); definirOk(null); definirAvisos([]); definirSalvando(true)
     for (const { cidade, regional } of linhas) {
       const c = (cidade || '').trim()
       if (c) mapa[c] = (regional || '').trim()
@@ -82,7 +114,7 @@ export default function ConfigCidades() {
         <div className="max-w-xs">
           <Rotulo htmlFor="emp-cid">Empresa</Rotulo>
           <select id="emp-cid" className={CAMPO} value={empresa}
-                  onChange={(e) => definirEmpresa(e.target.value)}>
+                  onChange={(e) => trocarEmpresa(e.target.value)}>
             {Object.keys(porEmpresa).sort().map((e) => <option key={e}>{e}</option>)}
           </select>
         </div>
