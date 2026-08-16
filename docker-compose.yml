@@ -114,6 +114,36 @@ services:
             - "python scripts/backup_historico.py --laco"
         restart: unless-stopped
 
+    # A rede de segurança ABAIXO do `restart: unless-stopped`, porque ele não
+    # bastou: em 16/08/2026 uma queda de energia de 33s reiniciou o ZimaOS, o
+    # dockerd estourou o timeout do systemd no primeiro arranque e passou cinco
+    # minutos limpando endpoints de rede órfãos. Os quatro containers acima
+    # foram marcados `Exited(255)` nesse meio-tempo e a política de restart
+    # NUNCA foi exercida — `RestartCount=0` nos quatro. Os outros containers do
+    # box voltaram às 06:39, quando o dockerd assentou; só os do OTRS ficaram
+    # para trás, e o sistema passou 8h30 fora do ar até alguém ler o alerta.
+    #
+    # Cron não resolveria: `/var` é tmpfs neste box e o crontab some no reboot.
+    # Por isso é container, mesmo padrão do `cloudflared-watchdog` que já roda
+    # aqui — e que, sendo container, voltou sozinho naquele mesmo boot.
+    #
+    # Ele SÓ INICIA container parado, nunca reinicia o que está de pé: matar um
+    # `otrs_executor` com Selenium em voo deixa chamado pela metade no OTRS.
+    # Ver o cabeçalho de `scripts/otrs-watchdog.sh` para o resto do raciocínio.
+    watchdog:
+        image: docker:cli
+        container_name: otrs-watchdog
+        network_mode: host
+        volumes:
+            # O socket é o que lhe dá poder de `docker start`; o diretório
+            # carrega o script e guarda o log (em /DATA, que persiste).
+            - /var/run/docker.sock:/var/run/docker.sock
+            - /DATA/AppData/otrs-watchdog:/watchdog
+        command:
+            - sh
+            - /watchdog/watchdog.sh
+        restart: unless-stopped
+
 networks:
     default:
         name: otrsbot_default
