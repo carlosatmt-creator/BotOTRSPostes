@@ -50,7 +50,16 @@
 
 set -u
 
-ALVOS="otrs_api otrs_web otrs_executor otrs_backup"
+# O Evolution GO entra aqui junto com os quatro do OTRS, e o postgres vem
+# ANTES dele de proposito (o app precisa do banco). Nao e enfeite: a mesma
+# queda de energia de 16/08 derrubou os dois, e como ninguem os vigiava eles
+# passaram 27h fora. As 06:02 de 17/08 o executor criou certinho o chamado
+# 2026081762000291 (Patos de Minas) e o aviso por WhatsApp NAO saiu -- os dois
+# supervisores ficaram sem saber de uma troca de poste. "Chamado criado sem
+# avisar ninguem" e uma das seis causas de 503 em core/saude.py justamente
+# porque esse silencio custa caro; vigiar o OTRS e nao vigiar o canal de aviso
+# deixava a corrente inteira valendo pelo elo mais fraco.
+ALVOS="otrs_api otrs_web otrs_executor otrs_backup evolution-go-postgres evolution-go"
 INTERVALO=60
 # O dockerd levou 5 minutos para assentar depois da queda de energia. Sem esta
 # carencia o primeiro `docker start` cairia justamente no laco de limpeza de
