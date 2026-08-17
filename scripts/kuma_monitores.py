@@ -139,15 +139,39 @@ class Kuma:
         return resposta
 
 
+# Campos que o Kuma CALCULA e devolve no `monitorList`, mas que NÃO são
+# colunas da tabela `monitor`. Mandá-los de volta faz o knex montar um INSERT
+# com coluna inexistente e o SQLite recusar a linha inteira — foi o que
+# aconteceu na primeira tentativa, com `childrenIDs` virando `children_i_ds`.
+#
+# A lista não é chute: saiu de comparar o INSERT recusado com o
+# `PRAGMA table_info(monitor)` do próprio banco (`/app/data/kuma.db` dentro do
+# container). Se uma versão futura acrescentar outro campo calculado, o erro
+# do Kuma nomeia a coluna exata — é só acrescentar aqui.
+CAMPOS_DERIVADOS = (
+    "id",                    # quem dá é o servidor
+    "childrenIDs",           # -> children_i_ds
+    "forceInactive",         # -> force_inactive
+    "includeSensitiveData",  # -> include_sensitive_data
+    "maintenance",
+    "path",
+    "pathName",              # -> path_name
+    "tags",                  # vive em tabela própria
+    "screenshot",            # existe `screenshot_delay`, não `screenshot`
+)
+
+
 def montar(molde, desejado):
     """Clona o molde e troca só o que define este monitor.
 
     Copiar o molde inteiro é de propósito: o objeto do Kuma tem dezenas de
     campos e um deles (`conditions`) é NOT NULL na 2.x. Montar campo a campo
-    é como se descobre isso — pelo INSERT que falha.
+    é como se descobre isso — pelo INSERT que falha. O preço do clone são os
+    campos calculados, que saem em CAMPOS_DERIVADOS logo acima.
     """
     novo = json.loads(json.dumps(molde))   # cópia funda, sem alias
-    novo.pop("id", None)                   # id novo é o servidor quem dá
+    for campo in CAMPOS_DERIVADOS:
+        novo.pop(campo, None)
     novo.update({
         "name": desejado["name"],
         "type": desejado["type"],
