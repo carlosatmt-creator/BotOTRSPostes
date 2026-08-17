@@ -3,7 +3,7 @@ import { api, registrarPerdaDeSessao } from './api.js'
 import { auth } from './sessao.js'
 import { VERSAO_BUNDLE, bundleDesatualizado } from './versao.js'
 import { TIPOS_DA_ABA_NOTIFICACOES } from './tipos-servico.js'
-import { Aviso } from './ui.jsx'
+import { Aviso, Botao } from './ui.jsx'
 import {
   Activity, AlertTriangle, Bell, Calendar, Cpu, FileText, HardDrive, History,
   ScrollText, Settings, ShieldCheck, User, Wrench,
@@ -48,6 +48,10 @@ import Changelog from './componentes/Changelog.jsx'
 export default function App() {
   const [aba, definirAba] = useState('formulario')
   const [saude, definirSaude] = useState(null)
+  // Guarda o NÚMERO do chamado em andamento, não um booleano: com mais de um
+  // chamado sem aviso, um booleano desabilitaria todos os botões de uma vez.
+  const [reconhecendo, definirReconhecendo] = useState(null)
+  const [erroReconhecer, definirErroReconhecer] = useState(null)
   const [qtdAgendados, definirQtdAgendados] = useState(null)
   // `undefined` = ainda perguntando ao servidor; `null` = não autenticado.
   // A distinção importa: sem ela a tela pisca o login por um instante a cada
@@ -152,6 +156,26 @@ export default function App() {
 
   const ehAdmin = sessao.papel === 'admin'
 
+  // Os chamados que o /saude diz estarem sem aviso. Vem do próprio retrato de
+  // saúde, então a lista já chega filtrada pela janela de 24h — a tela não
+  // recalcula nada.
+  const semAviso = saude?.chamados_sem_aviso?.chamados || []
+
+  async function reconhecer(chamado) {
+    definirReconhecendo(chamado)
+    definirErroReconhecer(null)
+    try {
+      await api.reconhecerSemAviso(chamado, sessao.usuario)
+      // Relê o /saude em vez de riscar o item na mão: o alerta é DERIVADO do
+      // banco, e a única prova de que ele saiu é o servidor deixar de reportá-lo.
+      atualizarCabecalho()
+    } catch (e) {
+      definirErroReconhecer(e.message)
+    } finally {
+      definirReconhecendo(null)
+    }
+  }
+
   return (
     <div className="min-h-screen p-4 md:p-6">
       <div className="max-w-6xl mx-auto space-y-6">
@@ -210,7 +234,34 @@ export default function App() {
         </header>
 
         {saude && !saude.ok && saude.problemas?.length > 0 && (
-          <Aviso tom="erro" icone={AlertTriangle}>{saude.problemas.join(' · ')}</Aviso>
+          <Aviso tom="erro" icone={AlertTriangle}>
+            <div className="space-y-2">
+              <div>{saude.problemas.join(' · ')}</div>
+              {/* Só o alerta de "criado sem avisar ninguém" ganha botão, e só
+                  para admin. Os outros cinco motivos de 503 (disco, executor,
+                  fila, execução que falhou, backup) se resolvem no servidor —
+                  botão ali seria esconder o problema, não tratá-lo. Este é
+                  diferente: o supervisor pode ter sido avisado por telefone, e
+                  sem esta saída o operador aprenderia a conviver com o painel
+                  vermelho. Alarme a que as pessoas se acostumam deixa de ser
+                  alarme. */}
+              {ehAdmin && semAviso.map((chamado) => (
+                <div key={chamado} className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-zinc-400">
+                    Chamado {chamado} já foi comunicado por fora?
+                  </span>
+                  <Botao variante="secundario" tamanho="sm"
+                         disabled={reconhecendo === chamado}
+                         onClick={() => reconhecer(chamado)}>
+                    {reconhecendo === chamado ? 'Registrando…' : 'Marcar como avisado'}
+                  </Botao>
+                </div>
+              ))}
+              {erroReconhecer && (
+                <div className="text-xs text-rose-300">{erroReconhecer}</div>
+              )}
+            </div>
+          </Aviso>
         )}
 
         {/* O deploy que esquece o `npm run build` era invisível: a versão no

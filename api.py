@@ -17,7 +17,7 @@ em `127.0.0.1` enquanto não houver necessidade de expor.
 import hmac
 import logging
 import os
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Optional
 
 from fastapi import (Depends, FastAPI, File, HTTPException, Header, Query,
@@ -30,7 +30,7 @@ from core import (AG_EXECUTANDO, AG_PENDENTE, AnexoInvalido,
                   TAMANHO_MAXIMO_ANEXO_BYTES,
                   FUSO_BRASIL, agora_br, antecipar_agendamento,
                   cancelar_agendamento, carregar_changelog,
-                  carregar_notificacoes,
+                  carregar_notificacoes, chamados_sem_aviso,
                   configurar_logging, criar_agendamento, diagnostico,
                   VERSAO,
                   enfileirar_execucao,
@@ -41,12 +41,14 @@ from core import (AG_EXECUTANDO, AG_PENDENTE, AnexoInvalido,
                   numeros_para_verificar, obter_regiao_cidade,
                   painel_usa_senha_em_texto_puro,
                   pedido_de_status_pendente, pedir_atualizacao_de_status,
-                  posicao_na_fila, resolver_destinos_whatsapp,
+                  posicao_na_fila, reconhecer_chamado_sem_aviso,
+                  resolver_destinos_whatsapp,
                   resumo_de_notificacoes,
                   salvar_cidades_por_empresa, salvar_notificacoes,
                   senha_painel_confere, sugerir_agendamento,
                   HORARIOS_STATUS, HORARIOS_STATUS_SABADO,
                   TIPO_NOTIFICACAO, TIPO_TROCA_POSTES,
+                  WHATS_SEM_AVISO_JANELA_H,
                   consulta_de_status_em_andamento, progresso_da_consulta,
                   verificacao_mais_recente,
                   validar_config_painel, validar_dados, validar_mapa_cidades,
@@ -755,6 +757,58 @@ def executar_agora(ag_id: int):
 # Selenium uma página por chamado e não cabe numa requisição HTTP. Para existir
 # pela API precisaria virar um tipo novo de trabalho na fila, que é desenho
 # separado — a fila de hoje só sabe criar chamado.
+class Reconhecimento(BaseModel):
+    """Pedido para tirar um chamado do alerta de "criado sem avisar ninguém"."""
+    model_config = ConfigDict(extra="forbid")
+
+    chamado: str = Field(min_length=1, max_length=40)
+    quem: str = Field(min_length=1, max_length=60)
+    motivo: str = Field(default="", max_length=300)
+
+
+@app.post("/reconhecimentos", status_code=status.HTTP_201_CREATED,
+          tags=["saúde"], dependencies=[Depends(exigir_permissao_de_escrita)])
+def reconhecer_sem_aviso(pedido: Reconhecimento):
+    """Marca que um chamado sem aviso automático já foi comunicado por fora.
+
+    Existe porque o alerta é DERIVADO do banco, não um sinalizador: enquanto
+    houver chamado recente cujas tentativas de aviso falharam todas, o `/saude`
+    responde 503. Quando o Evolution está fora no instante da criação, o
+    supervisor acaba avisado por telefone — e sem esta porta o operador só teria
+    a opção de conviver com o painel vermelho até a janela de 24h passar. Alarme
+    a que as pessoas se acostumam deixa de ser alarme, e é isso que esta rota
+    protege.
+
+    Não apaga nada: grava um aviso bem-sucedido e MANUAL, então as tentativas
+    que falharam continuam no histórico, com o erro, ao lado de quem atestou a
+    resolução.
+
+    **Raiz própria (`/reconhecimentos`) de propósito.** O portão de admin do
+    `web_server.py` casa pelo PRIMEIRO segmento do caminho, e pendurar isto em
+    `/notificacoes` obrigaria a trancar a aba inteira — hoje liberada para
+    qualquer usuário logado. Raiz nova custa uma linha em `PREFIXOS_ADMIN` e não
+    mexe em permissão de ninguém.
+    """
+    alvo = pedido.chamado.strip()
+    janela = agora_br() - timedelta(hours=WHATS_SEM_AVISO_JANELA_H)
+    pendentes = {c["chamado"] for c in chamados_sem_aviso(janela)}
+    if alvo not in pendentes:
+        # 404 e não 204: quem clicou viu o chamado na tela, então "não está na
+        # lista" significa que a tela está velha (ou o alerta já caiu sozinho).
+        # Responder OK a um pedido que não fez nada esconderia isso.
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            f"O chamado {alvo} não está entre os que aguardam aviso. "
+            "A tela pode estar desatualizada — recarregue.")
+
+    reconhecer_chamado_sem_aviso(alvo, pedido.quem, pedido.motivo)
+    logger.warning(
+        f"[saude] chamado {alvo} reconhecido manualmente por {pedido.quem}"
+        f"{' — ' + pedido.motivo.strip() if pedido.motivo.strip() else ''}")
+    restantes = len(chamados_sem_aviso(janela))
+    return {"ok": True, "chamado": alvo, "restantes_sem_aviso": restantes}
+
+
 _PROTEGIDO = [Depends(exigir_permissao_de_escrita), Depends(exigir_senha_do_painel)]
 
 

@@ -209,3 +209,48 @@ def test_assets_ganham_cache_imutavel(core, monkeypatch, tmp_path):
     assert r.status_code == 200
     assert "immutable" in r.headers.get("cache-control", "")
     assert "max-age=31536000" in r.headers.get("cache-control", "")
+
+
+# --------------------------------------------------------------------------
+# Reconhecer chamado sem aviso: só administrador
+# --------------------------------------------------------------------------
+def test_reconhecimento_exige_administrador(cliente, monkeypatch):
+    """O alarme de "criado sem avisar ninguém" existe para forçar o aviso à mão.
+
+    Se qualquer usuário logado pudesse apagá-lo, o alarme viraria decoração —
+    some da tela sem que ninguém tenha avisado o supervisor da obra. Por isso
+    `reconhecimentos` entra em PREFIXOS_ADMIN, e quem recusa é o PROXY:
+    esconder o botão no React não impede um `curl`.
+    """
+    from core import usuarios as u
+    import web_server
+
+    assert "reconhecimentos" in web_server.PREFIXOS_ADMIN
+
+    u.criar_usuario("peao", "outra-senha-123", u.PAPEL_OPERADOR)
+    cliente.post("/auth/logout")
+    cliente.post("/auth/login", json={"usuario": "peao", "senha": "outra-senha-123"})
+
+    resp = cliente.post("/api/reconhecimentos",
+                        json={"chamado": "2026081762000291", "quem": "peao"})
+    assert resp.status_code == 403
+
+
+def test_reconhecimento_passa_para_admin(cliente):
+    """O admin atravessa o portão e a requisição chega à API com o token."""
+    resp = cliente.post("/api/reconhecimentos",
+                        json={"chamado": "2026081762000291", "quem": "chefe"})
+    assert resp.status_code != 403
+    assert ClienteFalso.ultima["headers"]["X-API-Key"] == "token-de-teste"
+
+
+def test_reconhecimento_nao_escapa_por_ponto_ponto(cliente):
+    """A mesma normalização que fechou o furo do `saude/../config`.
+
+    Sem ela, `/api/saude/../reconhecimentos` seria classificado pela raiz
+    `saude` — rota LIVRE — e chegaria à API sem sessão nenhuma.
+    """
+    cliente.post("/auth/logout")
+    resp = cliente.post("/api/saude/../reconhecimentos",
+                        json={"chamado": "2026081762000291", "quem": "ninguem"})
+    assert resp.status_code == 401

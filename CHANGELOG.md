@@ -5,6 +5,20 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.49.0] — 2026-08-17 — reconhecer chamado avisado por fora
+
+### Adicionado
+- **O administrador pode tirar do alerta um chamado que já foi comunicado por fora.** Botão "Marcar como avisado", no próprio aviso vermelho do topo. Nasceu de um caso real: em 17/08 o `evolution-go` estava fora desde a queda de energia do dia anterior, o executor criou o chamado 2026081762000291 (Patos de Minas) às 06:02 sem conseguir avisar ninguém, e o supervisor acabou avisado por telefone — mas o painel seguia vermelho, sem nada a fazer além de esperar a janela de 24h passar. **Alarme a que as pessoas se acostumam deixa de ser alarme**, e era para lá que isso caminhava.
+
+### Notas técnicas
+- **O alerta é DERIVADO do banco, não um sinalizador** — `chamados_sem_aviso()` pergunta "há chamado recente cujas tentativas falharam todas?" (`GROUP BY chamado HAVING ok = 0`). Não existe estado para alguém desligar, então a única forma honesta de apagá-lo é a mesma que o apagaria sozinho: passar a existir um aviso bem-sucedido. É o que `reconhecer_chamado_sem_aviso()` grava.
+- **Acrescenta, nunca reescreve.** As tentativas que falharam continuam no histórico, com o erro que as causou, ao lado de quem atestou a resolução. Apagá-las deixaria só a segunda metade da história para quem investigasse depois.
+- **Coluna `manual` nova** (por `ALTER TABLE` condicional, via `_COLUNAS_NOTIFICACOES`): `sucesso = 1` é o que apaga o alerta, mas sem distinguir manual de automático a auditoria não separaria "o WhatsApp saiu" de "alguém garantiu que o supervisor soube" — e uma fila de reconhecimentos manuais esconderia um Evolution quebrado.
+- **Raiz própria `/reconhecimentos`, e não `/notificacoes`.** O portão de admin do `web_server.py` casa pelo PRIMEIRO segmento do caminho; reaproveitar aquela raiz trancaria a aba de Notificações inteira, hoje liberada para qualquer usuário logado. Raiz nova custa uma linha em `PREFIXOS_ADMIN`.
+- **Quem recusa é o proxy, não a tela.** O botão só aparece para admin, mas isso é cortesia: `curl` não vê botão. Há teste de que um operador leva 403 e de que `/api/saude/../reconhecimentos` não escapa pela rota livre.
+- **O carimbo vai no formato de exibição** (`%d/%m/%Y %H:%M:%S`), igual ao de `registrar_notificacao`. Não é estilo: `chamados_sem_aviso()` lê com `strptime` e descarta em silêncio o que não casar — gravar em ISO faria o reconhecimento parecer ter funcionado com o alerta seguindo aceso. Há teste só para isso.
+- 7 testes novos (4 no núcleo, 3 no proxy).
+
 ## [Não lançado] — 2026-08-13 — auditoria de bugs (backend, RPA, frontend)
 
 ### Corrigido

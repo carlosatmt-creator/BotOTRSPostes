@@ -154,6 +154,19 @@ def numeros_para_verificar(somente_pendentes=True):
 #
 # Tabela separada de propósito: são N destinatários por chamado, então não cabe
 # como coluna em `chamados`.
+# Coluna acrescentada depois que a tabela já rodava em produção, pelo mesmo
+# mecanismo de `_COLUNAS_STATUS`/`_COLUNAS_AGENDAMENTOS`: `ALTER TABLE` condicional,
+# nunca recriar a tabela (há dados reais aqui).
+#
+# Separa "o robô mandou o WhatsApp e chegou" de "alguém garantiu, por fora, que o
+# supervisor soube". As duas apagam o alerta — só a primeira prova que o canal
+# automático funcionou, e confundir as duas esconderia um Evolution quebrado atrás
+# de uma fila de reconhecimentos manuais.
+_COLUNAS_NOTIFICACOES = {
+    "manual": "INTEGER DEFAULT 0",
+}
+
+
 def _conexao_notificacoes():
     conn = sqlite3.connect(HISTORICO_DB_PATH)
     # Ver o comentário equivalente em `_conexao_historico`: se o CREATE TABLE
@@ -173,10 +186,53 @@ def _conexao_notificacoes():
                 erro TEXT
             )
         """)
+        _garantir_colunas(conn, "notificacoes_enviadas", _COLUNAS_NOTIFICACOES)
     except Exception:
         conn.close()
         raise
     return conn
+
+def reconhecer_chamado_sem_aviso(chamado, quem, motivo=""):
+    """Registra que um chamado sem aviso automático foi resolvido POR FORA.
+
+    O alerta de "chamado criado sem avisar ninguém" nasce de
+    `chamados_sem_aviso()`, que agrupa por chamado e cobra `HAVING ok = 0`.
+    Ele não é um sinalizador que alguém liga e desliga: é uma pergunta feita ao
+    banco. Então a única forma honesta de apagá-lo é a mesma que o apagaria
+    naturalmente — existir um aviso bem-sucedido para aquele chamado.
+
+    É isso que esta função grava. Não é maquiagem: quando o Evolution está fora
+    no instante da criação, o supervisor é avisado por telefone ou pessoalmente,
+    e o sistema precisa de um jeito de saber disso. Sem essa porta, a alternativa
+    real é o operador aprender a conviver com o painel vermelho — e um alarme a
+    que as pessoas se acostumam deixou de ser alarme.
+
+    Duas escolhas que sustentam o desenho:
+
+    - **Grava linha nova, não apaga nem edita as que falharam.** As tentativas
+      malsucedidas continuam no histórico, com o erro que as causou. Quem for
+      investigar depois vê o que aconteceu E vê quem decidiu que estava
+      resolvido — apagar deixaria só a segunda metade da história.
+    - **`manual = 1` distingue do que o robô enviou.** `sucesso = 1` é o que
+      apaga o alerta, mas sem essa coluna a auditoria não separaria "o WhatsApp
+      saiu" de "alguém garantiu que o supervisor soube", e essas duas coisas não
+      são iguais.
+    """
+    # O carimbo vai no formato de EXIBIÇÃO, igual ao de `registrar_notificacao`.
+    # Não é estilo: `chamados_sem_aviso()` lê esta coluna com
+    # `strptime("%d/%m/%Y %H:%M:%S")` e DESCARTA o que não casa (a guarda do
+    # "carimbo ilegível"). Gravar em ISO aqui faria a linha ser ignorada em
+    # silêncio — o reconhecimento pareceria ter funcionado e o alerta seguiria
+    # aceso, que é o pior desfecho possível para esta função.
+    with _conexao_notificacoes() as conn:
+        conn.execute(
+            "INSERT INTO notificacoes_enviadas (enviado_em, chamado, cidade, regiao,"
+            " destinatario, numero, com_anexo, sucesso, erro, manual)"
+            " VALUES (?, ?, ?, ?, ?, ?, 0, 1, ?, 1)",
+            (agora_br().strftime("%d/%m/%Y %H:%M:%S"), str(chamado), None, None,
+             f"reconhecido por {quem}", None, (motivo or "").strip() or None),
+        )
+
 
 def registrar_notificacao(chamado, cidade, regiao, destinatario, numero,
                           sucesso, com_anexo=False, erro=None):

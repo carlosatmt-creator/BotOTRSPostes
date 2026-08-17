@@ -9,7 +9,7 @@ descoberta veio por acaso, dias depois.
 Os dados já estavam em `notificacoes_enviadas` desde a v1.26.0. Faltava alguém
 olhar.
 """
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -141,3 +141,64 @@ def test_alerta_de_execucao_e_de_aviso_tem_cooldowns_separados(core, registrar, 
     estado = saude._estado_do_alerta()
     assert "sem_aviso" in estado
     assert "execucao" not in estado
+
+
+# --------------------------------------------------------------------------
+# Reconhecimento manual: a saída para quando o aviso saiu POR FORA
+# --------------------------------------------------------------------------
+def test_reconhecer_tira_o_chamado_do_alarme(core, registrar):
+    """É o caminho todo: falhou para todo mundo, alguém avisou por telefone."""
+    registrar("2026081762000291", [("Supervisor Rafael", False), ("Carlos", False)])
+    assert len(core.chamados_sem_aviso(_janela(core))) == 1
+
+    core.reconhecer_chamado_sem_aviso("2026081762000291", "carlos",
+                                      "avisado por telefone")
+
+    assert core.chamados_sem_aviso(_janela(core)) == []
+
+
+def test_reconhecer_nao_apaga_as_tentativas_que_falharam(core, registrar):
+    """A trilha é o ponto: reconhecer ACRESCENTA, nunca reescreve o passado.
+
+    Quem investigar depois precisa ver as duas metades — que o WhatsApp falhou,
+    com o erro, E quem atestou que estava resolvido. Apagar deixaria só a
+    segunda.
+    """
+    registrar("2026081762000291", [("Supervisor Rafael", False)])
+    core.reconhecer_chamado_sem_aviso("2026081762000291", "carlos", "por telefone")
+
+    linhas = core.listar_notificacoes(chamado="2026081762000291")
+    assert len(linhas) == 2, "a tentativa que falhou tem que continuar lá"
+
+    falha = [l for l in linhas if not l["sucesso"]]
+    manual = [l for l in linhas if l["sucesso"]]
+    assert len(falha) == 1 and "ReadTimeout" in (falha[0]["erro"] or "")
+    assert len(manual) == 1
+    assert manual[0]["manual"] == 1, "precisa se distinguir do que o robô enviou"
+    assert "carlos" in manual[0]["destinatario"]
+    assert "por telefone" in (manual[0]["erro"] or "")
+
+
+def test_reconhecer_grava_carimbo_que_a_consulta_consegue_ler(core, registrar):
+    """O formato do `enviado_em` é load-bearing, não estilo.
+
+    `chamados_sem_aviso()` lê a coluna com `strptime("%d/%m/%Y %H:%M:%S")` e
+    DESCARTA em silêncio o que não casar. Um reconhecimento gravado em ISO
+    passaria despercebido: a função devolveria "ok" e o alerta seguiria aceso.
+    """
+    registrar("2026081762000291", [("Supervisor Rafael", False)])
+    core.reconhecer_chamado_sem_aviso("2026081762000291", "carlos")
+
+    manual = [l for l in core.listar_notificacoes(chamado="2026081762000291")
+              if l["sucesso"]][0]
+    datetime.strptime(manual["enviado_em"], "%d/%m/%Y %H:%M:%S")
+
+
+def test_reconhecer_um_chamado_nao_afeta_outro(core, registrar):
+    registrar("2026081762000291", [("Rafael", False)])
+    registrar("2026081762000777", [("Rafael", False)])
+
+    core.reconhecer_chamado_sem_aviso("2026081762000291", "carlos")
+
+    restantes = core.chamados_sem_aviso(_janela(core))
+    assert [c["chamado"] for c in restantes] == ["2026081762000777"]

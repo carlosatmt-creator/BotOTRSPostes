@@ -75,6 +75,14 @@ export const api = {
       throw new Error(`A API respondeu ${resp.status} sem corpo legível.`)
     }
   },
+  /**
+   * Tira um chamado do alerta de "criado sem avisar ninguém".
+   *
+   * Só admin — quem recusa é o proxy (`PREFIXOS_ADMIN` no web_server.py), não
+   * esta função: esconder o botão é cortesia de interface, `curl` não vê botão.
+   */
+  reconhecerSemAviso: (chamado, quem, motivo = '') =>
+    pedir('/reconhecimentos', comJson('POST', { chamado, quem, motivo })),
   cidades: () => pedir('/cidades'),
   lerHorario: (texto) => pedir(`/horario/leitura?texto=${encodeURIComponent(texto)}`),
 

@@ -59,7 +59,15 @@ ROTAS_LIVRES = ("saude",)
 # Rotas que exigem ADMINISTRADOR. É a tradução literal do pedido: o usuário
 # normal não alcança os Parâmetros do .env — onde mora a senha do OTRS. Cidades
 # e Notificações seguem liberadas para todo mundo que entrou.
-PREFIXOS_ADMIN = ("config",)
+#
+# `reconhecimentos` entra aqui porque tirar um chamado do alerta de "criado sem
+# avisar ninguém" é decisão de quem responde pelo sistema: o alarme existe para
+# forçar o aviso manual quando o WhatsApp falha, e qualquer usuário podendo
+# apagá-lo esvaziaria a função dele. É também por isso que a rota tem raiz
+# própria em vez de morar sob `/notificacoes` — a checagem abaixo casa pelo
+# PRIMEIRO segmento, e reaproveitar aquela raiz trancaria a aba inteira, hoje
+# liberada para todo mundo que entrou.
+PREFIXOS_ADMIN = ("config", "reconhecimentos")
 
 
 def normalizar_caminho(caminho):
