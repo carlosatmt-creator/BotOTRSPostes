@@ -1,0 +1,557 @@
+"""Pares de configuração que precisam CASAR entre si — testes de DADOS.
+
+Este sistema é feito de arquivos que se referenciam sem nunca se olharem: o
+`cidades.json` cita regionais que só existem num dicionário de `core/robo.py`;
+o template do Uptime Kuma explica causas de 503 que só existem em
+`core/saude.py`; o `otrs-watchdog.sh` vigia containers cujos nomes só existem
+no `docker-compose.yml`; o `/saude` lê um marcador que só o
+`scripts/backup_historico.py` escreve.
+
+Quando um lado muda e o outro não, **nada acusa**. O erro aparece em produção,
+e no pior formato possível: silêncio (o watchdog vigiando um container que não
+existe), mentira (o alerta do Kuma omitindo a causa nova) ou alarme falso
+permanente (o `/saude` dizendo "nunca houve backup" com o backup em dia) — que
+é como um monitor deixa de ser lido.
+
+Tudo aqui roda em MILISSEGUNDOS, sem rede e sem navegador: é leitura de
+constante e de arquivo versionado. O que estes testes compram é justamente
+isso — trazer para o CI um erro que hoje só apareceria no OTRS.
+
+SOBRE DIVERGÊNCIA QUE JÁ EXISTE
+Segue o padrão de `test_toda_regional_cadastrada_tem_fila_rot` (tests/
+test_robo.py): quando a divergência é conhecida e resolvê-la exige decisão
+humana, o teste NÃO exige zero — exige que a divergência seja EXATAMENTE a
+conhecida, com a lista no topo. Assim ele não fica vermelho para sempre (alarme
+a que as pessoas se acostumam deixa de ser alarme), mas falha se aparecer uma
+nova E falha quando a conhecida for resolvida, lembrando de tirar da lista.
+"""
+import os
+import re
+import sqlite3
+
+import pytest
+
+RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _ler(*partes):
+    with open(os.path.join(RAIZ, *partes), encoding="utf-8") as fh:
+        return fh.read()
+
+
+# ==========================================================================
+# 1. FILA_ROT_POR_REGIONAL -> cidades.json (a direção INVERSA)
+# ==========================================================================
+# A direção "toda regional cadastrada tem fila" já é coberta por
+# `test_toda_regional_cadastrada_tem_fila_rot`, em tests/test_robo.py: é a que
+# impede o chamado de cair na equipe errada. Esta é a outra ponta, e o estrago
+# dela é mais devagar: uma entrada mapeada que nenhuma cidade usa é MAPA MORTO.
+#
+# Por que isso importa: renomear uma regional no `cidades.json` (acento, "Sub"
+# virando "Sub.", "Metrop." virando "Metropolitana") não acusa nada hoje. As
+# cidades passam a apontar para um nome novo, a entrada antiga fica órfã aqui e
+# o único aviso é o chamado falhando na hora de escolher a fila do filho. Com
+# este teste, o rename aparece como DUAS divergências no CI, no mesmo segundo.
+#
+# Divergências CONHECIDAS: duas filas mapeadas sem cidade nenhuma. Resolver
+# exige decisão humana — ou o `cidades.json` ainda vai receber as cidades
+# dessas regionais, ou as entradas são resto de um mapa antigo e devem sair de
+# FILA_ROT_POR_REGIONAL. Enquanto ninguém decidir, elas ficam listadas aqui.
+FILAS_SEM_CIDADE_CONHECIDAS = {"Grande BH", "Metropolitana 2 - Intersete"}
+
+
+def _regionais_do_cidades_json():
+    """Regionais realmente usadas por alguma cidade, em qualquer empresa."""
+    from core.cidades import carregar_cidades_por_empresa
+    usadas = set()
+    for mapa in carregar_cidades_por_empresa().values():
+        usadas.update((r or "").strip() for r in mapa.values() if (r or "").strip())
+    return usadas
+
+
+def test_toda_fila_rot_mapeada_atende_alguma_cidade():
+    """Entrada de fila sem cidade é mapa morto — e é assim que rename passa reto."""
+    import core.robo as robo_mod
+
+    sem_cidade = set(robo_mod.FILA_ROT_POR_REGIONAL) - _regionais_do_cidades_json()
+
+    assert sem_cidade == FILAS_SEM_CIDADE_CONHECIDAS, (
+        f"filas ROT sem cidade nenhuma = {sorted(sem_cidade)}, "
+        f"conhecidas = {sorted(FILAS_SEM_CIDADE_CONHECIDAS)}. "
+        "Apareceu uma nova? Confira se uma regional foi RENOMEADA no "
+        "cidades.json e o mapa ficou para trás (veja também "
+        "test_toda_regional_cadastrada_tem_fila_rot, a direção inversa). "
+        "Sumiu uma? A regional passou a ter cidade: tire-a desta lista."
+    )
+
+
+# ==========================================================================
+# 2. core/saude.py:diagnostico() -> scripts/kuma-telegram-template.txt
+# ==========================================================================
+# O Uptime Kuma só sabe dizer "status code 503". QUAL das causas foi, e o que
+# fazer a respeito, vem do template acima — é ele que a pessoa lê no Telegram
+# às 6 da manhã. Os dois arquivos batem hoje, e nada os amarra: uma causa nova
+# em `diagnostico()` sem bullet novo no template faz o alerta MENTIR POR
+# OMISSÃO, e quem recebe vai caçar entre as causas que conhece.
+#
+# Cada causa aparece aqui com dois âncoras: um trecho da frase que
+# `diagnostico()` põe em `problemas`, e um trecho do bullet que a explica no
+# template. O teste exige que TODO `problemas.append` do diagnóstico caia em
+# exatamente uma causa desta tabela — é isso que faz a causa nova falhar.
+#
+# São 8 `append` para 6 causas de propósito: executor e backup têm cada um dois
+# ramos ("nunca deu sinal" / "está atrasado") que o template junta num bullet
+# só, porque para quem lê o alerta a ação é a mesma.
+CAUSAS_DO_503 = (
+    ("disco",     r"Disco em \{",              "disco do servidor"),
+    ("executor",  r"O executor",               "o executor parou de dar sinal"),
+    ("fila",      r"Há agendamento vencido",   "fila travada"),
+    ("execucao",  r"agendamento\(s\) falharam", "o chamado NÃO foi aberto"),
+    ("sem_aviso", r"chamado\(s\) criados",     "NENHUM supervisor avisado"),
+    ("backup",    r"backup do banco",          "backup do banco atrasado"),
+)
+
+# O template abre com "uma destas seis coisas". O número por extenso também é
+# parte do contrato: seis bullets e a palavra têm de andar juntas.
+POR_EXTENSO = {3: "três", 4: "quatro", 5: "cinco", 6: "seis", 7: "sete", 8: "oito"}
+
+
+def _mensagens_de_problema():
+    """O texto de cada `problemas.append(...)` de `diagnostico()`.
+
+    Por AST, e não por regex sobre o fonte. A primeira versão deste helper usava
+    `r"problemas\\.append\\((.*?)\\n\\s*\\)"`, que exige quebra de linha antes do
+    parêntese de fechamento — casava com os oito `append` de hoje, todos
+    multilinha, e ficava CEGO para um `problemas.append("...")` escrito numa
+    linha só. Ou seja: a causa nova mais fácil de escrever era justamente a que
+    escapava, e o teste seguiria verde dizendo que o template explica tudo.
+
+    O `ast` acha a chamada pela estrutura, não pela aparência, então formatação
+    nenhuma esconde uma causa nova.
+    """
+    import ast
+    import inspect
+    import textwrap
+
+    import core.saude as saude_mod
+    fonte = textwrap.dedent(inspect.getsource(saude_mod.diagnostico))
+    arvore = ast.parse(fonte)
+
+    mensagens = []
+    for no in ast.walk(arvore):
+        if not isinstance(no, ast.Call):
+            continue
+        alvo = no.func
+        if (isinstance(alvo, ast.Attribute) and alvo.attr == "append"
+                and isinstance(alvo.value, ast.Name) and alvo.value.id == "problemas"):
+            mensagens.append(" ".join(ast.unparse(a) for a in no.args))
+    return mensagens
+
+
+def test_o_template_do_kuma_explica_todas_as_causas_de_503():
+    """Causa nova em `saude.py` sem bullet no template = alerta que omite."""
+    template = _ler("scripts", "kuma-telegram-template.txt")
+    mensagens = _mensagens_de_problema()
+    assert len(mensagens) >= len(CAUSAS_DO_503), \
+        "não achei os `problemas.append` de diagnostico() — a extração quebrou"
+
+    for texto in mensagens:
+        casaram = [nome for nome, no_codigo, _ in CAUSAS_DO_503
+                   if re.search(no_codigo, texto)]
+        assert len(casaram) == 1, (
+            f"este problema de diagnostico() não cai em exatamente uma causa "
+            f"conhecida (casou com {casaram}): {texto.strip()[:120]}...\n"
+            "Se é uma CAUSA NOVA de 503, ela precisa de um bullet em "
+            "scripts/kuma-telegram-template.txt e de uma linha em "
+            "CAUSAS_DO_503 — senão o alerta do Kuma vai omiti-la, e quem "
+            "receber o 503 vai procurar o motivo entre as causas antigas."
+        )
+
+    for nome, _no_codigo, no_template in CAUSAS_DO_503:
+        assert no_template in template, (
+            f"o template do Kuma não explica mais a causa '{nome}' "
+            f"(procurei por {no_template!r}) — o 503 dela chegaria sem motivo"
+        )
+
+    bullets = [l for l in template.splitlines() if "•" in l]
+    assert len(bullets) == len(CAUSAS_DO_503), (
+        f"o template tem {len(bullets)} bullets para {len(CAUSAS_DO_503)} causas "
+        f"de 503. Bullet a mais promete uma causa que não existe; a menos, "
+        f"esconde uma que existe."
+    )
+    assert f"destas {POR_EXTENSO[len(CAUSAS_DO_503)]} coisas" in template, (
+        f"o template ainda diz outro número: são {len(CAUSAS_DO_503)} causas "
+        f"agora, então a frase de abertura precisa dizer "
+        f"'{POR_EXTENSO[len(CAUSAS_DO_503)]}'"
+    )
+
+
+# Limiares que decidem o 503 e são ajustáveis por variável de ambiente. O
+# template promete que "os limites acima podem ter sido ajustados" e lista
+# quais — se a lista fica defasada, quem lê o alerta confere a variável errada
+# e conclui que o número do texto é o que vale.
+#
+# `OTRS_ALERTA_COOLDOWN_H` fica FORA da conta de propósito: ela não decide 503
+# nenhum, só espaça o alerta de WhatsApp. O parágrafo do template fala dos
+# limites citados nos bullets, e cooldown não é um deles.
+ENV_QUE_NAO_E_LIMIAR_DE_503 = {"OTRS_ALERTA_COOLDOWN_H"}
+
+# Divergência CONHECIDA: o parágrafo cita 3 das 6 ajustáveis. Resolver é
+# reescrever o parágrafo do template — decisão de quem cuida do texto do
+# alerta, não deste teste. Quando as três entrarem lá, esta lista esvazia.
+LIMIARES_NAO_CITADOS_CONHECIDOS = {
+    "OTRS_HEARTBEAT_MAX_S",
+    "OTRS_AG_ERRO_JANELA_H",
+    "OTRS_WHATS_SEM_AVISO_JANELA_H",
+}
+
+
+def test_o_template_cita_os_limiares_ajustaveis_por_ambiente():
+    """Limiar ajustável e não citado faz quem lê o alerta conferir a variável errada."""
+    template = _ler("scripts", "kuma-telegram-template.txt")
+    fonte = _ler("core", "saude.py")
+
+    ajustaveis = set(re.findall(r'os\.getenv\(\s*"(OTRS_[A-Z0-9_]+)"', fonte))
+    ajustaveis -= ENV_QUE_NAO_E_LIMIAR_DE_503
+    assert ajustaveis, "não achei nenhum limiar por env em core/saude.py"
+
+    nao_citados = {nome for nome in ajustaveis if nome not in template}
+
+    assert nao_citados == LIMIARES_NAO_CITADOS_CONHECIDOS, (
+        f"limiares ajustáveis que o template NÃO cita = {sorted(nao_citados)}, "
+        f"conhecidos = {sorted(LIMIARES_NAO_CITADOS_CONHECIDOS)}. "
+        "Apareceu um novo: acrescente-o ao parágrafo de variáveis do "
+        "scripts/kuma-telegram-template.txt. Sumiu um: o parágrafo foi "
+        "corrigido — tire-o desta lista."
+    )
+
+
+# ==========================================================================
+# 3. notificacoes.json -> cidades.json
+# ==========================================================================
+# ATENÇÃO: `notificacoes.json` NÃO existe no repositório — é configuração de
+# runtime, só no servidor. Então não há arquivo real para cruzar aqui, e ler o
+# do desenvolvedor daria um teste que passa numa máquina e falha na outra.
+#
+# O que dá para provar sem o arquivo é o CONTRATO: as chaves de `por_regional`
+# e `por_cidade` são casadas por igualdade EXATA com o que vem do
+# `cidades.json`. Não há normalização de acento, de caixa nem de espaço no
+# meio — quem escrever "Metropolitana Sub 1" onde o cidades.json diz "Metrop.
+# Sub 1" não recebe erro nenhum: o supervisor simplesmente para de ser
+# notificado, e a única pista é uma linha de INFO no log.
+def _notificacoes_montadas(por_regional=None, por_cidade=None):
+    """Uma configuração de notificações válida e completa, montada na memória."""
+    return {
+        "enviar_supervisor": True,
+        "supervisores": {"Ana": {"numero": "5534912345678", "ativo": True}},
+        "por_regional": por_regional or {},
+        "por_cidade": por_cidade or {},
+        "copia_fixa": {"ativo": False, "nome": "Fixo", "numero": ""},
+    }
+
+
+def _cidades_e_regionais():
+    from core.cidades import carregar_cidades_por_empresa
+    for mapa in carregar_cidades_por_empresa().values():
+        for cidade, regional in mapa.items():
+            yield cidade, regional
+
+
+def test_atribuicao_por_regional_vale_para_toda_cidade_do_cidades_json():
+    """O casamento é por string exata: a chave tem de ser a do cidades.json."""
+    from core.notificacoes import resolver_destinos_whatsapp, validar_notificacoes
+
+    regionais = _regionais_do_cidades_json()
+    notif = _notificacoes_montadas(por_regional={r: "Ana" for r in regionais})
+    assert validar_notificacoes(notif) == [], \
+        "uma configuração com as regionais REAIS do cidades.json tem de ser válida"
+
+    sem_supervisor = [
+        (cidade, regional) for cidade, regional in _cidades_e_regionais()
+        if not resolver_destinos_whatsapp(cidade, regional, notif)
+    ]
+    assert sem_supervisor == [], (
+        f"cidades que não resolveram supervisor nenhum: {sem_supervisor[:5]}. "
+        "A chave de `por_regional` é comparada por igualdade exata com a "
+        "regional do cidades.json — nem acento nem espaço podem divergir."
+    )
+
+
+def test_excecao_por_cidade_vence_a_regional_e_usa_o_nome_do_cidades_json():
+    """`por_cidade` existe porque uma regional pode ter dois supervisores."""
+    from core.notificacoes import resolver_destinos_whatsapp
+
+    cidade, regional = next(iter(_cidades_e_regionais()))
+    notif = _notificacoes_montadas(por_regional={regional: "Ana"},
+                                   por_cidade={cidade: "Bruno"})
+    notif["supervisores"]["Bruno"] = {"numero": "5534988887777", "ativo": True}
+
+    assert resolver_destinos_whatsapp(cidade, regional, notif) == \
+        [("Supervisor Bruno", "5534988887777")]
+
+
+# Divergência CONHECIDA (é um buraco de validação, não um dado errado):
+# `validar_notificacoes` confere que toda atribuição aponta para um supervisor
+# QUE EXISTE, mas não confere o outro lado — se a regional/cidade da chave
+# existe no cidades.json. Resultado: renomear uma regional lá desliga a
+# notificação daquelas cidades em silêncio, e a tela continua mostrando a
+# atribuição como se estivesse valendo.
+#
+# Resolver exige decisão humana: a validação teria de importar `core.cidades`
+# dentro de `core.notificacoes` (hoje os dois módulos não se conhecem) e
+# decidir se chave órfã é ERRO, que impede gravar, ou AVISO — como já é o caso
+# de "regional sem fila ROT" em `validar_mapa_cidades`. Enquanto ninguém
+# decide, este teste fixa o comportamento de HOJE para que a mudança apareça.
+def test_chave_de_regional_inexistente_passa_calada_HOJE():
+    """Documenta o buraco: chave órfã não é acusada, e o aviso some sem barulho."""
+    from core.notificacoes import resolver_destinos_whatsapp, validar_notificacoes
+
+    inexistente = "Metropolitana Sub 1"   # o cidades.json diz "Metrop. Sub 1"
+    assert inexistente not in _regionais_do_cidades_json()
+    notif = _notificacoes_montadas(por_regional={inexistente: "Ana"},
+                                   por_cidade={"Cidade Que Não Existe": "Ana"})
+
+    assert validar_notificacoes(notif) == [], (
+        "`validar_notificacoes` passou a acusar chave de regional/cidade que "
+        "não existe no cidades.json — ótimo, era o buraco descrito acima. "
+        "Troque este teste por um que exija a acusação e apague o comentário."
+    )
+    # E o efeito prático do buraco, para quem duvidar que ele importa:
+    for cidade, regional in _cidades_e_regionais():
+        assert resolver_destinos_whatsapp(cidade, regional, notif) == [], \
+            "nenhuma cidade real deveria casar com a chave errada"
+
+
+# ==========================================================================
+# 4. CHAVES_EDITAVEIS_PAINEL -> o modelo ConfigPainel (api.py)
+# ==========================================================================
+# A direção "editável que o PUT recusa" já é coberta por
+# `test_o_que_a_leitura_publica_a_escrita_aceita`, em tests/test_api_config.py:
+# foi ela que fechou o 422 SILENCIOSO dos dois TIMEOUT_* (o GET publicava
+# chaves que o PUT recusava e, com `extra="forbid"`, o pedido inteiro era
+# descartado sem gravar nada).
+#
+# Faltam as outras duas frestas do mesmo par, e as duas são silenciosas:
+#
+# - Campo declarado no modelo e FORA da lista editável: o Pydantic aceita, e o
+#   pedido morre depois em `validar_config_painel` com "não é uma configuração
+#   editável pelo painel" — falando de um campo que o próprio esquema da API
+#   anuncia. E se um dia a validação sair da frente, a linha
+#   `CHAVES_EDITAVEIS_PAINEL[chave]` do `gravar_config` levanta KeyError: 500.
+# - TIPO divergente: a lista diz "inteiro" e o modelo diz `str` (ou o
+#   contrário). O round-trip ler-e-devolver volta a dar 422 sem gravar nada,
+#   que é exatamente o formato do bug original.
+TIPO_DO_PAINEL_EM_PYTHON = {
+    "texto": str,
+    "segredo": str,
+    "inteiro": int,
+    "booleano": bool,
+}
+
+
+def test_o_modelo_de_escrita_nao_declara_chave_fora_da_lista_editavel():
+    """Campo que o esquema anuncia e a lista fechada não conhece = 422 confuso."""
+    pytest.importorskip("fastapi")
+    import api
+    from core import CHAVES_EDITAVEIS_PAINEL
+
+    sobrando = set(api.ConfigPainel.model_fields) - set(CHAVES_EDITAVEIS_PAINEL)
+    assert not sobrando, (
+        f"o PUT /config anuncia campo que a lista editável não conhece: "
+        f"{sorted(sobrando)}. Ou entra em CHAVES_EDITAVEIS_PAINEL, ou sai do "
+        "modelo — do jeito que está, quem enviar leva 422 dizendo que o campo "
+        "não é editável, e é o próprio esquema da API que o oferece."
+    )
+
+
+def test_o_tipo_de_cada_chave_editavel_casa_com_o_do_modelo():
+    """Tipo divergente é o mesmo bug dos TIMEOUT_*: 422 no round-trip mais óbvio."""
+    pytest.importorskip("fastapi")
+    import typing
+
+    import api
+    from core import CHAVES_EDITAVEIS_PAINEL
+
+    divergentes = []
+    for chave, tipo in CHAVES_EDITAVEIS_PAINEL.items():
+        campo = api.ConfigPainel.model_fields.get(chave)
+        if campo is None:
+            continue   # é a outra direção, já coberta em test_api_config.py
+        # `Optional[int]` chega como Union[int, None]: o tipo real é o que
+        # sobra depois de tirar o None.
+        declarados = [t for t in typing.get_args(campo.annotation) if t is not type(None)]
+        declarado = declarados[0] if declarados else campo.annotation
+        esperado = TIPO_DO_PAINEL_EM_PYTHON[tipo]
+        if declarado is not esperado:
+            divergentes.append(f"{chave}: lista diz {tipo}/{esperado.__name__}, "
+                               f"modelo diz {getattr(declarado, '__name__', declarado)}")
+
+    assert not divergentes, (
+        "tipo divergente entre CHAVES_EDITAVEIS_PAINEL e ConfigPainel: "
+        f"{divergentes}. O GET publica no tipo da lista e o PUT valida no tipo "
+        "do modelo — ler a configuração e devolvê-la inteira passa a dar 422 "
+        "sem gravar nada, que foi o bug dos TIMEOUT_*."
+    )
+
+
+# ==========================================================================
+# 5. scripts/otrs-watchdog.sh (ALVOS) -> docker-compose.yml (container_name)
+# ==========================================================================
+# O watchdog é a rede de segurança abaixo do `restart: unless-stopped`, que já
+# provou não bastar neste box (queda de energia de 16/08/2026: quatro
+# containers Exited(255), `RestartCount=0`, 8h30 fora do ar). Ele age por NOME,
+# e nome errado falha nos dois sentidos ao mesmo tempo e em silêncio: vigia um
+# container que não existe (uma linha "NAO EXISTE" perdida no log dele) e
+# deixa de vigiar o que existe (nada, nenhuma linha).
+#
+# Os nomes ainda misturam separador de propósito — `otrs_api` com underscore,
+# `otrs-watchdog` com hífen —, então isto não é conferível de cabeça.
+#
+# ALVO QUE NÃO ESTÁ NO COMPOSE NÃO É ERRO: o Evolution GO é outro projeto no
+# mesmo servidor e entrou na lista porque a mesma queda o derrubou por 27h — em
+# 17/08 o executor criou o chamado 2026081762000291 e o aviso de WhatsApp não
+# saiu. Por isso a lista abaixo, e não uma igualdade entre os dois conjuntos.
+ALVOS_DE_FORA_DO_COMPOSE = {"evolution-go", "evolution-go-postgres"}
+
+# O watchdog não pode se vigiar: ele é quem estaria parado. Quem o levanta é o
+# `restart: unless-stopped` dele — que funciona, porque foi o que trouxe de
+# volta o `cloudflared-watchdog` naquele mesmo boot.
+CONTAINER_DO_PROPRIO_WATCHDOG = "otrs-watchdog"
+
+
+def _alvos_do_watchdog():
+    achado = re.search(r'^ALVOS="([^"]*)"', _ler("scripts", "otrs-watchdog.sh"), re.M)
+    assert achado, "não achei a linha ALVOS= em scripts/otrs-watchdog.sh"
+    return set(achado.group(1).split())
+
+
+def _containers_do_compose():
+    nomes = set(re.findall(r"^\s*container_name:\s*(\S+)\s*$",
+                           _ler("docker-compose.yml"), re.M))
+    assert nomes, "não achei nenhum container_name no docker-compose.yml"
+    return nomes
+
+
+def test_o_watchdog_vigia_todo_container_do_compose():
+    """Container declarado e não vigiado é o cenário de 16/08 se repetindo."""
+    esperados = _containers_do_compose() - {CONTAINER_DO_PROPRIO_WATCHDOG}
+    desvigiados = esperados - _alvos_do_watchdog()
+
+    assert not desvigiados, (
+        f"containers do docker-compose.yml fora do ALVOS= do watchdog: "
+        f"{sorted(desvigiados)}. Se um deles ficar Exited depois de um boot "
+        "atrapalhado, ninguém o levanta — foi assim que o sistema passou 8h30 "
+        "fora do ar. Se a ausência for proposital, diga aqui por quê."
+    )
+
+
+def test_todo_alvo_do_watchdog_existe_no_compose_ou_esta_declarado_como_de_fora():
+    """Typo em ALVOS= some nas duas pontas: vigia o inexistente, larga o existente."""
+    de_fora = _alvos_do_watchdog() - _containers_do_compose()
+
+    assert de_fora == ALVOS_DE_FORA_DO_COMPOSE, (
+        f"alvos do watchdog que não estão no docker-compose.yml = "
+        f"{sorted(de_fora)}, esperados = {sorted(ALVOS_DE_FORA_DO_COMPOSE)}. "
+        "Um nome novo aqui costuma ser ERRO DE DIGITAÇÃO (repare que os nomes "
+        "misturam `_` e `-`): o watchdog registraria 'NAO EXISTE' para ele e "
+        "deixaria o container de verdade sem vigia. Se for mesmo um container "
+        "de outro projeto no mesmo servidor, acrescente-o a "
+        "ALVOS_DE_FORA_DO_COMPOSE."
+    )
+
+
+def test_as_instrucoes_de_instalacao_do_watchdog_usam_o_nome_do_compose():
+    """O cabeçalho manda `docker restart <nome>` — e é o compose que dá o nome."""
+    script = _ler("scripts", "otrs-watchdog.sh")
+    assert CONTAINER_DO_PROPRIO_WATCHDOG in _containers_do_compose(), (
+        f"o container_name '{CONTAINER_DO_PROPRIO_WATCHDOG}' sumiu do "
+        "docker-compose.yml; as constantes deste arquivo precisam acompanhar"
+    )
+    assert f"docker restart {CONTAINER_DO_PROPRIO_WATCHDOG}" in script, (
+        "as instruções de instalação no cabeçalho do watchdog reiniciam um "
+        "container com outro nome — quem seguir o passo a passo atualiza o "
+        "script e deixa o watchdog rodando a versão velha, sem erro nenhum."
+    )
+
+
+# ==========================================================================
+# 6. scripts/backup_historico.py (MARCADOR) -> core/saude.py (BACKUP_MARCADOR)
+# ==========================================================================
+# Quem escreve e quem lê o marcador são processos diferentes, em containers
+# diferentes, que nunca se importam: o `otrs_backup` grava e o `/saude` lê. Se
+# o nome ou a pasta divergirem, `ultimo_backup()` devolve None e o /saude passa
+# a dizer "Nunca houve backup do banco" com o backup rodando perfeitamente —
+# 503 permanente por causa nenhuma, que é como um monitor deixa de ser lido.
+#
+# O marcador é gravado em DUAS pastas (a dos backups e a do banco). A que
+# interessa a este par é a do BANCO: o disco dos backups só é montado no
+# container de backup, então é de `logs/` que o /saude lê.
+def test_o_nome_do_marcador_de_backup_e_o_mesmo_dos_dois_lados():
+    from core import saude
+    from scripts import backup_historico as bkp
+
+    assert os.path.basename(saude.BACKUP_MARCADOR) == bkp.MARCADOR, (
+        f"o backup grava '{bkp.MARCADOR}' e o /saude procura "
+        f"'{os.path.basename(saude.BACKUP_MARCADOR)}'. Com os nomes "
+        "divergindo, o /saude alarma 'nunca houve backup' para sempre."
+    )
+
+
+def test_o_marcador_e_gravado_na_mesma_pasta_que_a_saude_le():
+    """Em produção as duas pontas apontam para `logs/` — por caminhos diferentes.
+
+    O backup grava ao lado do BANCO DE ORIGEM (`/app/logs/historico.db` dentro
+    do container); o /saude lê de `LOG_DIR`. São dois caminhos calculados de
+    formas independentes, e é a igualdade entre eles que faz o marcador ser
+    encontrado.
+    """
+    from core import banco, saude
+    from core.config import LOG_DIR
+    from scripts import backup_historico as bkp
+
+    assert os.path.dirname(saude.BACKUP_MARCADOR) == LOG_DIR
+    assert os.path.dirname(banco.HISTORICO_DB_PATH) == LOG_DIR, \
+        "o marcador acompanha o banco; se o banco sair de LOG_DIR, este par quebra"
+    assert os.path.basename(os.path.dirname(bkp.ORIGEM)) == os.path.basename(LOG_DIR), (
+        f"o backup grava o marcador ao lado de '{bkp.ORIGEM}' e o /saude o "
+        f"procura em '{LOG_DIR}' — as duas pastas precisam ser a mesma "
+        "(`logs/`, o único bind mount que todos os containers enxergam)."
+    )
+
+
+def test_a_saude_le_o_marcador_que_o_backup_acabou_de_gravar(core, tmp_path):
+    """A prova de ponta a ponta do par, em milissegundos e sem container nenhum.
+
+    Usa a fixture `core` porque toca disco — e ela reproduz o layout de
+    produção onde ele importa: o banco e o marcador na MESMA pasta. É por isso
+    que gravar ao lado do banco e ler de LOG_DIR dá no mesmo lugar.
+
+    NÃO substitui os dois testes de constante acima, e a razão é a fixture: o
+    `conftest.py` redireciona `BACKUP_MARCADOR` para um caminho com o nome
+    `ultimo-backup.json` ESCRITO À MÃO na lista `_CAMINHOS`. Ou seja, renomear
+    o marcador só do lado de `core/saude.py` passaria por aqui sem alarde — o
+    teste estaria lendo o nome da fixture, não o do produto. Quem pega esse
+    caso é `test_o_nome_do_marcador_de_backup_e_o_mesmo_dos_dois_lados`,
+    conferido por mutação.
+    """
+    from core import banco, saude
+    from scripts import backup_historico as bkp
+
+    with sqlite3.connect(banco.HISTORICO_DB_PATH) as conn:
+        conn.execute("CREATE TABLE chamados (id INTEGER PRIMARY KEY, assunto TEXT)")
+        conn.execute("INSERT INTO chamados (assunto) VALUES ('Troca de postes')")
+
+    resumo = bkp.fazer_backup(origem=banco.HISTORICO_DB_PATH,
+                              destino_dir=str(tmp_path / "backups"), manter=3)
+
+    lido = saude.ultimo_backup()
+    assert lido is not None, (
+        "o /saude não achou o marcador que o backup acabou de gravar — "
+        f"gravado como '{bkp.MARCADOR}' ao lado do banco, procurado em "
+        f"'{saude.BACKUP_MARCADOR}'. É o alarme falso permanente de "
+        "'nunca houve backup'."
+    )
+    assert lido["arquivo"] == resumo["arquivo"]
+    assert lido["chamados"] == 1
+    assert lido["quando"].tzinfo is not None, \
+        "sem fuso, o `agora_br() - quando` do diagnostico() derruba o /saude inteiro"
