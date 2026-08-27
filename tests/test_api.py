@@ -519,7 +519,7 @@ def test_agendamento_devolve_executado_em(cliente, core, dados_validos):
     """A lista de encerrados mostra quando o chamado saiu, não quando estava previsto."""
     from datetime import timedelta
     ag_id = core.criar_agendamento(core.agora_br() + timedelta(days=2), dados_validos,
-                                   [], False, "20/08/2026")
+                                   [], False, dados_validos["data"])
     assert cliente.get(f"/agendamentos/{ag_id}").json()["executado_em"] is None
 
     core._finalizar_agendamento(ag_id, core.AG_EXECUTADO, "111", "222")

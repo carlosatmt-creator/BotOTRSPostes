@@ -12,8 +12,13 @@ from datetime import timedelta
 
 import pytest
 
+from conftest import obra_futura
 
-def _cria(core, dados, dias=5, anexos=None, whats=False, obra="20/08/2026"):
+
+def _cria(core, dados, dias=5, anexos=None, whats=False, obra=None):
+    # `obra_futura()` e nao data fixa: ver o porque no conftest. Data fixa
+    # aqui apodreceu e derrubou dois testes deste arquivo em 26/08/2026.
+    obra = obra or obra_futura()
     quando = core.agora_br() + timedelta(days=dias)
     return core.criar_agendamento(quando, dados, anexos or [], whats, obra), quando
 
@@ -35,7 +40,7 @@ def test_grava_com_todos_os_campos(core, dados_validos, anexo):
 
     assert ag["status"] == core.AG_PENDENTE
     assert ag["enviar_whats"] == 1
-    assert ag["data_obra"] == "20/08/2026"
+    assert ag["data_obra"] == obra_futura()
     assert json.loads(ag["dados_json"])["cidade"] == "Patos de Minas"
     assert ag["executar_em"].startswith(quando.strftime("%Y-%m-%d"))
 

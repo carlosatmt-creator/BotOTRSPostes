@@ -181,6 +181,28 @@ def agendar(core, dados_validos):
     return _agendar
 
 
+def obra_futura(dias=5):
+    """Data de obra SEMPRE no futuro, relativa ao dia em que o teste roda.
+
+    Existe porque a data era fixa ("20/08/2026") e apodreceu: em 26/08/2026 a
+    obra passou, `agendamentos_a_executar()` mandou o registro para o balde
+    `revisar` em vez do `executar`, e dois testes de `test_agendamentos.py`
+    passaram a falhar TODO DIA, para sempre.
+
+    O estrago maior não foram as falhas — foi o teste que continuou VERDE e
+    parou de testar: `test_atraso_pequeno_nao_alarma` passou a medir atraso
+    ZERO (o item saiu da fila de execução), então provava que 0 < 30 em vez de
+    provar que 2 min < 30 min. Ele passaria até com `ATRASO_MAX_MIN = 0`.
+    Teste que não falha quando deveria é pior que teste nenhum, porque dá
+    segurança sem dar cobertura.
+
+    Só use isto onde a data ALIMENTA a decisão "a obra já passou?". Onde a data
+    é apenas texto no corpo do chamado (`test_tipos_servico.py`,
+    `test_whatsapp.py`), data fixa está certa e não apodrece.
+    """
+    return (_core.agora_br() + timedelta(days=dias)).strftime("%d/%m/%Y")
+
+
 @pytest.fixture
 def dados_validos():
     """Formulário preenchido com cidade que existe de verdade no cidades.json.
@@ -189,14 +211,15 @@ def dados_validos():
     quer testar — foi assim que quatro testes do executor falharam por engano
     quando escritos com "Rio Paranaiba" (sem acento) em vez de uma cidade real.
     """
+    obra = obra_futura()
     return {
         "empresa": "OnNet",
-        "assunto": "Troca de postes 20/08/2026 - Patos de Minas",
+        "assunto": f"Troca de postes {obra} - Patos de Minas",
         "texto": "detalhes da solicitação",
         "localizacao": "https://maps.google.com/?q=-18.57,-46.51",
         "cidade": "Patos de Minas",
         "regiao": "Alto Paranaíba",
-        "data": "20/08/2026",
+        "data": obra,
         "qtd_postes": "3",
         "horario": "08:00 às 17:00",
     }

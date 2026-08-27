@@ -10,6 +10,8 @@ from datetime import timedelta
 
 import pytest
 
+from conftest import obra_futura
+
 
 @pytest.fixture
 def saude_mod(core):
@@ -208,11 +210,12 @@ def test_atraso_pequeno_nao_alarma(core, agendar, saude_mod, backup_recente):
     """Durante uma execução os outros itens esperam de propósito."""
     core.registrar_heartbeat()
     from datetime import timedelta as _td
-    dados = {"empresa": "OnNet", "assunto": "Troca de postes 20/08/2026 - Patos de Minas",
+    obra = obra_futura()
+    dados = {"empresa": "OnNet", "assunto": f"Troca de postes {obra} - Patos de Minas",
              "texto": "", "localizacao": "x", "cidade": "Patos de Minas",
-             "regiao": "Alto Paranaíba", "data": "20/08/2026", "qtd_postes": "1",
+             "regiao": "Alto Paranaíba", "data": obra, "qtd_postes": "1",
              "horario": "08:00"}
-    core.criar_agendamento(core.agora_br() - _td(minutes=2), dados, [], False, "20/08/2026")
+    core.criar_agendamento(core.agora_br() - _td(minutes=2), dados, [], False, obra)
     assert core.diagnostico()["ok"] is True
 
 
@@ -250,12 +253,13 @@ def test_rota_saude_responde_503_quando_doente(core, backup_recente, monkeypatch
 def _agendamento_que_falhou(core, ha_horas, erro="Selenium: elemento não encontrado"):
     from datetime import timedelta as _td
 
-    dados = {"empresa": "OnNet", "assunto": "Troca de postes 20/08/2026 - Patos de Minas",
+    obra = obra_futura()
+    dados = {"empresa": "OnNet", "assunto": f"Troca de postes {obra} - Patos de Minas",
              "texto": "", "localizacao": "x", "cidade": "Patos de Minas",
-             "regiao": "Alto Paranaíba", "data": "20/08/2026", "qtd_postes": "1",
+             "regiao": "Alto Paranaíba", "data": obra, "qtd_postes": "1",
              "horario": "08:00"}
     ag_id = core.criar_agendamento(core.agora_br() - _td(hours=ha_horas + 1),
-                                   dados, [], False, "20/08/2026")
+                                   dados, [], False, obra)
     core._finalizar_agendamento(ag_id, core.AG_ERRO, erro=erro)
     # `_finalizar_agendamento` carimba `executado_em` com o agora; envelhecer o
     # carimbo é o que permite testar a janela sem esperar horas.
