@@ -785,32 +785,141 @@ def test_selecionar_item_casa_por_texto_contido_quando_ha_um_candidato_so():
 
 
 @precisa_de_node
-def test_selecionar_item_avisa_quando_o_texto_contido_casa_em_varias(caplog):
-    """A ambiguidade que faz a escolha virar POSIÇÃO — e o aviso que a denuncia.
+def test_selecionar_item_ABORTA_quando_o_texto_contido_casa_em_varias(esperas):
+    """Ambiguidade PARA o robô por padrão — não escolhe pela posição e segue.
 
-    Duas opções contêm o alvo: a escolhida é `parciais[0]`, a primeira do
-    dropdown. A segunda metade do teste inverte a ordem das <option> e mostra o
-    destino do chamado mudando sem que nada no robô tenha mudado — é por isso
-    que o aviso precisa existir, e por isso ele cita as candidatas.
+    Duas opções contêm o alvo: a "escolhida" seria `parciais[0]`, a primeira do
+    dropdown, isto é, POSIÇÃO — o critério que este módulo inteiro existe para
+    não usar. Até esta versão isso só virava `logger.warning`, e ninguém lê esse
+    log: o chamado nascia com o campo errado, calado, e no CONTRATO isso é
+    faturamento errado descoberto semanas depois.
+
+    Nos campos do chamado PAI (é o caso deste teste) parar não custa nada: nada
+    foi criado ainda. Mesma escolha que o módulo já faz com regional sem fila
+    mapeada — melhor o operador saber na hora.
     """
     opcoes = [_opcao("Troca de Postes - Emergencial", "1"),
               _opcao("Troca de Postes - Programada", "2")]
     driver = DriverDeDropdown(opcoes)
 
-    with caplog.at_level("WARNING", logger=robo_mod.__name__):
-        escolhido = _robo(driver).selecionar_item("Serviço", "#ServiceID",
-                                                  "Troca de Postes")
+    with pytest.raises(robo_mod.ItemAmbiguo) as erro:
+        _robo(driver).selecionar_item("Serviço", "#ServiceID", "Troca de Postes")
 
-    assert escolhido == "Troca de Postes - Emergencial"
-    aviso = "\n".join(r.getMessage() for r in caplog.records)
-    assert "texto contido" in aviso
-    assert "Troca de Postes - Programada" in aviso, \
-        "o aviso precisa listar as candidatas; sem elas ninguém consegue corrigir o mapa"
+    msg = str(erro.value)
+    assert "Troca de Postes - Emergencial" in msg and "Troca de Postes - Programada" in msg, \
+        "a mensagem precisa listar as candidatas; sem elas ninguém consegue corrigir o mapa"
+    assert "Nada foi criado no OTRS" in msg
+    assert len(driver.execucoes) == 1, \
+        "tentou de novo um erro que não é transitório: o dropdown não perde a 2ª opção"
+    assert isinstance(erro.value, robo_mod.ItemNaoEncontrado), \
+        "quem já tratava ItemNaoEncontrado precisa continuar tratando este caso"
+
+
+@precisa_de_node
+def test_o_contrato_e_o_caso_real_da_ambiguidade_que_este_aborto_protege():
+    """`CONTRATO_BUSCA` = "dso" é PEDAÇO de palavra: sempre cai na regra 3.
+
+    Nunca será texto exato e o value do contrato não tem "||", então o contrato
+    é o único campo do chamado pai que depende SEMPRE da regra mais frouxa. Hoje
+    há um contrato só com "dso" no nome e tudo funciona; no dia em que o OTRS
+    ganhar o segundo, o chamado passaria a nascer com o contrato errado — e
+    contrato errado é faturamento errado. Aqui os dois cenários, lado a lado.
+
+    O valor buscado NÃO é escolha do robô: qual contrato é o certo é
+    conhecimento do OTRS. Por isso a correção é parar, não chutar melhor.
+    """
+    um_contrato_so = DriverDeDropdown([_opcao("-", ""),
+                                       _opcao("DSO - CEMIG", "40"),
+                                       _opcao("Contrato Avulso", "41")])
+    assert _robo(um_contrato_so).selecionar_item(
+        "CONTRATO", "#DynamicField_CustomerContract",
+        robo_mod.CONTRATO_BUSCA) == "DSO - CEMIG"
+
+    dois_contratos = DriverDeDropdown([_opcao("-", ""),
+                                       _opcao("DSO - CEMIG", "40"),
+                                       _opcao("DSO - CEMIG 2026", "42")])
+    with pytest.raises(robo_mod.ItemAmbiguo) as erro:
+        _robo(dois_contratos).selecionar_item(
+            "CONTRATO", "#DynamicField_CustomerContract", robo_mod.CONTRATO_BUSCA)
+
+    assert "DSO - CEMIG 2026" in str(erro.value)
+
+
+@precisa_de_node
+def test_selecionar_item_tolerante_segue_mas_grita_na_TELA(caplog):
+    """`ambiguidade_tolerada=True`: segue com a primeira e AVISA onde se vê.
+
+    É o modo dos campos do chamado FILHO, preenchidos com o pai JÁ CRIADO no
+    OTRS: abortar ali deixaria um chamado de verdade aberto e órfão. Mas seguir
+    calado é o defeito original, então o aviso vai para o `log_status` — que
+    aparece na TELA de quem acompanha — e não só para o log do container.
+
+    A segunda metade inverte a ordem das <option> e mostra o destino do chamado
+    mudando sem que nada no robô tenha mudado: é por isso que o aviso precisa
+    citar as candidatas.
+    """
+    # O SLA do filho é buscado por "5 dias" (SLA_CHAMADO), que é pedaço de
+    # rótulo: um catálogo com "úteis" e "corridos" torna a escolha ambígua.
+    opcoes = [_opcao("SLA - 5 dias úteis", "9"),
+              _opcao("SLA - 5 dias corridos", "10")]
+    mensagens = []
+    driver = DriverDeDropdown(opcoes)
+
+    with caplog.at_level("WARNING", logger=robo_mod.__name__):
+        escolhido = _robo(driver, status=mensagens.append).selecionar_item(
+            "SLA", "#SLAID", robo_mod.SLA_CHAMADO, ambiguidade_tolerada=True)
+
+    assert escolhido == "SLA - 5 dias úteis"
+    na_tela = "\n".join(mensagens)
+    assert "AMBÍGUO" in na_tela, "o operador só vê o log_status; o logger não aparece na tela"
+    assert "SLA - 5 dias corridos" in na_tela, \
+        "sem as candidatas na tela ninguém consegue conferir o chamado no OTRS"
+    assert "texto contido" in "\n".join(r.getMessage() for r in caplog.records)
 
     invertido = DriverDeDropdown(list(reversed(opcoes)))
-    assert _robo(invertido).selecionar_item("Serviço", "#ServiceID",
-                                            "Troca de Postes") == "Troca de Postes - Programada", \
-        "a escolha ambígua depende da ORDEM do dropdown — é o que o aviso existe para denunciar"
+    assert _robo(invertido).selecionar_item(
+        "SLA", "#SLAID", robo_mod.SLA_CHAMADO,
+        ambiguidade_tolerada=True) == "SLA - 5 dias corridos", \
+        "a escolha tolerada depende da ORDEM do dropdown — é o que o aviso denuncia"
+
+
+def test_ambiguidade_vira_ItemAmbiguo_mesmo_sem_node(esperas):
+    """A decisão do Python, com o retorno do JS dublado — cobre sem `node`."""
+    driver = DriverDeRetornoFixo({"ok": True, "texto": "DSO - CEMIG", "regra": "texto contido",
+                                  "ambiguas": ["DSO - CEMIG", "DSO - CEMIG 2026"]})
+
+    with pytest.raises(robo_mod.ItemAmbiguo):
+        _robo(driver).selecionar_item("CONTRATO", "#DynamicField_CustomerContract", "dso")
+
+
+def test_o_pai_e_estrito_e_so_o_filho_tolera_ambiguidade():
+    """Onde cada política vale — e é a ORDEM no `executar()` que decide.
+
+    Teste de FONTE, como o da fila do filho e pelo mesmo motivo: o que precisa
+    ser protegido é a POSIÇÃO das chamadas em relação ao `#submitRichText` que
+    cria o pai. Provar pelo comportamento exigiria dirigir as 400 linhas do
+    `executar()` com um driver falso.
+
+    Antes do submit, ambiguidade custa zero: nada existe ainda, então o padrão
+    estrito vale. Depois do submit, abortar deixaria pai órfão — pior que um
+    campo talvez errado num filho que ainda pode ser conferido.
+    """
+    import inspect
+    linhas = inspect.getsource(robo_mod.OTRSRobot.executar).splitlines()
+    cria_o_pai = next(i for i, l in enumerate(linhas)
+                      if "#submitRichText" in l and not l.strip().startswith("#"))
+
+    tolerantes = [i for i, l in enumerate(linhas)
+                  if "ambiguidade_tolerada=True" in l and not l.strip().startswith("#")]
+
+    assert len(tolerantes) == 3, (
+        "são exatamente 3 os campos preenchidos com o pai já criado (FILA, SERVIÇO "
+        f"e SLA do filho); achei {len(tolerantes)} chamadas tolerantes"
+    )
+    assert all(i > cria_o_pai for i in tolerantes), (
+        "um campo do chamado PAI passou a tolerar ambiguidade — ali parar não custa "
+        "nada, e seguir faz o chamado nascer com o campo escolhido por posição"
+    )
 
 
 @precisa_de_node
@@ -981,6 +1090,180 @@ def test_selecionar_item_anuncia_o_texto_realmente_escolhido(caplog):
         "Serviço", "#ServiceID", "Troca de Poste")
 
     assert any("Troca de Postes" in m for m in mensagens)
+
+
+# --------------------------------------------------------------------------
+# O NÚMERO DO CHAMADO — um número lido, nunca um número montado
+# --------------------------------------------------------------------------
+# O texto do aviso de criação do OTRS nem sempre é só o número. O código antigo
+# fazia `"".join(re.findall(r"\d+", texto))`, que CONCATENA todas as sequências
+# de dígitos: de "Chamado 2026081700123 criado em 17/08" saía "20260817001231708",
+# um número que não existe. Ele passava em todas as checagens seguintes (só
+# string vazia era recusada) e ia para o histórico e para o WhatsApp — link que
+# não abre nada, registro "Aberto" para sempre, chamado real órfão no OTRS.
+
+
+def test_extrair_numero_do_chamado_nao_COLA_sequencias_de_digitos():
+    """O caso exato do defeito, com o número colado escrito por extenso."""
+    texto = "Chamado 2026081700123 criado em 17/08"
+
+    assert robo_mod.extrair_numero_chamado(texto) == "2026081700123"
+    assert robo_mod.extrair_numero_chamado(texto) != "20260817001231708", \
+        "voltou a grudar a data no número do chamado"
+
+
+@pytest.mark.parametrize("texto, esperado", [
+    ("2026081700123", "2026081700123"),                    # o caminho de sempre
+    ("  2026081700123  ", "2026081700123"),
+    ("Ticket#2026081700123", "2026081700123"),
+    ("Chamado 2026081700123 criado em 17/08 às 09:30", "2026081700123"),
+    ("[Ticket#2026081700123] 3 anexos", "2026081700123"),
+    ("criado em 17/08 às 09:30", None),                    # só números curtos
+    ("nenhum número aqui", None),
+    ("", None),
+    (None, None),
+])
+def test_extrair_numero_do_chamado_le_uma_sequencia_so(texto, esperado):
+    """13 dígitos quando existem; nada quando só há algarismos soltos.
+
+    Devolver None é o certo no último caso: o robô já tem um caminho para
+    "chamado criado, número ilegível" (avisa na tela e não repete a execução).
+    Devolver "1708" seria inventar um chamado.
+    """
+    assert robo_mod.extrair_numero_chamado(texto) == esperado
+
+
+def test_extrair_numero_do_chamado_prefere_o_de_13_digitos():
+    """Havendo mais de uma sequência longa, vence a do TAMANHO do OTRS."""
+    assert robo_mod.TAMANHO_NUMERO_CHAMADO == 13
+    assert robo_mod.extrair_numero_chamado(
+        "Ref 987654321 — Chamado 2026081700123") == "2026081700123"
+
+
+def test_extrair_numero_com_tamanho_estranho_passa_mas_avisa(caplog):
+    """Instalação com outro gerador de número não pode travar o robô.
+
+    Aqui o chamado JÁ existe no OTRS: recusar o número seria perdê-lo. Segue,
+    com aviso — o que não se aceita é a COLAGEM, que inventa um número novo.
+    """
+    with caplog.at_level("WARNING", logger=robo_mod.__name__):
+        assert robo_mod.extrair_numero_chamado("Chamado 123456789 criado") == "123456789"
+
+    assert "tamanho fora do esperado" in "\n".join(r.getMessage() for r in caplog.records)
+
+
+class DriverDeAviso:
+    """Só o `.MessageBox.Notice p` que a segunda fonte do número procura."""
+
+    class _P:
+        def __init__(self, texto):
+            self.text = texto
+
+    def __init__(self, texto=None, erro=None):
+        self.texto = texto
+        self.erro = erro
+
+    def find_element(self, by, seletor):
+        assert seletor == ".MessageBox.Notice p", f"seletor inesperado: {seletor}"
+        if self.erro:
+            raise self.erro
+        return self._P(self.texto)
+
+
+def test_numero_do_texto_do_aviso_le_o_paragrafo_inteiro():
+    """Segunda fonte: o link pode vir rotulado "aqui", o parágrafo traz o número."""
+    robo = _robo(DriverDeAviso("Chamado 2026081700123 criado em 17/08."))
+
+    numero, texto = robo._numero_do_texto_do_aviso()
+
+    assert numero == "2026081700123"
+    assert "17/08" in texto, "o texto lido volta junto porque é ele que entra no log"
+
+
+@pytest.mark.parametrize("driver", [
+    DriverDeAviso(erro=Exception("elemento sumiu")),
+    DriverDeAviso(texto=None),
+    DriverDeAviso(texto="Seu chamado foi criado."),
+])
+def test_numero_do_texto_do_aviso_nunca_levanta(driver):
+    """Chega a ser chamada com o chamado JÁ criado: estourar aqui seria perdê-lo."""
+    numero, texto = _robo(driver)._numero_do_texto_do_aviso()
+
+    assert numero is None
+    assert isinstance(texto, str)
+
+
+def _fonte_do_executar():
+    import inspect
+    return inspect.getsource(robo_mod.OTRSRobot.executar)
+
+
+def _bloco_do_filho():
+    """Só a captura do número do filho.
+
+    Termina no "[SUCESSO]" final e NÃO no `return`: o anúncio de conclusão vem
+    entre os dois e é um `log_status`, que contaria como se fosse o aviso de um
+    desfecho ruim e deixaria a remoção do aviso de verdade passar batida.
+    """
+    corpo = _fonte_do_executar().split("num_chamado_filho = None", 1)[1]
+    # O corte inclui a CHAMADA inteira do anúncio, e não só o emoji: cortando no
+    # meio da string sobrava um `self.log_status(` solto no fim do bloco, que
+    # contava como aviso e deixava a remoção do aviso de verdade passar batida.
+    return corpo.split('self.log_status("🎉 [SUCESSO]', 1)[0]
+
+
+def test_o_executar_nao_cola_digitos_em_lugar_nenhum():
+    """Nem para o pai nem para o filho — a `join` não pode voltar por nenhum lado."""
+    fonte = _fonte_do_executar()
+
+    assert 're.findall(r"\\d+"' not in fonte, \
+        "voltou a concatenar todas as sequências de dígitos do texto do link"
+    assert fonte.count("extrair_numero_chamado(") == 2, \
+        "pai e filho precisam ler o número pelo mesmo caminho seguro"
+
+
+def test_o_filho_tem_a_MESMA_rede_de_seguranca_do_pai():
+    """O filho não tinha nada: nem extração segura, nem segunda fonte, nem recado.
+
+    O número do filho é o que vai no WhatsApp do supervisor — é o que ele abre.
+    Um número inventado ali manda o supervisor para um link morto e deixa o
+    registro "Aberto" para sempre na consulta periódica de status.
+    """
+    bloco = _bloco_do_filho()
+
+    assert "extrair_numero_chamado(" in bloco, "o filho ficou sem a extração segura"
+    assert "_numero_do_texto_do_aviso()" in bloco, "o filho ficou sem a segunda fonte"
+
+    # Os DOIS desfechos ruins precisam de recado na TELA, e por isso a conta é
+    # feita nos dois lados do `except` em vez de somar o bloco inteiro: o aviso
+    # de sucesso sozinho já satisfaria um total, e a captura que estoura ficaria
+    # de novo só com o `logger.warning` que ninguém lê.
+    fora_do_except, _, dentro_do_except = bloco.partition("except Exception as e:")
+    assert fora_do_except.count("self.log_status(") >= 2, (
+        "faltou o recado na tela para o filho criado com número ilegível — o "
+        "operador precisa anotá-lo no OTRS, porque o WhatsApp sai sem ele"
+    )
+    assert "self.log_status(" in dentro_do_except, (
+        "a captura do número do filho que estoura voltou a avisar só no log, e a "
+        "execução termina anunciando 'concluído de ponta a ponta'"
+    )
+
+
+def test_filho_sem_numero_ainda_termina_como_SUCESSO():
+    """Decisão deliberada, e o oposto do que parece à primeira vista.
+
+    O aviso de criação está na tela: o filho EXISTE no OTRS. Virar erro aqui
+    faria o executor gravar "falhou após criar o pai (sem filho)" e convidaria
+    alguém a mandar executar de novo — abrindo um SEGUNDO par de chamados de
+    verdade, que é bem pior que um número faltando no histórico. O que faltava
+    era o operador SABER, e isso agora vai para a tela.
+    """
+    bloco = _bloco_do_filho()
+
+    assert "return False" not in bloco, (
+        "o bloco do filho passou a abortar a execução; um filho sem número lido "
+        "não é um filho inexistente, e a repetição duplica chamado real"
+    )
 
 
 # --------------------------------------------------------------------------

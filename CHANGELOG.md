@@ -5,6 +5,22 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [Não lançado] — 2026-08-27 — o chamado que saía errado em silêncio
+
+### Corrigido
+- **Campo ambíguo fazia o chamado nascer com o valor escolhido pela POSIÇÃO no dropdown.** Das três regras de casamento do `_JS_SELECIONAR_OPTION`, só a terceira ("texto contido") pode casar com mais de uma opção — e aí ela ficava com `parciais[0]`, a primeira da lista. O `CONTRATO_BUSCA` é `"dso"`, um pedaço de palavra: nunca será texto exato, então o contrato **sempre** depende dessa regra. Hoje há um contrato só com "dso" no nome e tudo funciona; no dia em que o OTRS ganhar o segundo, o chamado passaria a nascer com o contrato errado sem ninguém perceber — e contrato errado é faturamento errado, descoberto semanas depois. Havia um `logger.warning` para isso, mas ninguém lê esse log.
+- **O número do chamado podia ser INVENTADO.** `"".join(re.findall(r"\d+", link.text))` **concatena** todas as sequências de dígitos do texto do link: de "Chamado 2026081700123 criado em 17/08" saía `20260817001231708`, um número que não existe. Ele passava em todas as checagens seguintes (só string vazia era recusada) e ia para o histórico e para o WhatsApp — o supervisor recebia um link que não abre nada, a consulta periódica de status nunca achava o número (registro "Aberto" para sempre, contaminando `numeros_para_verificar()`) e o chamado real ficava órfão no OTRS. O **pai** tinha uma segunda fonte que já casava só uma sequência longa; o **filho** não tinha nada — nem extração segura, nem reserva, nem validação.
+
+### Mudança de comportamento em produção
+- **Um chamado pode deixar de ser criado onde hoje é criado**: se um campo do chamado **pai** (fila, serviço, tipo, SLA, contrato) casar por texto contido em mais de uma opção, o robô agora **para** com `ItemAmbiguo` em vez de seguir com a primeira. Ali parar não custa nada — nada foi criado ainda —, e a mensagem nomeia as candidatas para o operador corrigir o valor buscado. É a mesma escolha já feita para regional sem fila mapeada. Nos campos do chamado **filho** a política é a oposta e deliberada: o pai já existe, abortar deixaria pai órfão, então o robô segue com a primeira e **grita no `log_status`**, que aparece na tela de quem acompanha.
+- **Nenhum chamado passa a ser criado onde hoje não é.** Filho criado com número ilegível continua terminando como **sucesso**: o aviso de criação está na tela, o filho existe no OTRS, e virar erro faria o executor gravar "falhou após criar o pai" e convidaria alguém a executar de novo — abrindo um segundo par de chamados de verdade. O que faltava era o operador **saber**, e agora isso vai para a tela.
+
+### Notas técnicas
+- `extrair_numero_chamado()` lê **uma** sequência de dígitos, nunca a colagem de várias, e prefere a de `TAMANHO_NUMERO_CHAMADO` (13, o formato do OTRS). Uma sequência longa de outro tamanho passa **com aviso** — recusá-la perderia um chamado que já existe —, mas algarismo solto (data, hora) nunca vira número de chamado.
+- `_numero_do_texto_do_aviso()` é a segunda fonte que o pai já tinha, agora compartilhada com o filho. Nunca levanta: é chamada com o chamado já criado.
+- `ItemAmbiguo` é subclasse de `ItemNaoEncontrado` de propósito — todo tratador que já existe continua valendo — e, como a mãe, fica fora dos tipos que o `retry` repete: o dropdown não perde a segunda opção na tentativa seguinte.
+- 23 testes novos (`test_robo.py` foi de 100 para 123), incluindo a ambiguidade rodada no `_JS_SELECIONAR_OPTION` **real** sob Node. Cada correção foi provada por mutação: 9 reversões pontuais, todas vermelhas.
+
 ## [1.49.1] — 2026-08-26 — a fila do filho é conferida antes de o pai existir
 
 ### Corrigido

@@ -70,6 +70,20 @@ class ItemNaoEncontrado(Exception):
     o operador ver o erro. Diferente de um timeout, que costuma ser transitório.
     """
 
+class ItemAmbiguo(ItemNaoEncontrado):
+    """Mais de uma opção do OTRS casou com o alvo: a escolha viraria POSIÇÃO.
+
+    Subclasse de `ItemNaoEncontrado` de propósito - para quem trata, os dois
+    são o mesmo desfecho ("não deu para escolher o item com segurança") e todo
+    tratador que já existe continua valendo. O tipo próprio existe para o dia
+    em que alguém precisar separar "a opção sumiu do catálogo" de "o catálogo
+    ganhou uma opção parecida": a primeira se conserta no OTRS, a segunda no
+    mapa deste módulo.
+
+    Também não é repetida pelo `retry`, pelo mesmo motivo da mãe: o dropdown
+    não vai perder a segunda opção na tentativa seguinte.
+    """
+
 def _config_int(instancia, chave, padrao):
     """Inteiro vindo da config do robô, tolerando ausência e valor inválido.
 
@@ -348,6 +362,44 @@ def escolher_artigo_para_dividir(artigos):
         motivo += " + o mais antigo"
     return escolhido, motivo
 
+# --- NÚMERO DO CHAMADO ---
+# O número do chamado no OTRS tem 13 dígitos (AAAAMMDD + sequencial). O texto do
+# aviso de criação, porém, nem sempre é só o número: dependendo da versão e do
+# idioma ele vem como "Chamado 2026081700123 criado em 17/08".
+TAMANHO_NUMERO_CHAMADO = 13
+# Uma sequência LONGA e sozinha. O piso de 8 dígitos (e não 13 exatos) é o que
+# separa o número de qualquer outro algarismo solto do aviso - data, hora,
+# contador - sem amarrar o robô a um TicketNumberGenerator específico do OTRS.
+_RE_SEQUENCIA_LONGA = re.compile(r"\d{8,}")
+
+def extrair_numero_chamado(texto):
+    """O número do chamado dentro do texto do aviso do OTRS, ou None.
+
+    UMA sequência de dígitos, nunca a COLAGEM de várias. O código anterior fazia
+    `"".join(re.findall(r"\\d+", texto))`: em "Chamado 2026081700123 criado em
+    17/08" isso devolvia "20260817001231708" - um número que NÃO EXISTE, que
+    passava em todas as checagens seguintes (só string vazia era recusada) e que
+    ia para o histórico e para o WhatsApp. O supervisor recebia um link que não
+    abre nada, a consulta de status nunca achava o chamado (ficava "Aberto" para
+    sempre) e o chamado de verdade ficava órfão no OTRS.
+
+    Preferimos a sequência de 13 dígitos quando ela existe. Havendo só uma de
+    outro tamanho, ela é devolvida COM aviso: inventar um número é pior, e
+    devolver None num chamado que já foi criado também.
+    """
+    candidatos = _RE_SEQUENCIA_LONGA.findall(texto or "")
+    if not candidatos:
+        return None
+    for candidato in candidatos:
+        if len(candidato) == TAMANHO_NUMERO_CHAMADO:
+            return candidato
+    logger.warning(
+        f"⚠️ Número de chamado com tamanho fora do esperado ({TAMANHO_NUMERO_CHAMADO} "
+        f"dígitos): usando {candidatos[0]!r} ({len(candidatos[0])} dígitos), lido de "
+        f"{(texto or '')[:120]!r}."
+    )
+    return candidatos[0]
+
 _JS_SELECIONAR_OPTION = """
 const sel = document.querySelector(arguments[0]);
 if (!sel) return {ok: false, erro: 'campo nao encontrado'};
@@ -441,13 +493,31 @@ class OTRSRobot:
 
     @retry()
     def selecionar_item(self, nome_campo, seletor_select, texto_alvo, wait_obj=None,
-                        timeout_opcoes=20, suprimir_confirm=False):
+                        timeout_opcoes=20, suprimir_confirm=False,
+                        ambiguidade_tolerada=False):
         """Seleciona um item de um campo do OTRS pelo NOME (não por posição).
 
         `seletor_select` é o <select> real por trás do campo (ex. "#Dest"), não
         o input "_Search" que aparece na tela. Campos que dependem de AJAX
         (Serviço só carrega depois da Fila, SLA depois do Serviço) começam
         vazios, então esperamos as opções aparecerem antes de tentar casar.
+
+        `ambiguidade_tolerada` decide o que fazer quando o alvo casa por "texto
+        contido" em MAIS DE UMA opção - o único caso em que a escolha deixa de
+        ser pelo nome e passa a ser pela POSIÇÃO no dropdown:
+
+        * `False` (padrão): PARA e levanta `ItemAmbiguo`. É o certo enquanto
+          nada foi criado no OTRS, porque parar aí não custa nada e o chamado
+          com o campo errado custa semanas - contrato errado é faturamento
+          errado, descoberto muito depois. Mesma escolha que o módulo já faz
+          com regional sem fila mapeada.
+        * `True`: segue com a primeira do dropdown, mas GRITA - `log_status`,
+          que aparece na tela de quem acompanha, e não só no log do container.
+          Reservado aos campos do chamado FILHO, preenchidos quando o pai JÁ
+          EXISTE: ali abortar deixaria um chamado de verdade aberto e órfão,
+          sem filho e sem ninguém para fechá-lo além de um humano - o desfecho
+          que a checagem antecipada da fila do filho (c84a1bc) existe para
+          evitar. Um campo talvez errado é menos ruim que um pai órfão certo.
         """
         self.log_status(f"📌 Preenchendo {nome_campo}...")
         try:
@@ -480,14 +550,27 @@ class OTRSRobot:
 
             ambiguas = resultado.get("ambiguas") or []
             if ambiguas:
-                # Casou por "texto contido" em mais de uma opção: a escolhida foi
-                # a primeira do dropdown, ou seja, POSIÇÃO. Fica no log para que
-                # um catálogo novo do OTRS não mude o destino do chamado sem
-                # ninguém perceber - o conserto é usar o nome exato no mapa.
-                logger.warning(
-                    f"⚠️ {nome_campo}: '{texto_alvo}' casou por texto contido em "
-                    f"{len(ambiguas)} opções {ambiguas}; usei '{resultado.get('texto')}' "
-                    f"(a primeira do dropdown)."
+                # Casou por "texto contido" em mais de uma opção: a escolha seria
+                # a primeira do dropdown, ou seja, POSIÇÃO - o critério que este
+                # módulo inteiro existe para não usar. Antes isto era só um
+                # `logger.warning`, e ninguém lê esse log: o chamado nascia com o
+                # campo errado calado. Agora o silêncio virou barulho.
+                aviso = (
+                    f"{nome_campo}: '{texto_alvo}' casou por texto contido em "
+                    f"{len(ambiguas)} opções {ambiguas}, então a escolha seria pela "
+                    f"POSIÇÃO no dropdown (a primeira é '{resultado.get('texto')}')."
+                )
+                if not ambiguidade_tolerada:
+                    raise ItemAmbiguo(
+                        f"{aviso} Nada foi criado no OTRS. Ajuste o valor buscado para "
+                        f"o nome EXATO da opção certa antes de executar de novo."
+                    )
+                # Tolerada só porque o chamado pai já existe (ver o docstring).
+                # No log E na tela: quem acompanha pelo painel não vê o log.
+                logger.warning(f"⚠️ {aviso} Segui com ela porque o chamado pai já existe.")
+                self.log_status(
+                    f"⚠️ {nome_campo} AMBÍGUO: usei '{resultado.get('texto')}' entre "
+                    f"{len(ambiguas)} opções parecidas {ambiguas}. Confira o chamado no OTRS."
                 )
             self.log_status(f"✅ OK ({nome_campo}: {resultado.get('texto')})")
             return resultado.get("texto")
@@ -614,6 +697,23 @@ class OTRSRobot:
             return m.group(1) if m else None
         except Exception:
             return None
+
+    def _numero_do_texto_do_aviso(self):
+        """Segunda fonte do número: o parágrafo INTEIRO do aviso de criação.
+
+        O texto do link pode vir sem o número (versão/idioma diferente do OTRS,
+        link rotulado "aqui"). O parágrafo ao redor costuma trazê-lo. Devolve o
+        par (número, texto lido) - o texto porque é ele que entra no log quando
+        nem esta fonte serve, e sem ele ninguém descobre o que a tela mostrava.
+
+        Nunca levanta: chega a ser chamada com o chamado JÁ criado no OTRS.
+        """
+        try:
+            texto = self.driver.find_element(
+                By.CSS_SELECTOR, ".MessageBox.Notice p").text or ""
+        except Exception:
+            texto = ""
+        return extrair_numero_chamado(texto), texto
 
     def _anotar_ticket_id(self, numero, ticket_id, rotulo):
         """Guarda o par número→ID para quem chamou persistir. Best-effort puro.
@@ -1024,22 +1124,17 @@ class OTRSRobot:
             wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "#submitRichText"))).click()
             
             link_notificacao = wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".MessageBox.Notice p a")))
-            num_chamado = "".join(re.findall(r"\d+", link_notificacao.text))
+            # UMA sequência de dígitos, nunca a colagem de várias (ver
+            # `extrair_numero_chamado`): grudar "2026081700123" com o "17" e o
+            # "08" da data criava um número inexistente que ninguém conferia.
+            num_chamado = extrair_numero_chamado(link_notificacao.text)
             if not num_chamado:
                 # O aviso apareceu, então o chamado EXISTE no OTRS. Sem número
                 # ele fica invisível para o histórico e para o WhatsApp, e o
                 # agendamento termina como "erro sem pai" - convidando alguém a
                 # mandar executar de novo e abrir um SEGUNDO chamado igual.
-                # Segunda fonte: o parágrafo inteiro do aviso, casando só uma
-                # sequência longa de dígitos (o número do OTRS tem 13), para não
-                # confundir com qualquer outro número solto do texto.
-                try:
-                    texto_aviso = self.driver.find_element(
-                        By.CSS_SELECTOR, ".MessageBox.Notice p").text or ""
-                except Exception:
-                    texto_aviso = ""
-                achado = re.search(r"\d{8,}", texto_aviso)
-                num_chamado = achado.group(0) if achado else None
+                # Segunda fonte: o parágrafo inteiro do aviso.
+                num_chamado, texto_aviso = self._numero_do_texto_do_aviso()
                 if num_chamado:
                     logger.warning(f"⚠️ Número do chamado lido do texto do aviso: {num_chamado}.")
                 else:
@@ -1145,7 +1240,12 @@ class OTRSRobot:
             # `fila_filho` já foi resolvida e conferida na seção C, antes de o
             # pai existir. Aqui é só usar.
             self.log_status("📋 Selecionando a Fila do Chamado Filho...")
-            self.selecionar_item("FILA", "#Dest", fila_filho, wait_obj=wait)
+            # Daqui para baixo o chamado PAI já existe no OTRS. Abortar por
+            # ambiguidade aqui deixaria pai órfão - por isso os três campos do
+            # filho toleram, gritando na tela. Nos campos do pai (seção C) é o
+            # contrário: lá parar não custa nada e o padrão estrito vale.
+            self.selecionar_item("FILA", "#Dest", fila_filho, wait_obj=wait,
+                                 ambiguidade_tolerada=True)
             self.esperar_ajax()
 
             # --- J. CAMPOS CHAMADO FILHO ---
@@ -1154,7 +1254,8 @@ class OTRSRobot:
             # texto". Respondemos "não" dentro do próprio JS (ver comentário em
             # _JS_SELECIONAR_OPTION), então nenhum alerta nativo chega a abrir.
             self.selecionar_item("SERVIÇO", "#ServiceID", perfil["servico_filho"],
-                                 wait_obj=wait, suprimir_confirm=True)
+                                 wait_obj=wait, suprimir_confirm=True,
+                                 ambiguidade_tolerada=True)
             self.esperar_ajax()
 
             # Rede de segurança: se em alguma versão do OTRS o alerta ainda
@@ -1174,7 +1275,8 @@ class OTRSRobot:
                 # segurança não pode derrubar o que ela protege.
                 logger.info(f"Alerta do OTRS já não estava presente ({type(e).__name__}); seguindo.")
 
-            self.selecionar_item("SLA", "#SLAID", perfil["sla_filho"], wait_obj=wait)
+            self.selecionar_item("SLA", "#SLAID", perfil["sla_filho"], wait_obj=wait,
+                                 ambiguidade_tolerada=True)
             self.esperar_ajax()
 
             # --- K. FINALIZAR E ENVIAR ---
@@ -1190,17 +1292,52 @@ class OTRSRobot:
             btn_enviar_filho.click()
             self.esperar_ajax()
 
+            # O FILHO ganha a MESMA rede de segurança do pai: extração de uma
+            # sequência só, segunda fonte no parágrafo do aviso e recado na TELA
+            # quando nem assim dá. Antes ele só tinha o `join` que inventava
+            # número, e o número do filho é justamente o que vai no WhatsApp do
+            # supervisor - um número colado manda o supervisor para um link que
+            # não abre nada e deixa o registro "Aberto" para sempre.
             num_chamado_filho = None
             try:
                 link_notificacao_filho = wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ".MessageBox.Notice p a")))
-                num_chamado_filho = "".join(re.findall(r"\d+", link_notificacao_filho.text))
-                self.log_status(f"🎉 Chamado filho {num_chamado_filho} criado com sucesso!")
-                # Aqui não há clique depois, então só o href — e se ele não
-                # trouxer o ID, a varredura de status preenche em até 6h.
-                self._anotar_ticket_id(num_chamado_filho,
-                                       self._ticket_id_do_link(link_notificacao_filho), "filho")
+                num_chamado_filho = extrair_numero_chamado(link_notificacao_filho.text)
+                if not num_chamado_filho:
+                    num_chamado_filho, texto_aviso_filho = self._numero_do_texto_do_aviso()
+                    if num_chamado_filho:
+                        logger.warning(
+                            f"⚠️ Número do chamado filho lido do texto do aviso: {num_chamado_filho}.")
+                    else:
+                        logger.error(
+                            "❌ O chamado filho foi criado mas o número não pôde ser lido do "
+                            f"aviso (texto: {texto_aviso_filho[:200]!r})."
+                        )
+                if num_chamado_filho:
+                    self.log_status(f"🎉 Chamado filho {num_chamado_filho} criado com sucesso!")
+                    # Aqui não há clique depois, então só o href — e se ele não
+                    # trouxer o ID, a varredura de status preenche em até 6h.
+                    self._anotar_ticket_id(num_chamado_filho,
+                                           self._ticket_id_do_link(link_notificacao_filho), "filho")
+                else:
+                    # SEGUE devolvendo sucesso de propósito: o aviso de criação
+                    # está na tela, então o filho EXISTE no OTRS. Virar erro aqui
+                    # mandaria o executor gravar "falhou após criar o pai" e
+                    # convidaria alguém a executar de novo — abrindo um SEGUNDO
+                    # par de chamados de verdade. O que faltava era o operador
+                    # SABER; por isso o recado vai para a tela, não só para o log.
+                    self.log_status(
+                        "⚠️ Chamado filho criado, mas NÃO consegui ler o número. "
+                        "Anote-o no OTRS: o WhatsApp e o histórico vão sair sem ele."
+                    )
             except Exception as e:
                 logger.warning(f"⚠️ Não foi possível capturar o número do chamado filho: {e}")
+                # Também na tela: sem isto, o único sinal de que o filho ficou
+                # sem número era uma linha de log que ninguém lê, e a execução
+                # terminava anunciando "concluído de ponta a ponta".
+                self.log_status(
+                    f"⚠️ Não consegui confirmar o número do chamado filho ({type(e).__name__}). "
+                    "Confira no OTRS se ele foi criado."
+                )
 
             self.log_status("🎉 [SUCESSO] Processo concluído de ponta a ponta com sucesso!")
             return True, num_chamado, num_chamado_filho
