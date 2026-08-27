@@ -162,6 +162,84 @@ def test_valida_de_novo_na_hora_de_executar(core, executor_mod, agendar, robo):
 
 
 # --------------------------------------------------------------------------
+# Quando o ROBÔ falha: os dois desfechos de erro de `executar_agendamento`
+# --------------------------------------------------------------------------
+# Até aqui a suíte inteira usava um dublê que SEMPRE devolvia sucesso, e todo
+# teste de "erro" chamava `_finalizar_agendamento(..., AG_ERRO)` à mão — ou
+# seja, simulava o RESULTADO. Os dois ramos abaixo do `if sucesso:` em
+# `executar_agendamento` nunca rodavam: trocar `elif chamado_pai:` por
+# `elif False:` não quebrava um único teste.
+#
+# O ramo do pai órfão é literalmente o desfecho do bug da regional sem fila ROT
+# (o robô criava o pai e abortava). Ele precisa de prova própria, porque é o
+# único caminho em que um chamado JÁ EXISTE no OTRS e a execução mesmo assim
+# terminou em erro — se ele parar de gravar o histórico, o chamado fica aberto
+# lá e invisível aqui, e ninguém descobre até alguém tropeçar nele.
+def test_falha_depois_de_criar_o_pai_registra_o_orfao_no_historico(
+        core, executor_mod, agendar, robo, historico_real, dados_validos):
+    """O executor SOZINHO tem que registrar o pai órfão e encerrar como erro.
+
+    Nada aqui chama `_finalizar_agendamento` nem `salvar_chamado_historico`: o
+    único estímulo é o robô devolver `(False, "PAI001", None)`.
+    """
+    robo.desfecho = (False, "PAI001", None)
+    ag_id = agendar(dias_para_executar=-1, dias_ate_a_obra=3)
+
+    avisos = []
+    sucesso, pai, filho = core.executar_agendamento(
+        None, core.obter_agendamento(ag_id), status_cb=avisos.append)
+
+    assert (sucesso, pai, filho) == (False, "PAI001", None)
+    assert robo.chamadas == ["Patos de Minas"], "o robô precisa ter sido chamado de verdade"
+
+    # O chamado que ficou aberto no OTRS aparece no Histórico, sem filho.
+    historico = core.listar_chamados_historico()
+    assert len(historico) == 1, "o pai órfão TEM que estar no histórico"
+    assert historico[0]["chamado_pai"] == "PAI001"
+    assert historico[0]["chamado_filho"] is None
+    assert historico[0]["assunto"] == dados_validos["assunto"]
+    assert historico[0]["status_pai"] == "Aberto"
+    assert historico[0]["status_filho"] is None
+
+    ag = core.obter_agendamento(ag_id)
+    assert ag["status"] == core.AG_ERRO
+    assert ag["chamado_pai"] == "PAI001"
+    assert ag["chamado_filho"] is None
+    assert ag["ultimo_erro"] == "Falhou após criar o chamado pai (sem filho)"
+
+    # E avisa quem estiver acompanhando, citando o número do pai — sem isso o
+    # operador não tem como saber QUAL chamado ficou aberto lá.
+    assert any("PAI001" in m for m in avisos), avisos
+    assert "PAI001" in (ag["progresso"] or "")
+
+
+def test_falha_sem_criar_nada_nao_inventa_registro_no_historico(
+        core, executor_mod, agendar, robo, historico_real):
+    """Falha antes de criar qualquer chamado: erro no agendamento e histórico vazio.
+
+    A metade que importa é o histórico VAZIO. Gravar uma linha aqui criaria um
+    chamado fantasma que a varredura de status tentaria consultar para sempre.
+    """
+    robo.desfecho = (False, None, None)
+    ag_id = agendar(dias_para_executar=-1, dias_ate_a_obra=3)
+
+    avisos = []
+    sucesso, pai, filho = core.executar_agendamento(
+        None, core.obter_agendamento(ag_id), status_cb=avisos.append)
+
+    assert (sucesso, pai, filho) == (False, None, None)
+    assert robo.chamadas == ["Patos de Minas"]
+    assert core.listar_chamados_historico() == []
+
+    ag = core.obter_agendamento(ag_id)
+    assert ag["status"] == core.AG_ERRO
+    assert ag["chamado_pai"] is None
+    assert ag["chamado_filho"] is None
+    assert ag["ultimo_erro"] == "A automação falhou (ver log)"
+    assert any("falhou" in m.lower() for m in avisos), avisos
+
+
+# --------------------------------------------------------------------------
 # cidades.json editado por OUTRO processo (bug real de produção, v1.41.2)
 # --------------------------------------------------------------------------
 # `CIDADES_POR_EMPRESA` é carregado uma vez, no import de `core.cidades` — e

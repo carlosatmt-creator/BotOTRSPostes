@@ -138,10 +138,28 @@ def executor_mod(core):
 
 
 class RoboDuble:
-    """Substitui o OTRSRobot. Conta chamadas e pode demorar de propósito."""
+    """Substitui o OTRSRobot. Conta chamadas, pode demorar e pode FALHAR.
+
+    O desfecho é um atributo de classe, no mesmo estilo de `lentidao`, e não um
+    parâmetro de fixture: quem instancia o robô é o `core.executor`, não o
+    teste, então não há por onde passar argumento — e uma fixture parametrizada
+    obrigaria os ~20 testes que já pedem `robo` a dizer "quero sucesso", que é
+    exatamente o padrão que eles têm hoje.
+
+    `desfecho = None` significa "sucesso com numeração automática", que é o
+    comportamento histórico deste dublê e continua sendo o padrão. Para
+    exercitar os ramos de falha do executor, o teste escreve a tripla que
+    `OTRSRobot.executar` devolveria:
+
+        robo.desfecho = (False, "PAI001", None)   # falhou DEPOIS de criar o pai
+        robo.desfecho = (False, None, None)       # falhou sem criar nada
+
+    A fixture `robo` zera isto a cada teste, junto com `chamadas` e `lentidao`.
+    """
 
     chamadas = []
     lentidao = 0.0
+    desfecho = None
 
     def __init__(self, config, status_callback=None):
         self.status_callback = status_callback
@@ -150,6 +168,8 @@ class RoboDuble:
         RoboDuble.chamadas.append(dados.get("cidade"))
         if RoboDuble.lentidao:
             time.sleep(RoboDuble.lentidao)
+        if RoboDuble.desfecho is not None:
+            return RoboDuble.desfecho
         n = len(RoboDuble.chamadas)
         return True, f"PAI{n:03d}", f"FILHO{n:03d}"
 
@@ -161,13 +181,44 @@ def robo(executor_mod, monkeypatch):
     Os nomes são substituídos em `core.executor`, onde são USADOS: patchar
     `core.robo.OTRSRobot` não teria efeito, porque o executor já importou o
     nome para o próprio namespace.
+
+    ATENÇÃO ao `salvar_chamado_historico` anulado abaixo: ele existe para os
+    testes que só olham o AGENDAMENTO e não querem o banco de histórico no
+    caminho. Um teste que precise PROVAR o que foi (ou não foi) gravado no
+    histórico tem que desfazer isto, repondo a função real — ver
+    `historico_real` — senão estaria conferindo um registro que ninguém
+    escreveu. O `core` já redirecionou o banco para o tmp_path, então a função
+    real aqui não encosta em dado de produção.
     """
     RoboDuble.chamadas = []
     RoboDuble.lentidao = 0.0
+    RoboDuble.desfecho = None
     monkeypatch.setattr(executor_mod, "OTRSRobot", RoboDuble)
     monkeypatch.setattr(executor_mod, "salvar_chamado_historico", lambda *a, **k: None)
     monkeypatch.setattr(executor_mod, "notificar_supervisor_whatsapp", lambda *a, **k: None)
     return RoboDuble
+
+
+@pytest.fixture
+def historico_real(robo, executor_mod, monkeypatch):
+    """Desfaz o `salvar_chamado_historico` anulado pela fixture `robo`.
+
+    Repõe a função REAL, e não um espião que só conta chamadas: o que estes
+    testes precisam provar é que o chamado órfão fica VISÍVEL no Histórico —
+    com o pai preenchido, o filho vazio e o pai marcado como "Aberto". Um
+    espião provaria apenas que o executor chamou alguém; a linha no banco prova
+    que o operador consegue enxergar o chamado que ficou aberto no OTRS, que é
+    a razão de o ramo existir.
+
+    Seguro porque a fixture `core` já apontou `HISTORICO_DB_PATH` para o
+    `tmp_path` — a checagem de isolamento lá roda antes desta linha.
+
+    Depende de `robo` de propósito: é o que garante que este `setattr` venha
+    DEPOIS do que anula a função, e não antes (aí o dublê venceria).
+    """
+    monkeypatch.setattr(executor_mod, "salvar_chamado_historico",
+                        _banco.salvar_chamado_historico)
+    return _banco
 
 
 @pytest.fixture
