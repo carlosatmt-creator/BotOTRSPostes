@@ -858,6 +858,26 @@ class OTRSRobot:
             self.selecionar_item("FILA", "#Dest", fila_empresa, wait_obj=wait)
             self.esperar_ajax()
 
+            # A fila do FILHO é conferida AQUI, junto com a da empresa, e não lá
+            # embaixo na seção I onde ela é usada. As duas são consulta a
+            # dicionário sobre dados que já estão em mãos — nenhuma precisa do
+            # navegador — mas até então só a da empresa era conferida cedo, e a
+            # da regional ficava depois do `#submitRichText` que CRIA o pai.
+            # Regional sem fila ROT (hoje: "São Paulo", com Barueri, Cotia,
+            # Maravilhas e São Paulo) fazia o robô abrir o chamado pai no OTRS e
+            # só então abortar, deixando pai ÓRFÃO — chamado de verdade, aberto,
+            # sem filho e sem ninguém para fechá-lo além de um humano à mão.
+            # Conferindo antes, a mesma falha não custa nada: nada foi criado.
+            regional_atual = dados.get("regiao", "")
+            fila_filho = FILA_ROT_POR_REGIONAL.get(regional_atual)
+            if not fila_filho:
+                raise ItemNaoEncontrado(
+                    f"A regional '{regional_atual}' não tem fila ROT mapeada, então o chamado "
+                    f"filho iria para a equipe errada. Nada foi criado no OTRS. "
+                    f"Mapeie essa regional em FILA_ROT_POR_REGIONAL. "
+                    f"Regionais disponíveis: {sorted(FILA_ROT_POR_REGIONAL)}"
+                )
+
             # Serviço e SLA saem do PERFIL do tipo de serviço: troca de postes,
             # notificação ou mutirão. Registro sem tipo (todo o histórico
             # anterior à v1.45.0) cai em troca de postes.
@@ -1122,17 +1142,9 @@ class OTRSRobot:
             self.esperar_ajax()
 
             # --- I. FILA DO CHAMADO FILHO ---
+            # `fila_filho` já foi resolvida e conferida na seção C, antes de o
+            # pai existir. Aqui é só usar.
             self.log_status("📋 Selecionando a Fila do Chamado Filho...")
-            regional_atual = dados.get('regiao', '')
-            fila_filho = FILA_ROT_POR_REGIONAL.get(regional_atual)
-            if not fila_filho:
-                raise ItemNaoEncontrado(
-                    f"A regional '{regional_atual}' não tem fila ROT mapeada, então o chamado "
-                    f"filho iria para a equipe errada. O chamado pai já foi criado. "
-                    f"Mapeie essa regional em FILA_ROT_POR_REGIONAL. "
-                    f"Regionais disponíveis: {sorted(FILA_ROT_POR_REGIONAL)}"
-                )
-
             self.selecionar_item("FILA", "#Dest", fila_filho, wait_obj=wait)
             self.esperar_ajax()
 
