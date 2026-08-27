@@ -5,6 +5,18 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.49.1] — 2026-08-26 — a fila do filho é conferida antes de o pai existir
+
+### Corrigido
+- **Regional sem fila ROT deixava chamado pai órfão no OTRS.** A regional "São Paulo" está no `cidades.json` com 4 cidades da Sempre e não existe em `FILA_ROT_POR_REGIONAL`. O robô abria o chamado **pai**, seguia até a seção I, descobria que não havia fila e abortava — deixando um chamado de verdade, aberto, sem filho e sem ninguém para fechá-lo além de um humano. A causa era uma assimetria: `FILA_POR_EMPRESA` já era conferida cedo, na seção C, antes de qualquer submit; a da regional só depois do `#submitRichText` que cria o pai. As duas são consulta a dicionário sobre dados que já estão em mãos — nenhuma precisa do navegador —, então não havia razão para uma esperar. Agora a mesma falha **não custa nada**, porque nada foi criado.
+- A mensagem de erro deixou de dizer "O chamado pai já foi criado" e passou a dizer "Nada foi criado no OTRS", que virou verdade.
+
+### Notas técnicas
+- **A divergência de DADOS continua aberta** e precisa de decisão humana: mapear a fila ROT que atende Barueri, Cotia, Maravilhas e São Paulo, ou removê-las do `cidades.json` se foram cadastradas por engano (três ficam fora de Minas, onde o sistema opera). Até lá, chamado dessas cidades falha limpo.
+- **Teste de dados que não fica vermelho para sempre**: `test_toda_regional_cadastrada_tem_fila_rot` não exige zero divergências — exige que a divergência seja **exatamente a conhecida**. Assim falha na hora se aparecer regional nova sem fila, e falha também quando "São Paulo" for resolvida, lembrando de tirá-la da lista. Alarme a que as pessoas se acostumam deixa de ser alarme.
+- **Teste de ordem no fonte**, e não de comportamento: provar isso pelo comportamento exigiria dirigir o `executar()` inteiro com driver falso, e o que precisa ser protegido é a **posição** da checagem. `test_robo.py` foi de 3 para 5 testes.
+- Também nesta versão, fora do escopo acima: a suíte estava **vermelha** havia dias porque os fixtures fixavam a data da obra em "20/08/2026" e ela passou. Pior que as duas falhas, um terceiro teste continuou verde e parou de testar — passou a medir atraso ZERO. Corrigido com `obra_futura()` no `conftest.py`, aplicado só onde a data alimenta a decisão "a obra já passou?".
+
 ## [1.49.0] — 2026-08-17 — reconhecer chamado avisado por fora
 
 ### Adicionado
