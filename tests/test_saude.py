@@ -114,6 +114,41 @@ def test_disco_acima_do_limiar_e_problema(core, disco_em, saude_mod):
     assert any("Disco em" in p for p in diag["problemas"])
 
 
+def test_medida_do_disco_que_falha_nao_derruba_o_diagnostico(core, saude_mod,
+                                                             backup_recente, monkeypatch):
+    """`shutil.disk_usage` estoura quando o mount some ou a permissão muda.
+
+    Era a única das sete leituras de `diagnostico()` sem rede de proteção junto
+    com a da rota. Sem ela o `/saude` devolvia 500 SEM CORPO — e o Uptime Kuma
+    só sabe repassar "status code": quem carrega o PORQUÊ é este dicionário.
+    Um mount sumido apagaria o aviso de executor morto, de fila travada, de
+    backup vencido: tudo junto, por causa do disco.
+    """
+    def sem_mount(_caminho):
+        raise OSError("[Errno 2] No such file or directory: '/logs'")
+
+    monkeypatch.setattr(saude_mod.shutil, "disk_usage", sem_mount)
+    core.registrar_heartbeat()
+
+    diag = core.diagnostico()          # o que importa: não levanta
+
+    # Degrada como as outras cinco: valor neutro, não medição inventada.
+    assert diag["disco"]["percentual"] is None
+    assert diag["disco"]["limite_percentual"] == saude_mod.LIMIAR_DISCO_ALERTA
+    # E o resto do retrato continua chegando em quem lê.
+    assert diag["executor"]["ultimo_sinal"] is not None
+    assert diag["ok"] is True, diag["problemas"]
+
+
+def test_disco_ilegivel_nao_inventa_alarme_de_disco(core, saude_mod, backup_recente,
+                                                    monkeypatch):
+    """Não medir não é o mesmo que estar cheio: `None >= 90` nem compara."""
+    monkeypatch.setattr(saude_mod.shutil, "disk_usage",
+                        lambda _c: (_ for _ in ()).throw(PermissionError("negado")))
+    core.registrar_heartbeat()
+    assert not any("Disco em" in p for p in core.diagnostico()["problemas"])
+
+
 def test_alerta_sai_quando_o_disco_enche(core, disco_em, saude_mod, enviados):
     disco_em(95)
     msg = core.alertar_se_preciso(config=None, enviar=enviados)

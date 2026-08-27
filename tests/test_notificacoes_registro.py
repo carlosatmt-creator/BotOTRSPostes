@@ -102,15 +102,130 @@ def test_registra_se_havia_anexo(core, dados_validos, dois_destinos, cliente_fal
     assert all(e["com_anexo"] == 1 for e in core.listar_notificacoes())
 
 
-def test_sem_destinatario_nao_grava_nada(core, dados_validos, cliente_falso, config_falso):
-    """Não é falha de envio: é ausência de configuração, e inventar uma linha
-    de "falhou" aqui faria parecer erro do WhatsApp."""
+@pytest.fixture
+def sem_nenhum_destino(core):
+    """A configuração que hoje só existiria se alguém desligasse a cópia fixa.
+
+    É o cenário real das 130 cidades da Sempre: nenhuma tem supervisor
+    cadastrado, todas resolvem destinatário APENAS pela cópia fixa.
+    """
     core.salvar_notificacoes({
         "enviar_supervisor": False, "supervisores": {}, "por_regional": {},
         "por_cidade": {}, "copia_fixa": {"ativo": False, "nome": "", "numero": ""},
     })
+
+
+def test_sem_destinatario_grava_a_linha_de_ninguem_avisado(core, dados_validos,
+                                                           sem_nenhum_destino,
+                                                           cliente_falso, config_falso):
+    """Antes esta saída não gravava NADA — e era esse o ponto cego.
+
+    O argumento antigo ("é ausência de configuração, não falha de envio") descreve
+    bem a causa, mas não muda o desfecho: o operador pediu o aviso, o chamado foi
+    criado, e ninguém soube da obra. Sem linha nenhuma, `chamados_sem_aviso()`
+    — que agrupa por chamado e cobra `SUM(sucesso) = 0` — não tem o que agrupar,
+    e o chamado fica INVISÍVEL para o alarme.
+    """
     core.notificar_supervisor_whatsapp(config_falso, dados_validos, "2026080100004", [])
-    assert core.listar_notificacoes() == []
+
+    envios = core.listar_notificacoes()
+    assert len(envios) == 1
+    assert envios[0]["chamado"] == "2026080100004"
+    assert envios[0]["sucesso"] == 0
+    assert envios[0]["numero"] is None
+    # A linha aparece no Histórico para um humano ler: precisa dizer o que houve.
+    assert "ninguém foi avisado" in envios[0]["erro"]
+    assert envios[0]["cidade"] == "Patos de Minas"
+    # `manual = 0`: é o robô relatando, não reconhecimento humano.
+    assert envios[0]["manual"] == 0
+
+
+def test_sem_destinatario_acende_o_alarme_de_chamado_sem_aviso(core, dados_validos,
+                                                               sem_nenhum_destino,
+                                                               cliente_falso, config_falso):
+    """A prova que importa: a linha gravada é uma que o ALARME enxerga.
+
+    Gravar não basta — o carimbo tem que estar no formato de exibição que
+    `chamados_sem_aviso()` lê com `strptime`, senão a linha é descartada em
+    silêncio e o alarme segue cego.
+    """
+    from datetime import timedelta
+
+    core.notificar_supervisor_whatsapp(config_falso, dados_validos, "2026080100009", [])
+
+    janela = core.agora_br() - timedelta(hours=core.WHATS_SEM_AVISO_JANELA_H)
+    sem_aviso = core.chamados_sem_aviso(janela)
+    assert [c["chamado"] for c in sem_aviso] == ["2026080100009"]
+
+    diag = core.diagnostico()
+    assert diag["chamados_sem_aviso"]["quantidade"] == 1
+    assert any("NÃO avisaram nenhum supervisor" in p for p in diag["problemas"])
+
+
+def test_falha_antes_do_laco_tambem_deixa_rastro(core, dados_validos, dois_destinos,
+                                                 whats_mod, config_falso, monkeypatch):
+    """O outro caminho sem laço: o `except` externo.
+
+    Se `resolver_destinos_whatsapp` (ou montar a mensagem, ou criar o cliente)
+    estoura, nenhum destinatário é tentado e nenhuma linha era gravada — mesmo
+    ponto cego, outra porta.
+    """
+    from datetime import timedelta
+
+    def quebrado(*_a, **_k):
+        raise RuntimeError("notificacoes.json corrompido")
+
+    monkeypatch.setattr(whats_mod, "resolver_destinos_whatsapp", quebrado)
+    assert core.notificar_supervisor_whatsapp(
+        config_falso, dados_validos, "2026080100010", []) is False
+
+    envios = core.listar_notificacoes()
+    assert len(envios) == 1
+    assert envios[0]["sucesso"] == 0
+    assert "notificacoes.json corrompido" in envios[0]["erro"]
+
+    janela = core.agora_br() - timedelta(hours=core.WHATS_SEM_AVISO_JANELA_H)
+    assert [c["chamado"] for c in core.chamados_sem_aviso(janela)] == ["2026080100010"]
+
+
+def test_rastro_e_gravado_mesmo_quando_dados_veio_estranho(core, config_falso):
+    """O `except` externo também pega `dados` inesperado — e é aí que ele mais dói.
+
+    Se o helper lesse `dados.get(...)` sem guarda, ele estouraria pelo MESMO
+    motivo que derrubou o caminho feliz, o `except` interno engoliria, e nenhuma
+    linha seria gravada: o chamado voltaria a ficar invisível para o alarme
+    justamente no caso em que o sistema menos entende o que aconteceu.
+    """
+    from datetime import timedelta
+
+    assert core.notificar_supervisor_whatsapp(
+        config_falso, "isto não é um dicionário", "2026080100011", []) is False
+
+    envios = core.listar_notificacoes()
+    assert len(envios) == 1
+    assert envios[0]["chamado"] == "2026080100011"
+    assert envios[0]["sucesso"] == 0
+    assert envios[0]["cidade"] is None, "não dá para inventar cidade de um `dados` quebrado"
+
+    janela = core.agora_br() - timedelta(hours=core.WHATS_SEM_AVISO_JANELA_H)
+    assert [c["chamado"] for c in core.chamados_sem_aviso(janela)] == ["2026080100011"]
+
+
+def test_gravar_o_rastro_nunca_levanta(core, dados_validos, sem_nenhum_destino,
+                                       whats_mod, config_falso, monkeypatch):
+    """A regra inviolável: nada aqui pode escapar para quem chama.
+
+    O chamado JÁ está criado no OTRS quando isto roda. Uma exceção que subisse
+    daqui chegaria em `executar_agendamento`, que marcaria AG_ERRO — a fila
+    diria "chamado NÃO foi aberto", e o operador abriria um DUPLICADO. Rastro
+    para o alarme não vale esse preço: se não dá para gravar, engole.
+    """
+    def registro_quebrado(*_a, **_k):
+        raise RuntimeError("registrar_notificacao levantou o impensável")
+
+    monkeypatch.setattr(whats_mod, "registrar_notificacao", registro_quebrado)
+    assert core.notificar_supervisor_whatsapp(
+        config_falso, dados_validos, "2026080100012", []) is False
 
 
 # --------------------------------------------------------------------------

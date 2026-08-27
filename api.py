@@ -328,7 +328,19 @@ def saude(resposta: Response):
     executor sem dar sinal, ou fila com agendamento muito atrasado.
     """
     diag = diagnostico()
-    abertos = listar_agendamentos(somente_abertos=True)
+    # Mesmo cuidado que `diagnostico()` toma com cada uma das suas consultas: um
+    # banco travado ou corrompido aqui levantaria DEPOIS do diagnóstico pronto,
+    # e a rota morreria com 500 SEM CORPO — levando junto o retrato que ela
+    # acabou de montar. O Kuma só sabe repassar "status code"; quem explica o
+    # problema é o corpo, e é justamente ele que se perderia.
+    #
+    # Degrada como as outras: lista vazia e log. As duas contagens abaixo saem
+    # zeradas nesse caso — são informação para a tela, não o que decide o 503.
+    try:
+        abertos = listar_agendamentos(somente_abertos=True)
+    except Exception:
+        logger.exception("[api] /saude: falha ao listar os agendamentos abertos")
+        abertos = []
     agora = agora_br()
     vencidos = [a for a in abertos if _ja_venceu(a.get("executar_em"), agora)]
     if not diag["ok"]:

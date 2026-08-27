@@ -172,8 +172,21 @@ def diagnostico():
     """
     problemas = []
 
-    disco = uso_do_disco()
-    if disco["percentual"] >= LIMIAR_DISCO_ALERTA:
+    # Mesma proteção das consultas abaixo, e pelo mesmo motivo: `shutil.disk_usage`
+    # estoura quando o caminho some (bind mount que não subiu) ou a permissão
+    # muda. Sem o try, essa exceção derrubaria `diagnostico()` INTEIRO, o
+    # `/saude` devolveria 500 SEM CORPO, e o motivo real — que pode nem ser o
+    # disco — morreria ali. O Uptime Kuma ainda alarmaria pelo código HTTP, mas
+    # ele só sabe repassar "status code"; quem carrega o porquê é este dicionário.
+    #
+    # Degrada como as outras: valor neutro e log. `percentual` vira None em vez
+    # de 0 porque zero seria uma medição falsa — a tela já sabe exibir "—".
+    disco = {"total_gb": None, "usado_gb": None, "livre_gb": None, "percentual": None}
+    try:
+        disco = uso_do_disco()
+    except Exception:
+        logger.exception("[saude] falha ao medir o uso do disco")
+    if disco["percentual"] is not None and disco["percentual"] >= LIMIAR_DISCO_ALERTA:
         problemas.append(
             f"Disco em {disco['percentual']}% ({disco['livre_gb']} GB livres). "
             f"O disco cheio já derrubou outros serviços deste servidor."

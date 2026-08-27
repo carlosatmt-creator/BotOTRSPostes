@@ -159,10 +159,55 @@ def notificar_supervisor_whatsapp(config, dados, chamado_filho, caminhos_imagens
             except Exception:
                 logger.debug("status_cb do WhatsApp levantou; seguindo", exc_info=True)
 
+    def registrar_ninguem_avisado(destinatario, motivo):
+        """Deixa no banco a linha de que NINGUÉM foi avisado. NUNCA levanta.
+
+        O alarme de "chamado criado sem aviso" não é um sinalizador: é uma
+        pergunta ao banco (`chamados_sem_aviso()` agrupa `notificacoes_enviadas`
+        por chamado e cobra `SUM(sucesso) = 0`). Chamado que não tem NENHUMA
+        linha não entra no agrupamento — é invisível para ele.
+
+        Por isso as duas saídas desta função que não passam pelo laço de
+        destinatários precisam gravar aqui: sem destinatário configurado, e o
+        `except` externo. Nas duas o chamado JÁ existe no OTRS e ninguém foi
+        avisado — o pior desfecho que este alarme existe para pegar — e sem uma
+        linha ele acontecia em silêncio, sem 503 e sem WhatsApp de alerta.
+
+        Hoje o buraco está tapado por acidente, não por desenho: a cópia fixa
+        do servidor está ativa, então `destinos` nunca vem vazio. Basta alguém
+        desligá-la na aba Configurações para as 130 cidades da Sempre — nenhuma
+        tem supervisor cadastrado — passarem a criar chamado sem avisar
+        ninguém.
+
+        `dados` é lido defensivamente de propósito: este helper também roda
+        dentro do `except` externo, e se o que estourou lá em cima foi
+        justamente um `dados` inesperado, repetir `dados.get(...)` aqui
+        levantaria de novo — a exceção sairia de
+        `notificar_supervisor_whatsapp`, que é best-effort e não pode mudar o
+        resultado de uma execução que DEU CERTO.
+        """
+        try:
+            cidade = dados.get("cidade") if isinstance(dados, dict) else None
+            regiao = dados.get("regiao") if isinstance(dados, dict) else None
+            # `registrar_notificacao` já tem try/except próprio e nunca levanta;
+            # o try daqui cobre o resto da linha (o `dados`, os argumentos).
+            registrar_notificacao(
+                chamado_filho, cidade, regiao, destinatario, None,
+                sucesso=False, com_anexo=False, erro=motivo,
+            )
+        except Exception:
+            logger.debug("registro de 'ninguém avisado' falhou; seguindo", exc_info=True)
+
     try:
         destinos = resolver_destinos_whatsapp(dados.get("cidade"), dados.get("regiao"))
         if not destinos:
             avisar("⚠️ WhatsApp: nenhum destinatário configurado para esta cidade/regional - notificação pulada.")
+            registrar_ninguem_avisado(
+                "(nenhum destinatário configurado)",
+                "O operador pediu aviso por WhatsApp e não havia destinatário "
+                "para esta cidade/regional (sem supervisor e sem cópia fixa). "
+                "O chamado foi criado e ninguém foi avisado.",
+            )
             return False
 
         url_chamado = montar_url_chamado(config, chamado_filho, ticket_id_filho)
@@ -213,4 +258,18 @@ def notificar_supervisor_whatsapp(config, dados, chamado_filho, caminhos_imagens
         # de `notificar_supervisor_whatsapp` levando junto o resultado de uma
         # execução que DEU CERTO.
         avisar(f"⚠️ Falha ao notificar via WhatsApp: {e}")
+        # Mesma razão da gravação lá em cima. Na prática o que cai aqui estourou
+        # ANTES do laço (resolver os destinos, montar a mensagem, criar o
+        # cliente): dentro dele cada destinatário tem `try` próprio e já grava a
+        # linha dele. Sem esta gravação o chamado ficaria sem linha NENHUMA, e
+        # aí é invisível para `chamados_sem_aviso()`.
+        #
+        # E se algum dia alguém receber E a execução cair aqui, a linha a mais é
+        # inofensiva: o alarme cobra `SUM(sucesso) = 0`, então um sucesso já
+        # gravado continua tirando o chamado do alarme.
+        registrar_ninguem_avisado(
+            "(falha na notificação)",
+            f"A notificação por WhatsApp falhou: {type(e).__name__}: {e}. "
+            f"O chamado foi criado; o aviso pode não ter chegado a ninguém.",
+        )
         return False

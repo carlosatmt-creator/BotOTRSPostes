@@ -69,6 +69,28 @@ def test_saude_traz_o_que_o_cabecalho_precisa(cliente, core, backup_recente):
     assert corpo["executor"]["limite_segundos"] > 0
 
 
+def test_saude_ainda_explica_com_o_banco_de_agendamentos_fora(cliente, core, monkeypatch):
+    """O 503 só é útil porque vem com CORPO — o Kuma só repassa "status code".
+
+    `listar_agendamentos` roda DEPOIS de `diagnostico()`: um banco travado ali
+    matava a rota com 500 e vazio, levando junto o retrato que ela acabou de
+    montar. Era a única rota que existe para explicar o problema morrendo sem
+    explicar nada.
+    """
+    import api
+
+    def banco_travado(*_a, **_k):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(api, "listar_agendamentos", banco_travado)
+
+    r = cliente.get("/saude")
+    assert r.status_code in (200, 503), "500 aqui seria a rota morrendo calada"
+    corpo = r.json()
+    assert "problemas" in corpo and "disco" in corpo and "executor" in corpo
+    assert corpo["agendamentos_abertos"] == 0
+
+
 def test_cidades_lista_e_filtra(cliente):
     todas = cliente.get("/cidades").json()
     assert "OnNet" in todas and "Sempre" in todas
