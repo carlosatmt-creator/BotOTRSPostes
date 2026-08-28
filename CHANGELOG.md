@@ -21,6 +21,26 @@ e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - `ItemAmbiguo` é subclasse de `ItemNaoEncontrado` de propósito — todo tratador que já existe continua valendo — e, como a mãe, fica fora dos tipos que o `retry` repete: o dropdown não perde a segunda opção na tentativa seguinte.
 - 23 testes novos (`test_robo.py` foi de 100 para 123), incluindo a ambiguidade rodada no `_JS_SELECIONAR_OPTION` **real** sob Node. Cada correção foi provada por mutação: 9 reversões pontuais, todas vermelhas.
 
+## [1.50.0] — 2026-08-28 — o que falhava calado passou a falhar alto
+
+Rodada de auditoria em seis etapas, cada uma commitada e verificada por mutação antes da seguinte. A suíte foi de **396 para 602 casos** no Python e de **49 para 87** no front; `core/robo.py` saiu de 3 testes para 100.
+
+### Corrigido
+- **Campo do chamado escolhido por POSIÇÃO no dropdown.** A regra de "texto contido" do `_JS_SELECIONAR_OPTION` é a única que pode casar mais de uma opção, e nesse caso ficava com a primeira — o critério que o módulo inteiro existe para não usar. E `CONTRATO_BUSCA = "dso"` é pedaço de palavra: o CONTRATO **sempre** caía nessa regra. Contrato errado é erro de faturamento, descoberto semanas depois. Agora os cinco campos do **pai** (fila, serviço, tipo, SLA, contrato) abortam com `ItemAmbiguo` nomeando as candidatas — parar ali não custa nada, porque nada foi criado. Os três do **filho** seguem com a primeira, mas gritam no `log_status`, que o operador vê: abortar ali deixaria pai órfão.
+- **Número de chamado inventado.** `"".join(re.findall(r"\d+", texto))` concatenava todas as sequências de dígitos: em *"Chamado 2026081700123 criado em 17/08"* saía `20260817001231708`, número que não existe, que passava em todas as checagens e ia para o histórico e para o WhatsApp do supervisor. O filho, que não tinha rede nenhuma, ganhou a mesma que o pai já tinha.
+- **`/saude` podia devolver 500 SEM CORPO.** `uso_do_disco()` e `listar_agendamentos()` estavam fora de `try`, enquanto as outras cinco consultas tinham. A única rota que existe para explicar o problema morria sem explicar — e o Kuma só repassa "status code".
+- **O alarme de "chamado sem aviso" tinha ponto cego.** `registrar_notificacao` só era chamado dentro do laço de destinatários; sem destinatário, ou falhando antes do laço, o chamado ficava sem linha nenhuma — e o alarme é uma pergunta ao banco, então não enxergava.
+- **Sucesso gravado podia virar erro.** O caminho de sucesso grava `AG_EXECUTADO` e só depois limpa anexos e avisa; qualquer exceção dali em diante caía no `except` externo e reescrevia como `AG_ERRO`. Um par de chamados criado com sucesso constava como falha, acendia o 503 e convidava a executar de novo.
+- **A trava de automação era solta por qualquer um.** Bastava uma execução passar dos 15 minutos para o dono seguinte assumir e o `finally` do primeiro derrubá-la — dois Chromes na mesma sessão do OTRS.
+- **A falha ao gravar o `.bak` era engolida.** A única cópia de recuperação envelhecia calada; agora o aviso sobe até a tela, sem bloquear a gravação.
+- **`AG_ORIGEM_AGENDADO` era constante morta**, e por isso o teste dela passaria com qualquer valor.
+
+### Notas técnicas
+- **Regra de ouro da rodada: "passou" não é evidência — só a mutação é.** Cada correção foi verificada desfazendo-a e conferindo que o teste falha, com o arquivo de produção restaurado por sha256. Isso pegou um teste que casava com o próprio comentário, um detector cego para a forma mais fácil de escrever a causa nova, e um comentário que afirmava guardar a ordem de um spread sem guardar.
+- **O JS de seleção é testado de verdade**, executando o `_JS_SELECIONAR_OPTION` real no Node contra um `<select>` de mentira — não uma paráfrase em Python, que não pegaria mutação no fonte.
+- **Sete cruzamentos de configuração ganharam teste** (`tests/test_coerencia_config.py`): pares que precisam casar e ninguém verificava, como as causas de 503 × os bullets do template do Kuma, e `cidades.json` × os mapas de fila. Rodam em milissegundos e trazem para o CI o erro que só apareceria no OTRS.
+- **A exceção do `os.makedirs(LOG_DIR)` no import ficou registrada** no `CLAUDE.md` em vez de "corrigida": mover para `configurar_logging()` trocaria um `mkdir -p` idempotente por uma ordem implícita que a própria suíte quebraria. Regra com exceção não declarada vira regra em que ninguém confia.
+
 ## [1.49.1] — 2026-08-26 — a fila do filho é conferida antes de o pai existir
 
 ### Corrigido
