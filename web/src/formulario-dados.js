@@ -1,0 +1,91 @@
+// As duas contas do formulário de abertura: o texto que a tela SUGERE no
+// assunto e o objeto que ela MANDA para a API. Nada aqui desenha nada.
+//
+// Fora de `componentes/Formulario.jsx` porque é o que se prova sem clicar — e
+// porque esta é a tela por onde o chamado NASCE: cada campo montado aqui vira
+// conteúdo de um chamado real no OTRS. As duas regras que moram neste arquivo
+// somem SEM BARULHO se regredirem. Nenhuma delas quebra a tela nem erra uma
+// mensagem: elas entregam um chamado com o campo errado dentro, e o defeito
+// só aparece depois, na obra, para quem lê o chamado.
+//
+// Um módulo só para as duas, e não um por função, porque são o mesmo assunto:
+// o que esta tela manda para a API. O assunto sugerido é o conteúdo de um
+// campo que o `montarChamado` logo abaixo carrega; as duas leem o mesmo
+// `perfil` do tipo de serviço e a mesma `cidade`/`dataObra`. Separá-las daria
+// dois arquivos de uma função cada, olhando para o mesmo punhado de estado.
+
+/** Data ISO (yyyy-mm-dd) no formato que vai no assunto do chamado. */
+const paraBR = (iso) => iso.split('-').reverse().join('/')
+
+/**
+ * O assunto que a tela sugere sozinha, a partir do que já foi escolhido.
+ *
+ * Devolve o TEXTO, e só. Quem decide APLICAR é o componente: ele para de
+ * sugerir assim que o operador digita o assunto dele, e isso é estado de
+ * interação, não regra de negócio.
+ *
+ * São três regras empilhadas, todas sobre o que a equipe reconhece na fila:
+ *
+ * - sem cidade o assunto nasce VAZIO. O padrão é "o quê, quando, ONDE"; sem o
+ *   onde ele sugeriria um assunto pela metade, e o operador ainda teria de
+ *   apagá-lo antes de escrever o certo;
+ * - nos tipos SEM origem (Notificação e Mutirão) o assunto sempre nasce
+ *   sugerido, com o rótulo do próprio tipo. Lá não existe o caso "veio de
+ *   e-mail", então não há motivo para deixar de ajudar;
+ * - com origem (Troca de Postes), só no WhatsApp. Vindo do grupo o pedido tem
+ *   sempre a mesma cara e vale sugerir; vindo de e-mail o operador cola o
+ *   assunto do PRÓPRIO e-mail — que é o que a equipe reconhece na fila e o
+ *   que amarra o chamado à conversa. Sugerir ali atrapalharia: seria texto
+ *   para apagar antes de colar.
+ */
+export function assuntoSugerido({ perfil, cidade, dataObra, origem }) {
+  if (!cidade) return ''
+  if (!perfil.temOrigem) return `${perfil.rotulo} ${paraBR(dataObra)} - ${cidade}`
+  return origem === 'whatsapp'
+    ? `Troca de postes ${paraBR(dataObra)} - ${cidade}`
+    : ''
+}
+
+/**
+ * O corpo que vai para `criarExecucao` / `criarAgendamento`, montado a partir
+ * do estado da tela.
+ *
+ * Só a MONTAGEM: a chamada da API e o que se faz com a resposta continuam no
+ * componente, porque aquilo é fluxo assíncrono e estado, não regra.
+ *
+ * Duas regras não-óbvias moram aqui, e as duas tratam do mesmo perigo — o
+ * formulário é um só para todos os tipos, e trocar de tipo não apaga o que já
+ * foi digitado:
+ *
+ * - `horario` de um tipo que NÃO tem horário vai no valor neutro em vez de
+ *   sumir do payload. Mandar sobra de um tipo anterior — um horário digitado
+ *   antes de trocar para Notificação — acabaria no CORPO de um chamado que
+ *   não deveria tê-lo, dizendo à equipe uma hora que ninguém combinou. E o
+ *   campo vai vazio em vez de ausente porque o servidor espera a chave: quem
+ *   monta o corpo do chamado lê `dados["horario"]`, não um `.get`;
+ * - `qtd_postes` tem TRÊS ramos, e os dois primeiros dão no mesmo texto por
+ *   motivos diferentes: o tipo que não tem quantidade (Notificação, Mutirão)
+ *   nunca informa uma, e o tipo que tem pode ter sido marcado como "não
+ *   informada" pelo operador. O terceiro é o número, convertido para texto
+ *   porque é assim que ele entra na frase do chamado.
+ *
+ * `assunto` e `localizacao` são aparados; `texto` NÃO é — ele é o corpo livre
+ * do chamado, onde a quebra de linha e o recuo que o operador colou são
+ * conteúdo. Dos anexos vai só o `id`, que é o que o servidor usa para achar o
+ * arquivo em `temp_uploads/`; o nome e o tamanho existem para a tela mostrar.
+ */
+export function montarChamado({
+  perfil, empresa, cidade, tipoServico, dataObra, assunto, localizacao, texto,
+  horario, qtdPostes, qtdNaoInformada, enviarWhats, arquivos,
+}) {
+  return {
+    empresa, cidade, tipo_servico: tipoServico,
+    data_obra: dataObra, assunto: assunto.trim(),
+    localizacao: localizacao.trim(), texto,
+    horario: perfil.temHorario ? horario : '',
+    qtd_postes: !perfil.temQtdPostes ? 'Não informada'
+      : (qtdNaoInformada ? 'Não informada' : String(qtdPostes)),
+    enviar_whatsapp: enviarWhats,
+    anexos: arquivos.map((a) => a.id),
+  }
+}

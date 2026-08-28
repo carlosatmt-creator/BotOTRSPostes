@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api.js'
+import { assuntoSugerido, montarChamado } from '../formulario-dados.js'
 import PainelExecucao from './PainelExecucao.jsx'
 import Agendamento from './Agendamento.jsx'
 import { TIPO_TROCA_POSTES, perfilDoTipo, validarDetalhado } from '../tipos-servico.js'
@@ -12,7 +13,6 @@ import {
 } from '../ui.jsx'
 
 const hoje = () => new Date().toISOString().slice(0, 10)
-const paraBR = (iso) => iso.split('-').reverse().join('/')
 
 /**
  * Formulário de abertura de chamado, usado pelas DUAS abas.
@@ -85,21 +85,12 @@ export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }
 
   // O assunto tem um padrão, mas para de ser sugerido assim que o operador
   // digita o dele — sobrescrever o que a pessoa escreveu é pior que não ajudar.
+  // Que TEXTO sugerir é regra de negócio e mora em `formulario-dados.js`. O
+  // que fica aqui é a decisão de APLICAR: estado de interação, não regra.
   useEffect(() => {
     if (assuntoTocado) return
-    // Vindo de e-mail o assunto nasce vazio de propósito: o operador cola o
-    // assunto do próprio e-mail, que é o que a equipe reconhece.
-    if (!cidade) { definirAssunto(''); return }
-    // Nas abas sem "origem" (Notificações e Mutirões) o assunto sempre nasce
-    // sugerido: não existe o caso "veio de e-mail, o operador cola o dele".
-    if (!perfil.temOrigem) {
-      definirAssunto(`${perfil.rotulo} ${paraBR(dataObra)} - ${cidade}`)
-      return
-    }
-    definirAssunto(origem === 'whatsapp'
-      ? `Troca de postes ${paraBR(dataObra)} - ${cidade}`
-      : '')
-  }, [cidade, dataObra, origem, assuntoTocado, perfil.temOrigem, perfil.rotulo])
+    definirAssunto(assuntoSugerido({ perfil, cidade, dataObra, origem }))
+  }, [cidade, dataObra, origem, assuntoTocado, perfil])
 
   // O horário é texto livre ("7 as 16h", "manhã"). Mostrar o que a API
   // entendeu evita a surpresa de agendar para uma hora que não era a esperada.
@@ -168,19 +159,10 @@ export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }
     }
 
     definirErros([]); definirSalvando(true)
-    const dados = {
-      empresa, cidade, tipo_servico: tipoServico,
-      data_obra: dataObra, assunto: assunto.trim(),
-      localizacao: localizacao.trim(), texto,
-      // Campo que o tipo não tem vai no valor neutro em vez de sumir: mandar
-      // sobra de um tipo anterior — um horário digitado antes de trocar para
-      // Notificação — acabaria no corpo de um chamado que não deveria tê-lo.
-      horario: perfil.temHorario ? horario : '',
-      qtd_postes: !perfil.temQtdPostes ? 'Não informada'
-        : (qtdNaoInformada ? 'Não informada' : String(qtdPostes)),
-      enviar_whatsapp: enviarWhats,
-      anexos: arquivos.map((a) => a.id),
-    }
+    const dados = montarChamado({
+      perfil, empresa, cidade, tipoServico, dataObra, assunto, localizacao, texto,
+      horario, qtdPostes, qtdNaoInformada, enviarWhats, arquivos,
+    })
     try {
       if (agendar && perfil.agendavel) {
         const criado = await api.criarAgendamento({
