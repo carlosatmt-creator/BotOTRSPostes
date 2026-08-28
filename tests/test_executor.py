@@ -327,3 +327,48 @@ def test_arquivo_invalido_mantem_o_mapa_anterior(core, monkeypatch):
 
     assert core.recarregar_cidades_se_mudou() is False
     assert core.CIDADES_POR_EMPRESA == antes
+
+
+# --------------------------------------------------------------------------
+# Sucesso gravado não pode ser reescrito como erro
+# --------------------------------------------------------------------------
+def test_falha_DEPOIS_do_sucesso_nao_transforma_execucao_boa_em_erro(
+        core, executor_mod, robo, agendar, monkeypatch):
+    """O caminho de sucesso grava AG_EXECUTADO e SÓ DEPOIS limpa os anexos.
+
+    `_remover_anexos_agendamento()` lê o banco e apaga arquivo — pode falhar. Sem
+    guarda, a exceção caía no `except` externo, que reescrevia o registro como
+    AG_ERRO: um par de chamados criado COM SUCESSO no OTRS passava a constar como
+    falha, acendia o 503, disparava o WhatsApp de "execução falhou" e convidava
+    alguém a executar de novo — abrindo um SEGUNDO par real.
+    """
+    ag_id = agendar(dias_para_executar=-1, dias_ate_a_obra=3)
+
+    def limpeza_que_falha(*_a, **_k):
+        raise OSError("disco sumiu na hora de apagar o anexo")
+    monkeypatch.setattr(executor_mod, "_remover_anexos_agendamento", limpeza_que_falha)
+
+    # Sem reivindicar aqui: `executar_agendamento()` reivindica por dentro, e
+    # uma reivindicação prévia faria a interna falhar e a função sair cedo.
+    ag = core.obter_agendamento(ag_id)
+    executor_mod.executar_agendamento(config=None, ag=ag)
+
+    depois = core.obter_agendamento(ag_id)
+    assert depois["status"] == core.AG_EXECUTADO, \
+        "a falha na limpeza não pode apagar o sucesso já gravado"
+    assert depois["chamado_pai"] and depois["chamado_filho"], \
+        "os números dos chamados criados precisam sobreviver"
+
+
+def test_finalizar_nao_sobrescreve_executado(core, dados_validos):
+    """A guarda, no nível da função: EXECUTADO é terminal."""
+    from datetime import timedelta
+    ag_id = core.criar_agendamento(core.agora_br() + timedelta(days=1),
+                                   dados_validos, [], False, dados_validos["data"])
+
+    assert core._finalizar_agendamento(ag_id, core.AG_EXECUTADO, "PAI1", "FILHO1") is True
+    assert core._finalizar_agendamento(ag_id, core.AG_ERRO, erro="tarde demais") is False
+
+    ag = core.obter_agendamento(ag_id)
+    assert ag["status"] == core.AG_EXECUTADO
+    assert ag["chamado_pai"] == "PAI1" and ag["ultimo_erro"] is None

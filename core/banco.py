@@ -663,12 +663,45 @@ def cancelar_agendamento(ag_id):
     return cancelou
 
 def _finalizar_agendamento(ag_id, status, chamado_pai=None, chamado_filho=None, erro=None):
+    """Encerra o agendamento. NUNCA sobrescreve um que já saiu como EXECUTADO.
+
+    Era a única das dez transições sem cláusula de guarda, e a falta dela não
+    era teórica. Em `executar_agendamento()` o caminho de sucesso grava
+    AG_EXECUTADO e SÓ DEPOIS chama `_remover_anexos_agendamento()` e `avisar()`
+    — as duas tocam disco e banco. Qualquer exceção dali em diante caía no
+    `except` externo, que chama `_encerrar_como_erro()` e reescrevia o registro
+    como AG_ERRO.
+
+    O estrago: um par de chamados criado COM SUCESSO no OTRS passava a constar
+    como falha. Isso acende o 503, dispara o WhatsApp de "execução falhou" e
+    convida alguém a mandar executar de novo — abrindo um SEGUNDO par real. É o
+    mesmo desfecho que `reivindicar_agendamento()` existe para impedir,
+    entrando por outra porta.
+
+    A guarda é `status != AG_EXECUTADO`, e não `status = AG_EXECUTANDO`, de
+    propósito: a estrita descreveria melhor a intenção, mas nove testes usam
+    esta função como atalho para montar estado a partir de `pendente`, e
+    quebrá-los custaria mais do que compra. Esta versão fecha o caminho que
+    causa perda de informação — sobrescrever sucesso — e deixa o resto como
+    está.
+
+    Devolve True se a linha foi mesmo alterada. Os chamadores atuais ignoram,
+    mas quem precisar distinguir "encerrei" de "já estava encerrado" tem como.
+    """
     with _conexao_agendamentos() as conn:
-        conn.execute(
+        cur = conn.execute(
             "UPDATE agendamentos SET status = ?, executado_em = ?, chamado_pai = ?,"
-            " chamado_filho = ?, ultimo_erro = ?, tentativas = tentativas + 1 WHERE id = ?",
-            (status, _iso_br(agora_br()), chamado_pai, chamado_filho, erro, ag_id),
+            " chamado_filho = ?, ultimo_erro = ?, tentativas = tentativas + 1"
+            " WHERE id = ? AND status != ?",
+            (status, _iso_br(agora_br()), chamado_pai, chamado_filho, erro,
+             ag_id, AG_EXECUTADO),
         )
+        if not cur.rowcount:
+            logger.warning(
+                f"[agendamento #{ag_id}] tentativa de encerrar como {status!r} foi "
+                f"ignorada: o registro já está como {AG_EXECUTADO!r}."
+            )
+        return bool(cur.rowcount)
 
 def _remover_anexos_agendamento(ag_id):
     """Apaga os arquivos de um agendamento encerrado (executado/cancelado)."""

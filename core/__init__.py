@@ -4,6 +4,20 @@ Importar `core` (ou qualquer submódulo) **não** deve ter efeito colateral: nad
 de escrever em disco, subir thread ou desenhar tela. Quem faz isso é o ponto de
 entrada, chamando `configurar_logging()` e `rodar_executor()` explicitamente.
 
+**Uma exceção, deliberada:** `core/config.py` faz `os.makedirs(LOG_DIR)` no
+corpo do módulo. Fica registrada aqui porque regra com exceção não declarada
+vira regra em que ninguém confia. O motivo é que `LOG_DIR` não guarda só log —
+guarda o banco (`historico.db`), o heartbeat do executor, o marcador de backup,
+a trava de automação e o progresso da consulta de status. Sete constantes de
+quatro módulos derivam dele, e `uso_do_disco()` mede justamente essa pasta,
+levantando se ela não existir.
+
+Mover o `makedirs` para `configurar_logging()` funcionaria para os três pontos
+de entrada (todos o chamam), mas criaria um acoplamento pior e menos óbvio:
+"importar `core` só funciona se alguém chamou `configurar_logging` antes". A
+suíte, por exemplo, nunca chama. Trocar um `mkdir -p` idempotente por essa
+ordem implícita é piorar — então a exceção fica, e fica dita.
+
 É essa separação que permite a mesma lógica servir a pontos de entrada
 diferentes: o executor em processo próprio, a API HTTP e o servidor do front.
 
