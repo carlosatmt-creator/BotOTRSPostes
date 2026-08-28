@@ -84,6 +84,7 @@ uvicorn api:app --port 4600           # a API, com o .env local
 npm run dev --prefix web              # o front em :5173, com proxy de /api para a 4600
 python -m pytest                      # suíte do núcleo e dos pontos de entrada
 npm test --prefix web                 # suíte do front (vitest)
+npm run lint --prefix web             # eslint: nome indefinido no front
 ```
 
 **A lógica testável do front mora fora dos componentes.** `web/src/historico-dados.js` tem a camada de dados da aba Histórico (carga em lotes, filtro, contagem, fatiamento de página, planilha) e é o que `historico-dados.test.js` cobre, em Node puro, sem navegador. Lógica nova que valha um teste entra num módulo assim — dentro do `.jsx` ela só se prova clicando.
@@ -92,7 +93,9 @@ npm test --prefix web                 # suíte do front (vitest)
 
 O front em produção é o **bundle**: `npm run build` em `web/` gera `web/dist`, que sobe junto com o código. Não há build no servidor.
 
-Antes de mexer na estrutura, rode `python -m pyflakes api.py executor_main.py web_server.py core/*.py tests/*.py`: ele acha nome indefinido em **qualquer** caminho do arquivo, inclusive nos que nenhum teste exercita. Os mesmos dois comandos rodam no GitHub Actions a cada push (`.github/workflows/testes.yml`).
+Antes de mexer na estrutura, rode `python -m pyflakes api.py executor_main.py web_server.py core/*.py tests/*.py`: ele acha nome indefinido em **qualquer** caminho do arquivo, inclusive nos que nenhum teste exercita. O front tem o equivalente em `npm run lint --prefix web`. Todos rodam no GitHub Actions a cada push (`.github/workflows/testes.yml`).
+
+**No front, o `npm run build` NÃO substitui o lint.** Ele é empacotador, não verificador: pega sintaxe de JSX e dependência faltando, e deixa passar **import nomeado que sumiu com a chamada no corpo**. Isso foi comprovado na v1.50.2 — tirar `montarChamado` da linha de import passou nos 186 testes e no build, gerou bundle, e só estouraria como `ReferenceError` no clique de "Iniciar Automação". É exatamente o buraco que o `eslint` (regra `no-undef`) fecha, e por isso ele entrou no CI antes dos testes. Nenhum teste importa `.jsx`: a fiação entre componente e módulo extraído não tem outra rede.
 
 O CI **avisa, não impede**: o deploy é manual (cópia de arquivo + restart), então um resultado vermelho não bloqueia a subida. Serve como seguro contra esquecimento.
 

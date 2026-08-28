@@ -16,10 +16,24 @@ e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - **Nenhum chamado passa a ser criado onde hoje não é.** Filho criado com número ilegível continua terminando como **sucesso**: o aviso de criação está na tela, o filho existe no OTRS, e virar erro faria o executor gravar "falhou após criar o pai" e convidaria alguém a executar de novo — abrindo um segundo par de chamados de verdade. O que faltava era o operador **saber**, e agora isso vai para a tela.
 
 ### Notas técnicas
-- `extrair_numero_chamado()` lê **uma** sequência de dígitos, nunca a colagem de várias, e prefere a de `TAMANHO_NUMERO_CHAMADO` (13, o formato do OTRS). Uma sequência longa de outro tamanho passa **com aviso** — recusá-la perderia um chamado que já existe —, mas algarismo solto (data, hora) nunca vira número de chamado.
+- `extrair_numero_chamado()` lê **uma** sequência de dígitos, nunca a colagem de várias, e prefere a de `TAMANHO_NUMERO_CHAMADO` (16, o formato do OTRS). Uma sequência longa de outro tamanho passa **com aviso** — recusá-la perderia um chamado que já existe —, mas algarismo solto (data, hora) nunca vira número de chamado.
 - `_numero_do_texto_do_aviso()` é a segunda fonte que o pai já tinha, agora compartilhada com o filho. Nunca levanta: é chamada com o chamado já criado.
 - `ItemAmbiguo` é subclasse de `ItemNaoEncontrado` de propósito — todo tratador que já existe continua valendo — e, como a mãe, fica fora dos tipos que o `retry` repete: o dropdown não perde a segunda opção na tentativa seguinte.
 - 23 testes novos (`test_robo.py` foi de 100 para 123), incluindo a ambiguidade rodada no `_JS_SELECIONAR_OPTION` **real** sob Node. Cada correção foi provada por mutação: 9 reversões pontuais, todas vermelhas.
+
+## [1.50.2] — 2026-08-28 — a data apagada e o import que ninguém pegava
+
+### Corrigido
+- **Apagar a data da obra fazia o chamado nascer sem data.** O campo é um `<input type="date">` sem `required`, e `validarDetalhado` não o cobra — dá para limpar e enviar. Vazio ele não sumia do chamado: virava nada no meio do assunto (`"Troca de Postes  - Patos de Minas"`, sem data e com espaço duplo) e um `data_obra` vazio no corpo. É justamente a data pela qual a equipe reconhece o chamado na fila. Agora a data vazia **repõe a de hoje**, que é como o campo nasce — recusar o envio cobraria do operador digitar o que o formulário já supunha.
+- **O mesmo tipo de serviço gerava assunto com duas grafias.** O ramo do WhatsApp montava o texto à mão com `"Troca de postes"` (p minúsculo) enquanto o rótulo do MESMO tipo é `"Troca de Postes"`. Os chamados nasciam com uma convenção ou outra conforme o caminho — nos logs, 14 de um jeito e 6 do outro. O molde agora existe **uma vez** e sai de `perfil.rotulo`.
+
+### Adicionado
+- **`eslint` no front (regra `no-undef`), rodando no CI antes dos testes.** Fecha um buraco comprovado: tirar um import **nomeado** deixando a chamada no corpo passa nos 186 testes **e** no `npm run build`, gera bundle, sobe no deploy, e só estoura como `ReferenceError` em runtime — no clique de "Iniciar Automação", ou seja, na hora de abrir o chamado. O build é empacotador, não verificador: pega sintaxe de JSX, não binding faltando. E nenhum teste importa `.jsx`, então a fiação entre componente e módulo extraído não tinha rede nenhuma. É o papel que o `pyflakes` já fazia no Python, pelo mesmo motivo e na mesma posição.
+
+### Notas técnicas
+- `dataDoChamado(dataObra, hoje)` recebe o hoje de FORA em vez de ler o relógio, para a regra se provar sem depender do dia em que o teste roda. O componente resolve a data **uma vez** e passa a mesma para o assunto e para o corpo: se cada um resolvesse a sua, a tela mostraria um dia e o `data_obra` levaria outro.
+- Os dois guardas de `assuntoSugerido` passaram a decidir apenas **se** sugerem; o molde do texto ficou sozinho no fim. Dois moldes iguais lado a lado foi o que produziu a divergência de grafia — e voltariam a divergir.
+- O lint acusa `__VERSAO_BUILD__` se ele não for declarado: é injetado pelo Vite via `define`, e por isso está como global de leitura no `eslint.config.js`. A regra **não** pega componente indefinido usado como `<Foo />` — isso exigiria o `eslint-plugin-react`; o alvo aqui é a chamada de função, que é o caso do defeito comprovado.
 
 ## [1.50.1] — 2026-08-28 — o número do chamado tem 16 dígitos, não 13
 

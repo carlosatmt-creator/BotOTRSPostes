@@ -48,12 +48,20 @@ jobs:
   # O front tem metade do produto desde a v1.27.0 e até a v1.37.0 nenhum portão
   # o enxergava: o único era alguém lembrar de rodar `npm run build` na mão.
   #
-  # São dois passos e cada um pega uma coisa diferente. Os testes cobrem a
-  # camada de dados do Histórico (planilha, carga em lotes, filtro, paginação),
-  # que é onde mora lógica de verdade. O build pega o que teste nenhum pega:
-  # import quebrado, sintaxe de JSX, dependência que sumiu do package.json — e
-  # é justamente o artefato que sobe para produção, já que não há build no
-  # servidor.
+  # São TRÊS passos e cada um pega uma coisa diferente.
+  #
+  # Os testes cobrem a lógica extraída para os módulos `.js` — do Histórico ao
+  # que o formulário manda para a API. O build pega sintaxe de JSX e
+  # dependência que sumiu do package.json, e é o artefato que sobe para
+  # produção, já que não há build no servidor.
+  #
+  # O lint entrou na v1.50.2 porque a divisão acima tinha um buraco no meio.
+  # Comprovou-se que tirar um import NOMEADO e deixar a chamada no corpo passa
+  # nos testes E no build: o bundle é gerado e o defeito só aparece como
+  # `ReferenceError` em runtime, no clique de "Iniciar Automação". O build é
+  # empacotador, não verificador. É o mesmo papel que o pyflakes faz no job de
+  # cima, pelo mesmo motivo, e por isso roda ANTES: nome indefinido quebra em
+  # execução, não na coleta.
   front:
     runs-on: ubuntu-latest
     defaults:
@@ -75,6 +83,10 @@ jobs:
       # passar a testar um conjunto de dependências que ninguém tem.
       - name: Instalar dependências
         run: npm ci
+
+      # Antes dos testes, como o pyflakes: o que ele pega não quebra a suíte.
+      - name: Análise estática (eslint, no-undef)
+        run: npm run lint
 
       - name: Testes do front
         run: npm test
