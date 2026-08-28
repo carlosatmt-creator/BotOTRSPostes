@@ -1157,7 +1157,7 @@ def test_extrair_numero_do_chamado_nao_COLA_sequencias_de_digitos():
     (None, None),
 ])
 def test_extrair_numero_do_chamado_le_uma_sequencia_so(texto, esperado):
-    """13 dígitos quando existem; nada quando só há algarismos soltos.
+    """16 dígitos quando existem; nada quando só há algarismos soltos.
 
     Devolver None é o certo no último caso: o robô já tem um caminho para
     "chamado criado, número ilegível" (avisa na tela e não repete a execução).
@@ -1166,11 +1166,34 @@ def test_extrair_numero_do_chamado_le_uma_sequencia_so(texto, esperado):
     assert robo_mod.extrair_numero_chamado(texto) == esperado
 
 
-def test_extrair_numero_do_chamado_prefere_o_de_13_digitos():
-    """Havendo mais de uma sequência longa, vence a do TAMANHO do OTRS."""
-    assert robo_mod.TAMANHO_NUMERO_CHAMADO == 13
+def test_extrair_numero_do_chamado_prefere_o_do_tamanho_do_otrs():
+    """Havendo mais de uma sequência longa, vence a do TAMANHO do OTRS.
+
+    Os dados deste teste são o número REAL de um chamado de produção
+    (`2026082862000046`, criado em 28/08/2026): 16 dígitos, AAAAMMDD + 8 do
+    sequencial. A primeira versão daqui usava 13, número que não veio de
+    medição nenhuma — os 132 chamados do histórico têm 16, sem exceção. Com a
+    constante errada, TODO chamado criado saía com um WARNING de "tamanho fora
+    do esperado" ao lado do número certo.
+    """
+    assert robo_mod.TAMANHO_NUMERO_CHAMADO == 16
     assert robo_mod.extrair_numero_chamado(
-        "Ref 987654321 — Chamado 2026081700123") == "2026081700123"
+        "Ref 987654321 — Chamado 2026082862000046") == "2026082862000046"
+
+
+def test_o_aviso_real_do_otrs_nao_gera_alarme(caplog):
+    """O texto que o OTRS devolve de verdade tem que passar CALADO.
+
+    `Chamado "2026082862000046" criado!` é o aviso real, copiado do log de
+    produção. Se ele acender o alarme de tamanho, o alarme toca em toda
+    execução — e alarme que toca sempre deixa de ser lido, que é justamente
+    como um aviso de verdade se perde no meio.
+    """
+    with caplog.at_level("WARNING", logger=robo_mod.__name__):
+        lido = robo_mod.extrair_numero_chamado('Chamado "2026082862000046" criado!')
+
+    assert lido == "2026082862000046"
+    assert not caplog.records,         f"o aviso real do OTRS não pode gerar alarme: {[r.getMessage() for r in caplog.records]}"
 
 
 def test_extrair_numero_com_tamanho_estranho_passa_mas_avisa(caplog):

@@ -21,6 +21,14 @@ e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - `ItemAmbiguo` é subclasse de `ItemNaoEncontrado` de propósito — todo tratador que já existe continua valendo — e, como a mãe, fica fora dos tipos que o `retry` repete: o dropdown não perde a segunda opção na tentativa seguinte.
 - 23 testes novos (`test_robo.py` foi de 100 para 123), incluindo a ambiguidade rodada no `_JS_SELECIONAR_OPTION` **real** sob Node. Cada correção foi provada por mutação: 9 reversões pontuais, todas vermelhas.
 
+## [1.50.1] — 2026-08-28 — o número do chamado tem 16 dígitos, não 13
+
+### Corrigido
+- **`TAMANHO_NUMERO_CHAMADO` estava errado e fazia TODO chamado sair com um WARNING falso.** A v1.50.0 introduziu a preferência pela sequência "do tamanho do OTRS" ao ler o número do aviso de criação — com o tamanho fixado em 13, número que entrou por afirmação e não por medição. Os chamados desta instalação têm **16 dígitos** (AAAAMMDD + 8 do sequencial), e os 132 do histórico de produção confirmam, sem exceção. O efeito prático apareceu no primeiro chamado criado depois do deploy: `⚠️ Número de chamado com tamanho fora do esperado (13 dígitos): usando '2026082862000046' (16 dígitos)`. A extração acertava o número — só o alarme mentia, em toda execução. Alarme que toca sempre deixa de ser lido, que é como um aviso de verdade se perde.
+
+### Notas técnicas
+- Há agora um teste fixado no **texto real** que o OTRS devolve (`Chamado "2026082862000046" criado!`, copiado do log de produção) exigindo que ele passe **sem gerar registro nenhum de aviso** — o alarme espúrio não volta calado.
+
 ## [1.50.0] — 2026-08-28 — o que falhava calado passou a falhar alto
 
 Rodada de auditoria em seis etapas, cada uma commitada e verificada por mutação antes da seguinte. A suíte foi de **396 para 602 casos** no Python e de **49 para 87** no front; `core/robo.py` saiu de 3 testes para 100.

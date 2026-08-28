@@ -363,10 +363,21 @@ def escolher_artigo_para_dividir(artigos):
     return escolhido, motivo
 
 # --- NÚMERO DO CHAMADO ---
-# O número do chamado no OTRS tem 13 dígitos (AAAAMMDD + sequencial). O texto do
-# aviso de criação, porém, nem sempre é só o número: dependendo da versão e do
-# idioma ele vem como "Chamado 2026081700123 criado em 17/08".
-TAMANHO_NUMERO_CHAMADO = 13
+# O número do chamado nesta instalação do OTRS tem 16 dígitos: AAAAMMDD seguido
+# de 8 do sequencial — "2026082862000046" é o filho criado em 28/08/2026.
+#
+# MEDIDO, não suposto: os 132 chamados do histórico de produção têm 16 dígitos,
+# sem exceção (conferido em 28/08/2026). A primeira versão desta constante dizia
+# 13, número que entrou aqui por afirmação minha e não por evidência — e o
+# resultado foi um WARNING de "tamanho fora do esperado" em TODO chamado criado,
+# com o número certo ao lado. A extração acertava; só o alarme mentia. Alarme
+# que toca sempre deixa de ser lido, que é como um aviso de verdade se perde.
+#
+# O texto do aviso de criação nem sempre é só o número: vem como
+# 'Chamado "2026082862000046" criado!' e, em outras versões/idiomas, com a data
+# junto — daí a extração preferir a sequência com ESTE tamanho em vez de pegar
+# a primeira que aparecer.
+TAMANHO_NUMERO_CHAMADO = 16
 # Uma sequência LONGA e sozinha. O piso de 8 dígitos (e não 13 exatos) é o que
 # separa o número de qualquer outro algarismo solto do aviso - data, hora,
 # contador - sem amarrar o robô a um TicketNumberGenerator específico do OTRS.
@@ -383,7 +394,7 @@ def extrair_numero_chamado(texto):
     abre nada, a consulta de status nunca achava o chamado (ficava "Aberto" para
     sempre) e o chamado de verdade ficava órfão no OTRS.
 
-    Preferimos a sequência de 13 dígitos quando ela existe. Havendo só uma de
+    Preferimos a sequência de 16 dígitos quando ela existe. Havendo só uma de
     outro tamanho, ela é devolvida COM aviso: inventar um número é pior, e
     devolver None num chamado que já foi criado também.
     """
