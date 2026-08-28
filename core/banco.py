@@ -442,6 +442,9 @@ _COLUNAS_AGENDAMENTOS = {
     "iniciado_em": "TEXT",      # quando a execução de fato começou
     # "agendado" (criado para uma data) x "imediato" (entrou na fila agora).
     # Só muda como a interface apresenta - o executor trata os dois igual.
+    # NULL só aparece em registro gravado ANTES desta mudança, quando o INSERT não
+    # gravava nada e "agendado" era constante morta; `_linha_agendamento()` o
+    # lê como "agendado", que é o que ele sempre significou.
     "origem": "TEXT",
     # "troca_postes" | "notificacao" | "mutirao" (v1.45.0). Decide o SERVIÇO e o
     # SLA de pai e filho no OTRS, e quais campos o corpo do chamado traz.
@@ -452,6 +455,27 @@ _COLUNAS_AGENDAMENTOS = {
 
 AG_ORIGEM_AGENDADO = "agendado"
 AG_ORIGEM_IMEDIATO = "imediato"
+
+
+def _linha_agendamento(linha):
+    """Vira `dict` a linha do banco, normalizando `origem`.
+
+    MIGRAÇÃO SEM REESCREVER LINHA: até esta mudança só `enfileirar_execucao()`
+    carimbava `origem`, e o agendamento comum ficava com NULL — que sempre
+    SIGNIFICOU "agendado", só nunca foi escrito. Agora o INSERT grava
+    `AG_ORIGEM_AGENDADO`, e os registros antigos (há dezenas em produção)
+    continuam com NULL.
+
+    Normalizar na LEITURA, e não com um UPDATE de migração, é o que faz os dois
+    formatos ficarem indistinguíveis para todo mundo que consome — a API, a
+    tela e qualquer consulta — sem tocar em dado de produção e sem inventar
+    migração de DADOS, que o projeto faz à mão (o automático só ACRESCENTA
+    coluna). Quem quiser o valor cru continua tendo o SQL.
+    """
+    ag = dict(linha)
+    if not ag.get("origem"):
+        ag["origem"] = AG_ORIGEM_AGENDADO
+    return ag
 
 def _conexao_agendamentos():
     conn = sqlite3.connect(HISTORICO_DB_PATH)
@@ -513,14 +537,20 @@ def criar_agendamento(executar_em, dados, arquivos, enviar_whats, data_obra):
     # exibir sem desempacotar JSON. Derivar evita que os dois discordem.
     tipo_servico = (dados.get("tipo_servico") or "").strip() or None
     with _conexao_agendamentos() as conn:
+        # `origem` gravada aqui, e não deixada NULL: quem entra por
+        # `enfileirar_execucao()` sobrescreve com `AG_ORIGEM_IMEDIATO` logo em
+        # seguida. Antes desta mudança `AG_ORIGEM_AGENDADO` era constante morta e
+        # a coluna prometia um vocabulário de dois valores enquanto usava um só;
+        # NULL passou a existir apenas no que foi gravado antes disso, e
+        # `_linha_agendamento()` o traduz na leitura.
         cur = conn.execute(
             "INSERT INTO agendamentos (criado_em, executar_em, status, dados_json,"
-            " arquivos_json, enviar_whats, data_obra, tipo_servico)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            " arquivos_json, enviar_whats, data_obra, tipo_servico, origem)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (_iso_br(agora_br()), _iso_br(executar_em), AG_PENDENTE,
              json.dumps(dados_sem_arquivos, ensure_ascii=False),
              json.dumps(guardados, ensure_ascii=False), 1 if enviar_whats else 0,
-             data_obra, tipo_servico),
+             data_obra, tipo_servico, AG_ORIGEM_AGENDADO),
         )
         novo_id = cur.lastrowid
     logger.info(
@@ -542,7 +572,7 @@ def listar_agendamentos(somente_abertos=False):
         # entre consultas — a tela mostraria a fila embaralhando sozinha.
         sql += " ORDER BY executar_em ASC, id ASC"
         cur = conn.execute(sql, AG_STATUS_ABERTOS if somente_abertos else ())
-        return [dict(r) for r in cur.fetchall()]
+        return [_linha_agendamento(r) for r in cur.fetchall()]
 
 def agendamentos_com_erro(desde):
     """Agendamentos que falharam a partir de `desde` (datetime com fuso).
@@ -563,14 +593,14 @@ def agendamentos_com_erro(desde):
             " ORDER BY executado_em DESC",
             (AG_ERRO, _iso_br(desde)),
         )
-        return [dict(r) for r in cur.fetchall()]
+        return [_linha_agendamento(r) for r in cur.fetchall()]
 
 def obter_agendamento(ag_id):
     with _conexao_agendamentos() as conn:
         conn.row_factory = sqlite3.Row
         cur = conn.execute("SELECT * FROM agendamentos WHERE id = ?", (ag_id,))
         linha = cur.fetchone()
-        return dict(linha) if linha else None
+        return _linha_agendamento(linha) if linha else None
 
 def atualizar_datahora_agendamento(ag_id, novo_dt):
     """Reagenda. Só mexe no que ainda não começou — ver `AG_STATUS_EDITAVEIS`.

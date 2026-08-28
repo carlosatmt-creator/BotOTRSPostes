@@ -35,18 +35,46 @@ def gravar_json_atomico(caminho, dados, com_backup=True):
 
     O `.bak` também passa a ser gravado atomicamente: ele é a única cópia de
     recuperação, e um `.bak` truncado por concorrência não recupera nada.
+
+    **Falhar o `.bak` NÃO impede a gravação — mas deixa de ser silencioso.**
+    Devolve o aviso (string) quando o `.bak` não pôde ser atualizado, e None
+    quando tudo correu bem. Quem chama repassa esse aviso para a resposta da
+    API, que é o canal que a TELA vê.
+
+    Por que não bloquear: a causa mais provável de o `.bak` falhar é disco
+    cheio ou permissão — exatamente a situação em que o operador precisa
+    conseguir salvar configuração (inclusive para consertar). Recusar a
+    gravação transformaria uma rede de segurança degradada em uma aba de
+    configuração inutilizável, e a gravação principal continua atômica: quem
+    corre risco é só a CÓPIA, nunca o arquivo bom.
+
+    Por que não seguir calado: o `.bak` é a única cópia de recuperação de um
+    arquivo cuja corrupção derruba o app inteiro, e um WARNING no log é lido
+    quando alguém já está investigando um estrago. Por isso são DOIS canais —
+    ERROR no log (o servidor) e um aviso na resposta (a tela), que chega a
+    quem acabou de salvar, no instante em que a cópia ficou velha.
     """
+    aviso = None
     if com_backup and os.path.exists(caminho):
         try:
             with open(caminho, "rb") as origem:
                 conteudo = origem.read()
             _escrever_atomico(caminho + ".bak", conteudo)
         except OSError as e:
-            logger.warning(f"⚠️ Não foi possível fazer backup de {os.path.basename(caminho)}: {e}")
+            nome = os.path.basename(caminho)
+            aviso = (
+                f"A cópia de recuperação {nome}.bak NÃO pôde ser atualizada ({e}). "
+                f"A gravação seguiu, mas o .bak segue com o conteúdo ANTERIOR: "
+                f"confira espaço em disco e permissão da pasta."
+            )
+            # ERROR, não WARNING: sem `.bak` bom, um {nome} corrompido não tem de
+            # onde voltar — e este é o único momento em que dá para saber disso.
+            logger.error(f"❌ {aviso}")
 
     texto = json.dumps(dados, ensure_ascii=False, indent=2, sort_keys=True)
     # ensure_ascii=False preserva os acentos ("Patrocínio", não "Patrocínio")
     _escrever_atomico(caminho, texto.encode("utf-8"))
+    return aviso
 
 
 def _escrever_atomico(caminho, conteudo_bytes):

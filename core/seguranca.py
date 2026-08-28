@@ -132,6 +132,12 @@ def adquirir_lock_automacao(quem="operador"):
         if obsoleta:
             # Precisa apagar de fato: o O_EXCL abaixo falha se o arquivo existir,
             # e sem isso uma execução que morreu travaria o app até o timeout.
+            #
+            # SEM `quem` de propósito: este é o caminho da trava ÓRFÃ, e o dono
+            # registrado nela é justamente quem nunca mais vai soltá-la (processo
+            # morto, container reiniciado). Passar `quem` aqui faria a expiração
+            # recusar-se a limpar a trava alheia — e uma trava órfã travaria o
+            # sistema para sempre, que é pior que o problema original.
             liberar_lock_automacao()
 
     try:
@@ -148,13 +154,45 @@ def adquirir_lock_automacao(quem="operador"):
         logger.warning(f"⚠️ Não foi possível criar a trava de automação ({e}); seguindo sem ela.")
         return True, None
 
-def liberar_lock_automacao():
+def liberar_lock_automacao(quem=None):
+    """Solta a trava. Com `quem`, só solta se a trava for MESMO desse dono.
+
+    A trava guarda QUEM a tomou (`adquirir_lock_automacao(quem=...)`), e sem
+    conferir isso qualquer processo apagava a trava de outro. O caminho real
+    para isso não é hipotético: basta uma execução passar dos
+    `AUTOMACAO_LOCK_TIMEOUT_MIN` minutos para que o dono seguinte assuma a
+    trava e o `finally` do primeiro a derrube ao terminar — deixando dois
+    Chromes na mesma sessão do OTRS, que é exatamente o que esta trava existe
+    para impedir. Quem solta passa o mesmo rótulo com que a pediu.
+
+    `quem=None` continua apagando SEM conferir, e isso não é descuido: é o
+    caminho da trava órfã em `adquirir_lock_automacao()`, onde o dono
+    registrado é quem já morreu. Ver o comentário lá.
+
+    Devolve True se a trava não está mais lá (removida agora ou já ausente) e
+    False se foi preservada por ser de outro dono, ou se o `os.remove` falhou.
+
+    A conferência é ler-e-apagar, não atômica: entre a leitura e o `remove` a
+    trava pode expirar e trocar de dono. A janela é a mesma que a expiração já
+    aceita, e o desfecho continua sendo melhor que o de hoje — hoje TODA
+    liberação apaga a trava alheia, com ou sem janela.
+    """
+    if quem is not None:
+        dono = _ler_lock_automacao()
+        if dono and dono.get("quem") != quem:
+            logger.warning(
+                f"⚠️ A trava de automação é de {dono.get('quem')!r}, não de {quem!r}; "
+                f"não vou soltá-la."
+            )
+            return False
     try:
         os.remove(AUTOMACAO_LOCK_FILE)
+        return True
     except FileNotFoundError:
-        pass
+        return True
     except OSError as e:
         logger.warning(f"⚠️ Não foi possível remover a trava de automação: {e}")
+        return False
 
 LOCKOUT_FILE = os.path.join(BASE_DIR, ".painel_lockout.json")
 LOCKOUT_MAX_TENTATIVAS = 5

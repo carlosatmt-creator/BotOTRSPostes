@@ -397,11 +397,50 @@ def test_nao_antecipa_o_que_ja_terminou(core, dados_validos):
 # --------------------------------------------------------------------------
 # Origem: "agendado" x "imediato" (não é fila separada — ver core/banco.py)
 # --------------------------------------------------------------------------
-def test_criar_agendamento_direto_nao_marca_origem_imediata(core, dados_validos):
-    """Só `enfileirar_execucao()` marca 'imediato'; agendamento comum fica sem
-    marca — é o que os registros de sempre (D-1 da obra) são."""
+def test_criar_agendamento_direto_marca_origem_agendado(core, banco_mod, dados_validos):
+    """Só `enfileirar_execucao()` marca 'imediato'; o agendamento comum (D-1 da
+    obra) nasce com 'agendado' EXPLÍCITO.
+
+    Antes o teste era `!= AG_ORIGEM_IMEDIATO`, e passava com qualquer valor —
+    inclusive com o NULL que o INSERT de fato gravava, deixando
+    `AG_ORIGEM_AGENDADO` como constante morta e a coluna com um vocabulário de
+    dois valores que só usava um. Confere a coluna CRUA de propósito: pela
+    leitura normalizada de `_linha_agendamento()` este teste passaria mesmo se
+    o INSERT voltasse a não gravar nada.
+    """
     ag_id, _ = _cria(core, dados_validos)
+    assert core.obter_agendamento(ag_id)["origem"] == core.AG_ORIGEM_AGENDADO
     assert core.obter_agendamento(ag_id)["origem"] != core.AG_ORIGEM_IMEDIATO
+
+    with sqlite3.connect(banco_mod.HISTORICO_DB_PATH) as conn:
+        (cru,) = conn.execute("SELECT origem FROM agendamentos WHERE id = ?",
+                              (ag_id,)).fetchone()
+    assert cru == core.AG_ORIGEM_AGENDADO,         "a origem precisa estar GRAVADA, não apenas suprida na leitura"
+
+
+def test_origem_nula_de_registro_antigo_e_lida_como_agendado(core, banco_mod, dados_validos):
+    """A migração: em produção há registros de antes, com `origem` NULL.
+
+    NULL sempre SIGNIFICOU "agendado" — só nunca foi escrito. Normalizar na
+    leitura é o que faz os dois formatos ficarem indistinguíveis para a API e a
+    tela sem reescrever linha de produção (o mecanismo de migração deste
+    projeto só ACRESCENTA coluna).
+    """
+    ag_id, _ = _cria(core, dados_validos)
+    # Volta a linha ao formato antigo, na marra: é exatamente o que o banco de
+    # produção tem hoje.
+    with sqlite3.connect(banco_mod.HISTORICO_DB_PATH) as conn:
+        conn.execute("UPDATE agendamentos SET origem = NULL WHERE id = ?", (ag_id,))
+
+    assert core.obter_agendamento(ag_id)["origem"] == core.AG_ORIGEM_AGENDADO
+    (na_lista,) = [a for a in core.listar_agendamentos() if a["id"] == ag_id]
+    assert na_lista["origem"] == core.AG_ORIGEM_AGENDADO,         "a listagem que a tela consome não pode divergir do registro único"
+
+    core._finalizar_agendamento(ag_id, core.AG_ERRO, erro="falhou")
+    with sqlite3.connect(banco_mod.HISTORICO_DB_PATH) as conn:
+        conn.execute("UPDATE agendamentos SET origem = NULL WHERE id = ?", (ag_id,))
+    (com_erro,) = core.agendamentos_com_erro(core.agora_br() - timedelta(hours=24))
+    assert com_erro["origem"] == core.AG_ORIGEM_AGENDADO
 
 
 def test_enfileirar_execucao_marca_origem_imediata(core, dados_validos):

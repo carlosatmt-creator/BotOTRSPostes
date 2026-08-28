@@ -1014,9 +1014,15 @@ def gravar_cidades(empresa: str, mapa: dict[str, str]):
     completo = dict(CIDADES_POR_EMPRESA)
     completo[empresa] = limpo
     try:
-        salvar_cidades_por_empresa(completo)
+        aviso_backup = salvar_cidades_por_empresa(completo)
     except (OSError, ValueError) as e:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Não foi possível gravar: {e}")
+    if aviso_backup:
+        # A gravação principal deu certo (é atômica); o que falhou foi a CÓPIA
+        # de recuperação. Bloquear por isso deixaria o operador sem salvar
+        # configuração justamente com o disco cheio, então o que se faz é
+        # contar: a tela já desenha `avisos`, e o log já gritou em ERROR.
+        avisos = list(avisos) + [aviso_backup]
 
     logger.info(f"[api] cidades de '{empresa}' atualizadas ({len(limpo)} cidades)")
     return {"ok": True, "empresa": empresa, "cidades": len(limpo), "avisos": avisos}
@@ -1035,16 +1041,20 @@ def gravar_notificacoes(nova: ConfigNotificacoes):
     if erros:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "; ".join(erros))
     try:
-        salvar_notificacoes(dados)
+        aviso_backup = salvar_notificacoes(dados)
     except (OSError, ValueError) as e:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Não foi possível gravar: {e}")
     logger.info(
         f"[api] notificacoes.json atualizado: {len(dados['supervisores'])} supervisor(es), "
         f"{len(dados['por_regional'])} regional(is), {len(dados['por_cidade'])} exceção(ões)"
     )
+    # `avisos` no mesmo formato de `PUT /cidades/{empresa}`: hoje só carrega a
+    # falha do `.bak`, que não bloqueia a gravação mas não pode ficar invisível
+    # para quem acabou de salvar.
     return {"ok": True, "supervisores": len(dados["supervisores"]),
             "por_regional": len(dados["por_regional"]),
-            "por_cidade": len(dados["por_cidade"])}
+            "por_cidade": len(dados["por_cidade"]),
+            "avisos": [aviso_backup] if aviso_backup else []}
 
 
 @app.get("/notificacoes/simular", tags=["configurações"], dependencies=_PROTEGIDO)

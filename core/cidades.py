@@ -154,6 +154,9 @@ def salvar_cidades_por_empresa(dados):
     temporário e usando os.replace (troca atômica), o arquivo bom nunca fica
     pela metade.
 
+    Devolve o aviso do `.bak` (string) quando a cópia de recuperação não pôde
+    ser atualizada, e None quando tudo correu bem — ver `gravar_json_atomico()`.
+
     O como está em `gravar_json_atomico()`, compartilhado com o
     notificacoes.json: temporário de nome ÚNICO (o `.tmp` de nome fixo que
     estava aqui era clobberado por duas gravações simultâneas, que é o cenário
@@ -167,7 +170,7 @@ def salvar_cidades_por_empresa(dados):
     # abrir a tela nem para desfazer.
     _conferir_formato(dados)
 
-    gravar_json_atomico(CIDADES_JSON_PATH, dados)
+    aviso_backup = gravar_json_atomico(CIDADES_JSON_PATH, dados)
 
     # Atualiza o mapa em memória NO LUGAR (clear/update, não rebind): quem fez
     # `from core import CIDADES_POR_EMPRESA` segurou uma referência ao objeto, e
@@ -186,6 +189,10 @@ def salvar_cidades_por_empresa(dados):
     except OSError:
         pass
     logger.info(f"cidades.json atualizado ({sum(len(v) for v in dados.values())} cidades).")
+    # Devolve o aviso do `.bak` (ou None) para a rota juntar aos avisos que a
+    # aba Configurações já mostra: falha na cópia de recuperação não bloqueia a
+    # gravação, mas também não pode morrer só no log do servidor.
+    return aviso_backup
 
 def validar_mapa_cidades(mapa):
     """Confere um mapa {cidade: regional} de UMA empresa. Devolve (erros, avisos).

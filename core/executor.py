@@ -73,6 +73,11 @@ def executar_agendamento(config, ag, status_cb=None):
         avisar("⏭️ Já foi reivindicado por outra execução; ignorando.")
         return False, None, None
 
+    # Um rótulo só, usado para PEDIR e para SOLTAR a trava: soltá-la sem dizer
+    # quem é derrubava a trava de outro dono se esta execução passasse dos 15
+    # min de expiração e alguém já a tivesse assumido.
+    quem_da_trava = f"agendamento #{ag['id']}"
+
     # Da reivindicação até a trava, tudo dentro de um try/except: qualquer
     # coisa inesperada aqui (JSON corrompido no banco, erro de I/O ao reler
     # cidades.json, falha ao consultar a trava) tem que terminar o
@@ -107,7 +112,7 @@ def executar_agendamento(config, ag, status_cb=None):
             _finalizar_agendamento(ag["id"], AG_ERRO, erro=f"Validação: {msg}")
             return False, None, None
 
-        lock_obtido, dono = adquirir_lock_automacao(quem=f"agendamento #{ag['id']}")
+        lock_obtido, dono = adquirir_lock_automacao(quem=quem_da_trava)
     except Exception as e:
         logger.exception(f"[agendamento #{ag['id']}] erro inesperado antes de abrir o navegador")
         _encerrar_como_erro(ag["id"], f"{type(e).__name__}: {e}")
@@ -185,7 +190,7 @@ def executar_agendamento(config, ag, status_cb=None):
         _encerrar_como_erro(ag["id"], f"{type(e).__name__}: {e}", chamado_pai, chamado_filho)
         return False, chamado_pai, chamado_filho
     finally:
-        liberar_lock_automacao()
+        liberar_lock_automacao(quem=quem_da_trava)
 
 # --- EXECUTOR ---
 # O laço roda como PROCESSO PRÓPRIO (`executor_main.py`, container
@@ -505,7 +510,7 @@ def _ciclo_status(config, forcado=False):
         # Antes de soltar a trava: entre uma coisa e outra a tela poderia ler
         # "consulta parada" com progresso de 12/12 pendurado.
         limpar_progresso_da_consulta()
-        liberar_lock_automacao()
+        liberar_lock_automacao(quem=QUEM_STATUS)
 
 def _loop_executor(config, parar=None):
     """Laço principal. `parar` é um Event opcional para encerrar com ordem."""

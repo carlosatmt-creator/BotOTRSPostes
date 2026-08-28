@@ -65,11 +65,17 @@ def salvar_notificacoes(dados):
     simultâneas pelas rotas síncronas do FastAPI truncam uma para a outra, e
     sem `fsync`, então o `os.replace` podia publicar um arquivo ainda vazio se
     a máquina caísse no intervalo.
+
+    Devolve o aviso do `.bak` (string) quando a cópia de recuperação não pôde
+    ser atualizada, e None quando tudo correu bem.
     """
     if not isinstance(dados, dict):
         raise ValueError("Configuração de notificações inválida; nada foi gravado.")
-    gravar_json_atomico(NOTIFICACOES_JSON_PATH, dados)
+    aviso_backup = gravar_json_atomico(NOTIFICACOES_JSON_PATH, dados)
     logger.info("notificacoes.json atualizado.")
+    # Mesmo contrato do `salvar_cidades_por_empresa()`: o aviso do `.bak` sobe
+    # para a resposta da rota em vez de ficar só no log.
+    return aviso_backup
 
 def validar_notificacoes(dados):
     """Confere a configuração antes de gravar. Devolve lista de erros.

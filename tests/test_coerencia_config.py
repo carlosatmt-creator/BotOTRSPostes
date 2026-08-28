@@ -555,3 +555,123 @@ def test_a_saude_le_o_marcador_que_o_backup_acabou_de_gravar(core, tmp_path):
     assert lido["chamados"] == 1
     assert lido["quando"].tzinfo is not None, \
         "sem fuso, o `agora_br() - quando` do diagnostico() derruba o /saude inteiro"
+
+
+# ==========================================================================
+# A trava de automação só é solta por quem a tomou
+# ==========================================================================
+# Cada execução abre um Chrome inteiro e usa a MESMA sessão do OTRS. A trava
+# existe para que isso não aconteça duas vezes em paralelo — e até esta versão
+# `liberar_lock_automacao()` apagava o arquivo sem olhar de quem era.
+#
+# O caminho para o estrago não é hipotético: basta uma execução passar dos 15
+# minutos de `AUTOMACAO_LOCK_TIMEOUT_MIN` para o dono seguinte assumir a trava
+# e o `finally` do primeiro derrubá-la ao terminar — dois Chromes na mesma
+# sessão, que é exatamente o que a trava existe para impedir.
+
+def test_liberar_com_dono_errado_preserva_a_trava(core):
+    from core import seguranca as s
+
+    conseguiu, _ = s.adquirir_lock_automacao(quem="agendamento #7")
+    assert conseguiu
+
+    assert s.liberar_lock_automacao(quem="consulta de status") is False
+    assert s.automacao_em_andamento()["quem"] == "agendamento #7", \
+        "a trava do outro não pode ser derrubada"
+
+
+def test_liberar_com_o_proprio_dono_solta(core):
+    from core import seguranca as s
+
+    s.adquirir_lock_automacao(quem="agendamento #7")
+
+    assert s.liberar_lock_automacao(quem="agendamento #7") is True
+    assert s.automacao_em_andamento() is None
+
+
+def test_liberar_sem_dono_ainda_solta_a_trava_orfa(core):
+    """`quem=None` apaga SEM conferir, e isso é o desenho, não descuido.
+
+    É o caminho que `adquirir_lock_automacao()` usa para limpar trava de
+    processo morto: o dono registrado ali é justamente quem nunca mais vai
+    soltá-la. Exigir dono neste caminho faria uma trava órfã travar o sistema
+    para sempre — pior que o problema original.
+    """
+    from core import seguranca as s
+
+    s.adquirir_lock_automacao(quem="processo que morreu")
+
+    assert s.liberar_lock_automacao() is True
+    assert s.automacao_em_andamento() is None
+
+
+def test_trava_expirada_ainda_e_limpa_mesmo_sendo_de_outro(core, monkeypatch):
+    """A expiração não pode regredir: é ela que destrava execução que morreu."""
+    import json as _json
+    from datetime import timedelta
+
+    from core import seguranca as s
+
+    s.adquirir_lock_automacao(quem="processo que morreu")
+    # Envelhece a trava no proprio arquivo: e o que o disco teria depois de um
+    # container morrer no meio da execucao.
+    velho = core.agora_br() - timedelta(minutes=s.AUTOMACAO_LOCK_TIMEOUT_MIN + 1)
+    with open(s.AUTOMACAO_LOCK_FILE, "w", encoding="utf-8") as fh:
+        _json.dump({"inicio": velho.isoformat(), "quem": "processo que morreu"}, fh)
+
+    conseguiu, _ = s.adquirir_lock_automacao(quem="agendamento #9")
+
+    assert conseguiu, "trava órfã tem que ser limpa mesmo sendo de outro dono"
+    assert s.automacao_em_andamento()["quem"] == "agendamento #9"
+
+
+# ==========================================================================
+# A falha ao gravar o .bak vira aviso, não silêncio
+# ==========================================================================
+# O `.bak` é a única cópia de recuperação de arquivos cuja corrupção derruba o
+# app inteiro (`cidades.json` sem forma válida impede carregar a lista de
+# cidades). Falhar a cópia NÃO bloqueia a gravação — a causa mais provável é
+# disco cheio, e é justamente quando o operador precisa conseguir salvar — mas
+# deixa de ser um WARNING que ninguém lê: sobe pela resposta da API até a tela.
+
+def test_bak_que_falha_avisa_e_nao_impede_a_gravacao(core, tmp_path, monkeypatch):
+    import json as _json
+
+    from core import arquivos as a
+
+    alvo = str(tmp_path / "config.json")
+    with open(alvo, "w", encoding="utf-8") as fh:
+        _json.dump({"versao": "antiga"}, fh)
+
+    # O `.bak` nao e copia de arquivo: passa pelo mesmo `_escrever_atomico`
+    # da gravacao principal. Falho SO a escrita cujo destino termina em .bak,
+    # senao derrubaria tambem a gravacao que o teste precisa ver acontecer.
+    real = a._escrever_atomico
+
+    def falha_so_no_bak(destino, conteudo):
+        if destino.endswith(".bak"):
+            raise OSError("No space left on device")
+        return real(destino, conteudo)
+    monkeypatch.setattr(a, "_escrever_atomico", falha_so_no_bak)
+
+    aviso = a.gravar_json_atomico(alvo, {"versao": "nova"})
+
+    assert aviso and ".bak" in aviso, "a falha da cópia tem que virar aviso legível"
+    with open(alvo, encoding="utf-8") as fh:
+        assert _json.load(fh) == {"versao": "nova"}, \
+            "a gravação principal não pode ser bloqueada pela cópia"
+
+
+def test_bak_que_funciona_nao_inventa_aviso(core, tmp_path):
+    import json as _json
+
+    from core import arquivos as a
+
+    alvo = str(tmp_path / "config.json")
+    with open(alvo, "w", encoding="utf-8") as fh:
+        _json.dump({"versao": "antiga"}, fh)
+
+    assert a.gravar_json_atomico(alvo, {"versao": "nova"}) is None, \
+        "aviso que aparece sempre deixa de ser lido"
+    with open(alvo + ".bak", encoding="utf-8") as fh:
+        assert _json.load(fh) == {"versao": "antiga"}, "o .bak guarda o ANTERIOR"
