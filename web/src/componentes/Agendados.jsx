@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from '../api.js'
+import { particionarAgendamentos } from '../agendados-dados.js'
 import PainelExecucao from './PainelExecucao.jsx'
 import {
   AlertCircle, AlertTriangle, Ban, Bot, CalendarClock, CheckCircle2, Clock,
@@ -28,10 +29,6 @@ function SeloStatus({ status }) {
   if (!r) return <Selo>{status}</Selo>
   return <Selo tom={r.tom} icone={r.icone}>{r.texto}</Selo>
 }
-
-// Mesmos status que o núcleo considera "em aberto" (`AG_STATUS_ABERTOS`).
-// Encerrado é o complemento: executado, erro ou cancelado.
-const ABERTOS = ['pendente', 'revisao', 'executando']
 
 export default function Agendados({ aoMudar }) {
   const [lista, definirLista] = useState([])
@@ -87,12 +84,10 @@ export default function Agendados({ aoMudar }) {
   const mudarEdicao = (id, campo, valor) =>
     definirEdicao((e) => ({ ...e, [id]: { ...e[id], [campo]: valor } }))
 
-  const abertos = useMemo(() => lista.filter((a) => ABERTOS.includes(a.status)), [lista])
-  const encerrados = useMemo(
-    // Mais recentes primeiro: o que acabou de sair interessa mais que o de
-    // duas semanas atrás, do mais recente para o mais antigo.
-    () => lista.filter((a) => !ABERTOS.includes(a.status)).reverse(), [lista],
-  )
+  // A partição em si mora em `agendados-dados.js`, onde tem teste: quais status
+  // contam como "em aberto" precisa acompanhar o núcleo, e os encerrados saem
+  // do mais recente para o mais antigo.
+  const { abertos, encerrados } = useMemo(() => particionarAgendamentos(lista), [lista])
 
   async function salvarNovaData(ag) {
     const { dia, hora } = edicao[ag.id] || {}

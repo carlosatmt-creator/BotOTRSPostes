@@ -4,15 +4,18 @@
 // funções foram tiradas do componente. O que se prova aqui é o que já quebrou
 // ou quase quebrou na mão — planilha que o Excel lê errado, laço de lotes que
 // não termina, e a conta de página que dava NaN em "Todos".
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   LOTE_API,
   MAXIMO_DE_LOTES,
   carregarHistoricoInteiro,
   celula,
+  classificarAviso,
   contarChamados,
+  estaOcupado,
   fatiarPagina,
+  faz,
   filtrar,
   montarCsv,
   urlDoChamado,
@@ -236,5 +239,123 @@ describe('urlDoChamado', () => {
     expect(urlDoChamado('202602', '303954', '', '')).toBeNull()
     expect(urlDoChamado('', '303954', PORNUM, PORID)).toBeNull()
     expect(urlDoChamado(null, null, PORNUM, PORID)).toBeNull()
+  })
+})
+
+describe('estaOcupado', () => {
+  // As DUAS fases da espera do "Atualizar agora". Expor só a primeira foi bug
+  // real: o botão reabilitava no meio da consulta, o operador não via mudança,
+  // clicava de novo, e cada clique custava uma sessão inteira do OTRS — seis
+  // cliques em 25 minutos nos logs.
+  it('está ocupado enquanto o pedido espera o executor pegar', () => {
+    expect(estaOcupado({ pedido_pendente_em: '2026-08-27T10:00:00' })).toBe(true)
+  })
+
+  it('CONTINUA ocupado depois que o executor pega e a consulta começa', () => {
+    // A virada de uma fase para a outra: `pedido_pendente_em` é limpo e
+    // `consulta_em_andamento` acende. Olhar só o primeiro campo dava "livre"
+    // exatamente aqui, com 45-63s de consulta ainda pela frente.
+    expect(estaOcupado({
+      pedido_pendente_em: null, consulta_em_andamento: true,
+    })).toBe(true)
+  })
+
+  it('está ocupado com as duas fases valendo ao mesmo tempo', () => {
+    expect(estaOcupado({
+      pedido_pendente_em: '2026-08-27T10:00:00', consulta_em_andamento: true,
+    })).toBe(true)
+  })
+
+  it('está livre quando nenhuma das duas vale', () => {
+    expect(estaOcupado({ pedido_pendente_em: null, consulta_em_andamento: false })).toBe(false)
+    expect(estaOcupado({})).toBe(false)
+  })
+
+  it('está livre enquanto o `/status` não respondeu', () => {
+    // O estado nasce `null`. Travar o botão aí deixaria a tela abrir já
+    // "consultando", sem consulta nenhuma.
+    expect(estaOcupado(null)).toBe(false)
+    expect(estaOcupado(undefined)).toBe(false)
+  })
+
+  it('devolve booleano, nunca o carimbo de data', () => {
+    // Vai direto para `disabled` de um botão e para um `if` de efeito. Devolver
+    // a string faria o React reclamar de prop não-booleana e, pior, esconderia
+    // que a comparação mudou de sentido.
+    expect(estaOcupado({ pedido_pendente_em: '2026-08-27T10:00:00' })).toBe(true)
+    expect(typeof estaOcupado({ consulta_em_andamento: 1 })).toBe('boolean')
+  })
+})
+
+describe('classificarAviso', () => {
+  it('sem resumo é ausência de pedido, não falha', () => {
+    // Vira um traço na tabela. Um traço não é problema, um selo vermelho é —
+    // confundir os dois faz caçar falha onde não houve envio nenhum.
+    expect(classificarAviso(null)).toBe('ausente')
+    expect(classificarAviso(undefined)).toBe('ausente')
+  })
+
+  it('nenhum sucesso e alguma falha é o caso vermelho', () => {
+    // Chamado criado e ninguém avisado: é o mesmo caso que virou alarme de
+    // saúde na v1.46.0.
+    expect(classificarAviso({ ok: 0, falhas: 2 })).toBe('falhou')
+    expect(classificarAviso({ falhas: 1 })).toBe('falhou')
+  })
+
+  it('alguém recebeu e alguém não é parcial, não vermelho', () => {
+    expect(classificarAviso({ ok: 1, falhas: 1 })).toBe('parcial')
+    expect(classificarAviso({ ok: 3, falhas: 2 })).toBe('parcial')
+  })
+
+  it('todos receberam é ok', () => {
+    expect(classificarAviso({ ok: 2, falhas: 0 })).toBe('ok')
+    expect(classificarAviso({ ok: 2 })).toBe('ok')
+  })
+
+  it('resumo zerado não é falha', () => {
+    // Hoje o `resumo_de_notificacoes` do núcleo não emite isto (a linha só
+    // existe se houve envio, e aí ok ou falhas é ≥ 1). O ramo fica definido
+    // mesmo assim: pintar de vermelho um resumo sem falha nenhuma seria acusar
+    // problema que não houve.
+    expect(classificarAviso({ ok: 0, falhas: 0 })).toBe('ok')
+  })
+})
+
+describe('faz', () => {
+  // O texto ao lado de "Status verificado no OTRS em…". Escala grosseira de
+  // propósito: o que se decide com ele é se vale pedir uma atualização.
+  const AGORA = new Date('2026-08-27T12:00:00')
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(AGORA)
+  })
+  afterEach(() => vi.useRealTimers())
+
+  /** Um carimbo de N minutos atrás. */
+  const atras = (min) => new Date(AGORA.getTime() - min * 60000).toISOString()
+
+  it('conta em minutos na primeira hora e meia', () => {
+    expect(faz(atras(0))).toBe('há 0 min')
+    expect(faz(atras(12))).toBe('há 12 min')
+    expect(faz(atras(89))).toBe('há 89 min')
+  })
+
+  it('vira horas a partir de 90 minutos', () => {
+    // A fronteira exata. Sem ela, trocar `<` por `<=` passaria despercebido.
+    expect(faz(atras(90))).toBe('há 2h')
+    expect(faz(atras(360))).toBe('há 6h')
+    expect(faz(atras(2879))).toBe('há 48h')
+  })
+
+  it('vira dias a partir de 48 horas', () => {
+    expect(faz(atras(2880))).toBe('há 2 dias')
+    expect(faz(atras(4320))).toBe('há 3 dias')
+  })
+
+  it('carimbo no futuro não vira minuto negativo', () => {
+    // O relógio do servidor pode estar minutos à frente do navegador. "há -2
+    // min" leria como defeito da tela, e é o mesmo que "agora".
+    expect(faz(new Date(AGORA.getTime() + 120000).toISOString())).toBe('há 0 min')
   })
 })

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { api, registrarPerdaDeSessao } from './api.js'
 import { auth } from './sessao.js'
 import { VERSAO_BUNDLE, bundleDesatualizado } from './versao.js'
+import { chamadosSemAviso, discoSaudavel, executorSaudavel } from './saude-dados.js'
 import { TIPOS_DA_ABA_NOTIFICACOES } from './tipos-servico.js'
 import { Aviso, Botao } from './ui.jsx'
 import {
@@ -108,13 +109,10 @@ export default function App() {
 
   // Cada sinal usa o limiar que o SERVIDOR mandou — é o mesmo que decide o 503
   // em `/saude`. Sem o limiar no payload, a tela ficaria verde com o disco em
-  // 95% até alguém lembrar de atualizar o número nos dois lugares.
-  const disco = saude?.disco
-  const discoOk = disco == null
-    || disco.percentual < (disco.limite_percentual ?? 90)
-  const executor = saude?.executor
-  const executorOk = !!executor?.ultimo_sinal
-    && (executor.ha_segundos ?? 0) <= (executor.limite_segundos ?? 420)
+  // 95% até alguém lembrar de atualizar o número nos dois lugares. A conta em
+  // si mora em `saude-dados.js`, onde tem teste.
+  const discoOk = discoSaudavel(saude?.disco)
+  const executorOk = executorSaudavel(saude?.executor)
   const bundleVelho = bundleDesatualizado(VERSAO_BUNDLE, saude?.versao)
 
   // Três estados, e cada um tem um motivo de existir:
@@ -159,7 +157,7 @@ export default function App() {
   // Os chamados que o /saude diz estarem sem aviso. Vem do próprio retrato de
   // saúde, então a lista já chega filtrada pela janela de 24h — a tela não
   // recalcula nada.
-  const semAviso = saude?.chamados_sem_aviso?.chamados || []
+  const semAviso = chamadosSemAviso(saude)
 
   async function reconhecer(chamado) {
     definirReconhecendo(chamado)

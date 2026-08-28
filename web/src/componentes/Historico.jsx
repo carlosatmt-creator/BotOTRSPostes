@@ -3,8 +3,11 @@ import { api } from '../api.js'
 import {
   OPCOES_POR_PAGINA,
   carregarHistoricoInteiro,
+  classificarAviso,
   contarChamados,
+  estaOcupado,
   fatiarPagina,
+  faz,
   filtrar,
   montarCsv,
   urlDoChamado,
@@ -43,13 +46,16 @@ function Metrica({ cor, icone: Icone, rotulo, valor }) {
  * diferença importa: um traço não é problema, um selo vermelho é.
  */
 function SeloAviso({ resumo }) {
-  if (!resumo) return <span className="text-zinc-600">—</span>
+  // Quem lê o resumo é `classificarAviso`, em `historico-dados.js`, onde tem
+  // teste. Aqui fica só a tradução para selo — a parte que só se prova olhando.
+  const caso = classificarAviso(resumo)
+  if (caso === 'ausente') return <span className="text-zinc-600">—</span>
   // Nenhum sucesso: é o caso que virou alarme de saúde na v1.46.0 — chamado
   // criado e ninguém avisado. Vermelho, sem meio-termo.
-  if (resumo.falhas && !resumo.ok) {
+  if (caso === 'falhou') {
     return <Selo tom="erro" icone={X}>falhou ({resumo.falhas})</Selo>
   }
-  if (resumo.falhas) {
+  if (caso === 'parcial') {
     return (
       <Selo tom="aviso" icone={AlertTriangle}>
         {resumo.ok} ok, {resumo.falhas} falhou
@@ -82,14 +88,6 @@ function Chamado({ numero, situacao, ticketId, modelo, modeloId }) {
       {situacao && <Selo tom={situacao === 'Aberto' ? 'ok' : 'neutro'}>{situacao}</Selo>}
     </span>
   )
-}
-
-/** "há 12 min", "há 6h", "há 3 dias" — escala grosseira, de propósito. */
-function faz(iso) {
-  const minutos = (Date.now() - new Date(iso).getTime()) / 60000
-  if (minutos < 90) return `há ${Math.max(0, Math.round(minutos))} min`
-  if (minutos < 2880) return `há ${Math.round(minutos / 60)}h`
-  return `há ${Math.round(minutos / 1440)} dias`
 }
 
 export default function Historico() {
@@ -145,9 +143,9 @@ export default function Historico() {
   useEffect(() => {
     // Vale para as duas fases da espera (pedido na fila e consulta rodando):
     // parar de consultar na virada de uma para a outra deixava a tela parada
-    // achando que tinha acabado, com a consulta ainda em curso.
-    const emEspera = !!status?.pedido_pendente_em || !!status?.consulta_em_andamento
-    if (!emEspera) {
+    // achando que tinha acabado, com a consulta ainda em curso. É o MESMO
+    // predicado que trava o botão, e agora literalmente o mesmo.
+    if (!estaOcupado(status)) {
       if (tinhaPedido.current) {
         tinhaPedido.current = false
         carregar().catch(() => {})
@@ -247,8 +245,9 @@ export default function Historico() {
   // pedido na fila (até ~15s) e a consulta rodando (~1 min). Enquanto uma
   // delas valer, o botão fica travado. Considerar só a primeira era o bug:
   // o botão voltava a funcionar no meio da consulta, nada mudava na tela, e
-  // o clique seguinte gastava outra sessão inteira do OTRS.
-  const ocupado = !!pendente || rodando
+  // o clique seguinte gastava outra sessão inteira do OTRS. Ver `estaOcupado`
+  // em `historico-dados.js`, onde tem teste.
+  const ocupado = estaOcupado(status)
   const progresso = status?.consulta_progresso || null
 
   return (

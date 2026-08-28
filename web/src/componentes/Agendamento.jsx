@@ -1,46 +1,12 @@
 import { useEffect, useState } from 'react'
 import { HORARIO_PADRAO } from '../api.js'
+import { diaAnterior, distanciaDaObra } from '../agendamento-datas.js'
 import { AlertTriangle, CalendarCheck, CalendarClock, Clock, Play, Ban } from 'lucide-react'
 import { Aviso, CAMPO, DICA, Linha, MARCADOR, ROTULO, Rotulo } from '../ui.jsx'
 
 const AGORA = () => new Date()
 const brData = (d) => d.toLocaleDateString('pt-BR')
 const brDataHora = (d) => `${brData(d)} às ${d.toTimeString().slice(0, 5)}`
-
-/** Mesma regra de `descrever_distancia_da_obra` no núcleo. */
-function distanciaDaObra(dataAg, dataObra) {
-  const dia = 24 * 60 * 60 * 1000
-  const so = (s) => { const d = new Date(`${s}T00:00:00`); return d.getTime() }
-  const dias = Math.round((so(dataObra) - so(dataAg)) / dia)
-  // Data vazia ou ilegível: `dias` vira NaN e as comparações abaixo seriam
-  // todas falsas, escrevendo "D+NaN" na tela. Melhor não afirmar distância
-  // nenhuma do que afirmar um disparate.
-  if (!Number.isFinite(dias)) return 'distância indefinida'
-  if (dias > 0) return `D-${dias}`
-  if (dias === 0) return 'no mesmo dia'
-  return `D+${Math.abs(dias)}`
-}
-
-/**
- * D-1 da obra, em ISO (yyyy-mm-dd).
- *
- * Devolve `''` para data ausente ou ilegível — e isso NÃO é preciosismo: o
- * campo de data é apagável (o próprio controle do navegador tem o botão), e
- * `dataObra` vazio fazia `new Date('T00:00:00')` virar Invalid Date. O
- * `toISOString()` seguinte lançava RangeError DENTRO do efeito, sem nenhum
- * error boundary acima — a tela inteira sumia e o operador perdia o
- * formulário preenchido.
- *
- * Os componentes vêm do calendário LOCAL, e não de `toISOString()`: aquele
- * converte para UTC e, em fuso positivo, devolveria um dia a menos.
- */
-function diaAnterior(dataObraIso) {
-  const d = new Date(`${dataObraIso}T00:00:00`)
-  if (Number.isNaN(d.getTime())) return ''
-  d.setDate(d.getDate() - 1)
-  const pad = (n) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-}
 
 /**
  * Escolha de quando criar o chamado.
@@ -162,5 +128,3 @@ export default function Agendamento({
     </div>
   )
 }
-
-export { distanciaDaObra, diaAnterior }

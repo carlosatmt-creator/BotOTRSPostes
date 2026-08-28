@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../api.js'
+import { cidadesRepetidas, montarMapaCidades } from '../cidades-dados.js'
 import { AlertCircle, AlertTriangle, Building2, CheckCircle2, Plus, Save,
          X } from 'lucide-react'
 import { Aviso, Botao, CABECALHO_TABELA, CAMPO, CORPO_TABELA, Cartao,
@@ -53,32 +54,21 @@ export default function ConfigCidades() {
     definirLinhas((l) => l.map((x, j) => (j === i ? { ...x, [campo]: valor } : x)))
 
   async function salvar() {
-    const mapa = {}
     // Cidade repetida com grafia IDÊNTICA some no objeto — a segunda linha
     // sobrescreve a primeira e leva junto a regional dela, que decide a fila
     // ROT do chamado filho. O servidor recusa repetição (`validar_mapa_cidades`),
     // mas nunca chega a ver esta: o JSON já sai com uma chave só. Por isso a
-    // conferência é aqui.
-    const vistas = new Set()
-    const repetidas = []
-    for (const { cidade } of linhas) {
-      const chave = (cidade || '').trim().toLowerCase()
-      if (!chave) continue
-      if (vistas.has(chave)) repetidas.push((cidade || '').trim())
-      vistas.add(chave)
-    }
+    // conferência é aqui — em `cidades-dados.js`, onde tem teste.
+    const repetidas = cidadesRepetidas(linhas)
     if (repetidas.length) {
       definirOk(null); definirAvisos([])
-      definirErro(`Cidade repetida: ${[...new Set(repetidas)].join(', ')}. `
+      definirErro(`Cidade repetida: ${repetidas.join(', ')}. `
                   + 'Deixe uma linha por cidade — a de baixo apagaria a de cima.')
       return
     }
 
     definirErro(null); definirOk(null); definirAvisos([]); definirSalvando(true)
-    for (const { cidade, regional } of linhas) {
-      const c = (cidade || '').trim()
-      if (c) mapa[c] = (regional || '').trim()
-    }
+    const mapa = montarMapaCidades(linhas)
     try {
       const r = await api.gravarCidades(empresa, mapa)
       definirOk(`${r.cidades} cidade(s) salvas para ${empresa}.`)

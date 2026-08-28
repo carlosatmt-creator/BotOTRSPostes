@@ -1,0 +1,83 @@
+// A partição da aba Agendados em "em aberto" e "encerrados".
+//
+// Roda em Node puro, sem navegador. O que se prova aqui é a lista de status
+// aberta e a ordem dos encerrados: um status que caia da lista some das DUAS
+// seções ou aparece na errada — um agendamento pendente na gaveta de
+// encerrados é um chamado que ninguém vai criar, e ninguém vai reparar.
+import { describe, expect, it } from 'vitest'
+
+import { ABERTOS, particionarAgendamentos } from './agendados-dados.js'
+
+/** Um agendamento com o mínimo que a partição olha. */
+function ag(id, status) {
+  return { id, status, executar_em: `2026-08-${String(id).padStart(2, '0')}T07:00:00` }
+}
+
+describe('partição', () => {
+  it('põe pendente, revisão e executando em aberto', () => {
+    // São os mesmos que o núcleo chama de `AG_STATUS_ABERTOS`. Eles têm em
+    // comum uma coisa só, e é a que importa: o chamado ainda não existe.
+    const { abertos } = particionarAgendamentos([
+      ag(1, 'pendente'), ag(2, 'revisao'), ag(3, 'executando'),
+    ])
+    expect(abertos.map((a) => a.id)).toEqual([1, 2, 3])
+  })
+
+  it('põe executado, erro e cancelado nos encerrados', () => {
+    const { encerrados } = particionarAgendamentos([
+      ag(1, 'executado'), ag(2, 'erro'), ag(3, 'cancelado'),
+    ])
+    expect(encerrados.map((a) => a.id).sort()).toEqual([1, 2, 3])
+  })
+
+  it('as duas seções são complemento exata uma da outra', () => {
+    // Nenhum agendamento pode sumir da tela nem aparecer nas duas listas. Um
+    // status novo do núcleo cai nos encerrados (visível, na gaveta), nunca no
+    // vão entre as duas.
+    const lista = [
+      ag(1, 'pendente'), ag(2, 'executado'), ag(3, 'revisao'),
+      ag(4, 'erro'), ag(5, 'executando'), ag(6, 'cancelado'),
+      ag(7, 'status_que_ainda_nao_existe'),
+    ]
+    const { abertos, encerrados } = particionarAgendamentos(lista)
+
+    expect(abertos.length + encerrados.length).toBe(lista.length)
+    const ids = [...abertos, ...encerrados].map((a) => a.id).sort((x, y) => x - y)
+    expect(ids).toEqual([1, 2, 3, 4, 5, 6, 7])
+  })
+
+  it('os abertos saem na ordem em que a API mandou', () => {
+    const { abertos } = particionarAgendamentos([
+      ag(3, 'pendente'), ag(1, 'pendente'), ag(2, 'revisao'),
+    ])
+    expect(abertos.map((a) => a.id)).toEqual([3, 1, 2])
+  })
+
+  it('os encerrados saem invertidos: o que acabou de sair primeiro', () => {
+    // A gaveta pode ter semanas de histórico. O que interessa é o de cima.
+    const { encerrados } = particionarAgendamentos([
+      ag(1, 'executado'), ag(2, 'cancelado'), ag(3, 'erro'),
+    ])
+    expect(encerrados.map((a) => a.id)).toEqual([3, 2, 1])
+  })
+
+  it('não inverte a lista original no lugar', () => {
+    // O `reverse()` do JavaScript altera o array em que é chamado. Se ele
+    // pegasse a lista do estado, a tabela de abertos embaralharia sozinha a
+    // cada render — e só na tela que já tivesse um encerrado.
+    const lista = [ag(1, 'executado'), ag(2, 'pendente'), ag(3, 'erro')]
+    particionarAgendamentos(lista)
+    expect(lista.map((a) => a.id)).toEqual([1, 2, 3])
+  })
+
+  it('lista vazia dá duas listas vazias', () => {
+    expect(particionarAgendamentos([])).toEqual({ abertos: [], encerrados: [] })
+  })
+
+  it('a lista de status abertos é a que o núcleo usa', () => {
+    // Guarda de regressão explícita: `executando` NÃO pode sair daqui (o
+    // agendamento em voo tem de continuar visível na lista de cima) e nenhum
+    // status encerrado pode entrar.
+    expect([...ABERTOS].sort()).toEqual(['executando', 'pendente', 'revisao'])
+  })
+})

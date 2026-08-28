@@ -1,5 +1,6 @@
 // A camada de DADOS da aba Histórico: carga em lotes, filtro, contagem,
-// fatiamento por página e a planilha. Nada aqui desenha nada.
+// fatiamento por página, a planilha e os predicados que a tela consulta.
+// Nada aqui desenha nada.
 //
 // Vive fora do componente por um motivo prático: é a parte que dá para provar
 // com teste automatizado sem subir navegador. `Historico.jsx` fica só com a
@@ -169,4 +170,56 @@ export function urlDoChamado(numero, ticketId, modeloNumero, modeloId) {
     return modeloNumero.replace('{numero}', encodeURIComponent(n))
   }
   return null
+}
+
+/**
+ * A consulta de status está em andamento?
+ *
+ * A espera tem DUAS fases e o operador não precisa saber a diferença: o pedido
+ * na fila (`pedido_pendente_em`, até ~15s) e a consulta rodando
+ * (`consulta_em_andamento`, 45-63s medidos em produção). Enquanto uma delas
+ * valer, o botão fica travado e a tela segue sondando.
+ *
+ * Considerar só a primeira foi bug real: o botão reabilitava no meio da
+ * consulta, nada mudava na tela, o operador clicava de novo — e cada clique
+ * custava uma sessão inteira do OTRS. Seis cliques em 25 minutos nos logs.
+ *
+ * É o MESMO predicado nos dois lugares da tela (o laço de sondagem e o botão);
+ * eram duas expressões separadas, e separadas elas podiam divergir — bastava
+ * alguém consertar uma.
+ */
+export function estaOcupado(status) {
+  return !!status?.pedido_pendente_em || !!status?.consulta_em_andamento
+}
+
+/**
+ * Como a coluna "Avisado?" deve ler o resumo de notificações daquele chamado.
+ *
+ *   'ausente' — não foi pedido aviso. Vira um traço, NÃO um selo: um traço não
+ *               é problema, um selo vermelho é, e confundir os dois faz o
+ *               operador caçar falha onde não houve envio nenhum.
+ *   'falhou'  — nenhum sucesso. É o caso que virou alarme de saúde na v1.46.0:
+ *               chamado criado e ninguém avisado. Vermelho, sem meio-termo.
+ *   'parcial' — alguém recebeu, alguém não.
+ *   'ok'      — todos receberam.
+ */
+export function classificarAviso(resumo) {
+  if (!resumo) return 'ausente'
+  if (resumo.falhas && !resumo.ok) return 'falhou'
+  if (resumo.falhas) return 'parcial'
+  return 'ok'
+}
+
+/**
+ * "há 12 min", "há 6h", "há 3 dias" — escala grosseira, de propósito.
+ *
+ * Acompanha o "Status verificado no OTRS em…". A precisão não ajudaria: o que
+ * o operador decide com isso é se vale pedir uma atualização, e para essa
+ * decisão "há 6h" e "há 6h13" são a mesma informação.
+ */
+export function faz(iso) {
+  const minutos = (Date.now() - new Date(iso).getTime()) / 60000
+  if (minutos < 90) return `há ${Math.max(0, Math.round(minutos))} min`
+  if (minutos < 2880) return `há ${Math.round(minutos / 60)}h`
+  return `há ${Math.round(minutos / 1440)} dias`
 }
