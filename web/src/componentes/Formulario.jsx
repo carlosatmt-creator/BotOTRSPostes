@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api.js'
-import { assuntoSugerido, montarChamado } from '../formulario-dados.js'
+import { assuntoSugerido, dataDoChamado, montarChamado } from '../formulario-dados.js'
 import PainelExecucao from './PainelExecucao.jsx'
 import Agendamento from './Agendamento.jsx'
 import { TIPO_TROCA_POSTES, perfilDoTipo, validarDetalhado } from '../tipos-servico.js'
@@ -83,14 +83,19 @@ export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }
   // a anterior mandaria o chamado para a fila errada.
   useEffect(() => { definirCidade('') }, [empresa])
 
+  // A data que vale para o chamado, resolvida UMA vez e usada pelo assunto e
+  // pelo corpo. Se cada um resolvesse a sua, o assunto poderia mostrar uma data
+  // e o `data_obra` levar outra.
+  const dataObraEfetiva = dataDoChamado(dataObra, hoje())
+
   // O assunto tem um padrão, mas para de ser sugerido assim que o operador
   // digita o dele — sobrescrever o que a pessoa escreveu é pior que não ajudar.
   // Que TEXTO sugerir é regra de negócio e mora em `formulario-dados.js`. O
   // que fica aqui é a decisão de APLICAR: estado de interação, não regra.
   useEffect(() => {
     if (assuntoTocado) return
-    definirAssunto(assuntoSugerido({ perfil, cidade, dataObra, origem }))
-  }, [cidade, dataObra, origem, assuntoTocado, perfil])
+    definirAssunto(assuntoSugerido({ perfil, cidade, dataObra: dataObraEfetiva, origem }))
+  }, [cidade, dataObraEfetiva, origem, assuntoTocado, perfil])
 
   // O horário é texto livre ("7 as 16h", "manhã"). Mostrar o que a API
   // entendeu evita a surpresa de agendar para uma hora que não era a esperada.
@@ -160,7 +165,7 @@ export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }
 
     definirErros([]); definirSalvando(true)
     const dados = montarChamado({
-      perfil, empresa, cidade, tipoServico, dataObra, assunto, localizacao, texto,
+      perfil, empresa, cidade, tipoServico, dataObra: dataObraEfetiva, assunto, localizacao, texto,
       horario, qtdPostes, qtdNaoInformada, enviarWhats, arquivos,
     })
     try {

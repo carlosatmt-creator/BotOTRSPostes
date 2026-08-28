@@ -9,7 +9,7 @@
 // partir da mesma expressão que está sendo testada.
 import { describe, expect, it } from 'vitest'
 
-import { assuntoSugerido, montarChamado } from './formulario-dados.js'
+import { assuntoSugerido, dataDoChamado, montarChamado } from './formulario-dados.js'
 import {
   TIPO_MUTIRAO, TIPO_NOTIFICACAO, TIPO_TROCA_POSTES, perfilDoTipo,
 } from './tipos-servico.js'
@@ -26,7 +26,7 @@ const CHEIO = {
   cidade: 'Patos de Minas',
   tipoServico: TIPO_TROCA_POSTES,
   dataObra: '2026-08-20',
-  assunto: 'Troca de postes 20/08/2026 - Patos de Minas',
+  assunto: 'Troca de Postes 20/08/2026 - Patos de Minas',
   localizacao: 'https://maps.google.com/?q=-18,-46',
   texto: 'Detalhes',
   horario: '08:00 às 17:00',
@@ -51,7 +51,7 @@ describe('assuntoSugerido', () => {
   it('vindo do grupo de WhatsApp, sugere o assunto padrão', () => {
     expect(assuntoSugerido({
       perfil: TROCA, cidade: 'Patos de Minas', dataObra: '2026-08-20', origem: 'whatsapp',
-    })).toBe('Troca de postes 20/08/2026 - Patos de Minas')
+    })).toBe('Troca de Postes 20/08/2026 - Patos de Minas')
   })
 
   it('vindo de e-mail, NÃO sugere nada', () => {
@@ -90,15 +90,51 @@ describe('assuntoSugerido', () => {
     expect(nao).not.toBe(mut)
   })
 
+  it('o tipo COM origem também usa o rótulo do perfil, não um texto fixo', () => {
+    // Até a v1.50.1 este ramo tinha o texto escrito à mão, com "postes" em
+    // minúscula, enquanto o rótulo do MESMO tipo começa com maiúscula. Comparar
+    // com `TROCA.rotulo` (e não só com a string pronta) é o que impede o literal
+    // de voltar: se alguém reescrever o molde à mão, o rótulo e o assunto
+    // divergem de novo e este teste cai.
+    const assunto = assuntoSugerido({
+      perfil: TROCA, cidade: 'Uberaba', dataObra: '2026-12-03', origem: 'whatsapp',
+    })
+    expect(assunto).toBe(`${TROCA.rotulo} 03/12/2026 - Uberaba`)
+    expect(assunto.startsWith(TROCA.rotulo)).toBe(true)
+  })
+
   it('escreve a data no formato brasileiro, não em ISO', () => {
     // O assunto é lido por gente, na fila do OTRS. Dia e mês são diferentes
     // entre si de propósito: com 08/08 a inversão passaria despercebida.
     expect(assuntoSugerido({
       perfil: TROCA, cidade: 'Uberaba', dataObra: '2026-12-03', origem: 'whatsapp',
-    })).toBe('Troca de postes 03/12/2026 - Uberaba')
+    })).toBe('Troca de Postes 03/12/2026 - Uberaba')
     expect(assuntoSugerido({
       perfil: MUTIRAO, cidade: 'Uberaba', dataObra: '2026-12-03', origem: 'whatsapp',
     })).toBe('Mutirão 03/12/2026 - Uberaba')
+  })
+})
+
+describe('dataDoChamado', () => {
+  it('com a data preenchida, é ela que vale', () => {
+    expect(dataDoChamado('2026-12-03', '2026-08-28')).toBe('2026-12-03')
+  })
+
+  it('com a data apagada, repõe a de hoje', () => {
+    // O campo não é `required` e `validarDetalhado` não o cobra: dá para apagar
+    // e enviar. Sem esta regra o chamado nascia com "Troca de Postes  - Patos
+    // de Minas" no assunto — sem data, com espaço duplo — e `data_obra` vazio.
+    expect(dataDoChamado('', '2026-08-28')).toBe('2026-08-28')
+  })
+
+  it('a data reposta chega ao assunto E ao corpo', () => {
+    // As duas contas leem a MESMA data resolvida. Se cada uma resolvesse a sua,
+    // o assunto mostraria um dia e o `data_obra` levaria outro.
+    const data = dataDoChamado('', '2026-08-28')
+    expect(assuntoSugerido({
+      perfil: TROCA, cidade: 'Uberaba', dataObra: data, origem: 'whatsapp',
+    })).toBe('Troca de Postes 28/08/2026 - Uberaba')
+    expect(montarChamado({ ...CHEIO, dataObra: data }).data_obra).toBe('2026-08-28')
   })
 })
 
@@ -119,12 +155,12 @@ describe('montarChamado', () => {
     // quebra de linha e o recuo que o operador colou são conteúdo.
     const d = montarChamado({
       ...CHEIO,
-      assunto: '  Troca de postes 20/08/2026 - Patos  ',
+      assunto: '  Troca de Postes 20/08/2026 - Patos  ',
       localizacao: '  https://maps.google.com/?q=-18,-46  ',
       texto: '\nPoste na esquina.\n  Recuado.\n',
     })
 
-    expect(d.assunto).toBe('Troca de postes 20/08/2026 - Patos')
+    expect(d.assunto).toBe('Troca de Postes 20/08/2026 - Patos')
     expect(d.localizacao).toBe('https://maps.google.com/?q=-18,-46')
     expect(d.texto).toBe('\nPoste na esquina.\n  Recuado.\n')
   })

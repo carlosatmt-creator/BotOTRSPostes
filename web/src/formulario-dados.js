@@ -18,6 +18,24 @@
 const paraBR = (iso) => iso.split('-').reverse().join('/')
 
 /**
+ * A data que o chamado leva, dada a do campo e a de hoje.
+ *
+ * O campo da obra é um `<input type="date">` sem `required`, e `validarDetalhado`
+ * não o cobra: dá para apagá-lo e enviar. Vazio ele não some do chamado — ele
+ * vira nada no meio do assunto ("Troca de Postes  - Patos de Minas", sem data e
+ * com espaço duplo) e um `data_obra` vazio no corpo. Justamente a data pela qual
+ * a equipe reconhece o chamado na fila.
+ *
+ * Repor HOJE, e não recusar o envio, porque a data quase sempre é mesmo a de
+ * hoje — é assim que o campo nasce. Recusar cobraria do operador digitar o que
+ * o formulário já supunha.
+ *
+ * Recebe o hoje de FORA em vez de ler o relógio: assim a regra se prova sem
+ * depender do dia em que o teste roda.
+ */
+export const dataDoChamado = (dataObra, hoje) => dataObra || hoje
+
+/**
  * O assunto que a tela sugere sozinha, a partir do que já foi escolhido.
  *
  * Devolve o TEXTO, e só. Quem decide APLICAR é o componente: ele para de
@@ -37,13 +55,18 @@ const paraBR = (iso) => iso.split('-').reverse().join('/')
  *   assunto do PRÓPRIO e-mail — que é o que a equipe reconhece na fila e o
  *   que amarra o chamado à conversa. Sugerir ali atrapalharia: seria texto
  *   para apagar antes de colar.
+ *
+ * O assunto é montado UMA vez, com `perfil.rotulo`, e nenhum texto fixo. Até a
+ * v1.50.1 havia dois ramos com o mesmo molde, e o do WhatsApp escrevia "Troca
+ * de postes" com p minúsculo enquanto o rótulo do MESMO tipo era "Troca de
+ * Postes": os chamados nasciam com uma convenção ou outra conforme o caminho
+ * (nos logs, 14 de um jeito e 6 do outro). Por isso os guardas decidem se
+ * sugerem, e o molde existe só uma vez — dois iguais voltam a divergir.
  */
 export function assuntoSugerido({ perfil, cidade, dataObra, origem }) {
   if (!cidade) return ''
-  if (!perfil.temOrigem) return `${perfil.rotulo} ${paraBR(dataObra)} - ${cidade}`
-  return origem === 'whatsapp'
-    ? `Troca de postes ${paraBR(dataObra)} - ${cidade}`
-    : ''
+  if (perfil.temOrigem && origem !== 'whatsapp') return ''
+  return `${perfil.rotulo} ${paraBR(dataObra)} - ${cidade}`
 }
 
 /**
