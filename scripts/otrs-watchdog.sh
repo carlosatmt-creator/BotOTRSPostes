@@ -1,5 +1,5 @@
 #!/bin/sh
-# Watchdog dos quatro containers do BotOTRSPostes.
+# Watchdog dos containers do BotOTRSPostes e do que ele depende para avisar.
 #
 # ONDE ELE MORA, E POR QUE NAO E AQUI
 # No servidor este arquivo NAO fica junto do resto do codigo: ele vive em
@@ -59,7 +59,18 @@ set -u
 # avisar ninguem" e uma das seis causas de 503 em core/saude.py justamente
 # porque esse silencio custa caro; vigiar o OTRS e nao vigiar o canal de aviso
 # deixava a corrente inteira valendo pelo elo mais fraco.
-ALVOS="otrs_api otrs_web otrs_executor otrs_backup evolution-go-postgres evolution-go"
+#
+# O `uptime-kuma` vem PRIMEIRO, e pelo mesmo raciocinio levado ao limite. Ele
+# nao faz parte do sistema: ele e quem CONTA que o sistema caiu -- foi o alerta
+# dele, as 6:41, que revelou a queda de 16/08. Fora da lista, uma segunda queda
+# de energia poderia deixa-lo para tras exatamente como deixou os quatro do
+# OTRS, e ai o silencio nao seria "nada quebrou", seria "ninguem mais avisa".
+# E a unica falha deste box que se esconde sozinha.
+#
+# Primeiro na ordem porque o laco inicia um por vez e o `docker start` bloqueia:
+# subindo o monitor antes dos monitorados, a propria recuperacao fica visivel
+# no Kuma em vez de acontecer as cegas.
+ALVOS="uptime-kuma otrs_api otrs_web otrs_executor otrs_backup evolution-go-postgres evolution-go"
 INTERVALO=60
 # O dockerd levou 5 minutos para assentar depois da queda de energia. Sem esta
 # carencia o primeiro `docker start` cairia justamente no laco de limpeza de
