@@ -1,12 +1,10 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api.js'
+import { NUMERICOS, montarParametros } from '../parametros-dados.js'
 import { AlertCircle, CheckCircle2, Hourglass, KeyRound, Lock, Save,
          ShieldAlert } from 'lucide-react'
 import { Aviso, Botao, CAMPO, CaixaDeMarcar, Cartao, DICA, Linha, Rotulo,
          Vazio } from '../ui.jsx'
-
-const NUMERICOS = ['TIMEOUT_PADRAO', 'TIMEOUT_LOGIN', 'TIMEOUT_NAVEGACAO',
-                   'NUMERO_TENTATIVAS', 'DELAY_ENTRE_TENTATIVAS']
 
 export default function ConfigParametros({ senhaEmTextoPuro, aoProteger }) {
   const [config, definirConfig] = useState(null)
@@ -23,17 +21,7 @@ export default function ConfigParametros({ senhaEmTextoPuro, aoProteger }) {
 
   async function salvar() {
     definirErro(null); definirOk(null); definirSalvando(true)
-    const enviar = {}
-    for (const chave of ['USUARIO', 'URL_SISTEMA', ...NUMERICOS]) {
-      if (config[chave] !== undefined && config[chave] !== null && config[chave] !== '') {
-        enviar[chave] = NUMERICOS.includes(chave) ? Number(config[chave]) : config[chave]
-      }
-    }
-    enviar.MODO_HEADLESS = !!config.MODO_HEADLESS
-    // Senha em branco significa MANTER, como sempre foi no painel: mandar
-    // vazio apagaria a credencial e o robô ficaria sem login na próxima
-    // execução — erro que só apareceria longe daqui.
-    if (senhaOtrs.trim()) enviar.SENHA = senhaOtrs
+    const enviar = montarParametros(config, senhaOtrs)
 
     try {
       const r = await api.gravarConfig(enviar)

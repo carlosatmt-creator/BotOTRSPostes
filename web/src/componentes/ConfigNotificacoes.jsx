@@ -5,6 +5,7 @@ import { AlertCircle, Building2, CheckCircle2, ClipboardList, Info, Map,
 import { Aviso, Botao, BotaoRemover, CAMPO, CaixaDeMarcar, Cartao, DICA,
          LINHA_TABELA, Linha, MARCADOR, Rotulo, TD, TabelaEditavel,
          Vazio } from '../ui.jsx'
+import { montarNotificacoes } from '../notificacoes-dados.js'
 
 /**
  * Opção para um valor guardado que não está mais entre as escolhas.
@@ -70,28 +71,10 @@ export default function ConfigNotificacoes() {
     return { regionais: faltando, cidades: new Set(descobertas.map(([c]) => c)).size }
   }, [notif, regionais, porEmpresa])
 
-  function montar() {
-    const mapaSup = {}
-    for (const s of supervisores) {
-      const nome = s.nome.trim()
-      if (nome) mapaSup[nome] = { numero: s.numero.trim(), ativo: !!s.ativo }
-    }
-    const porCidade = {}
-    for (const e of excecoes) {
-      if (e.cidade && e.supervisor) porCidade[e.cidade] = e.supervisor
-    }
-    const porRegional = {}
-    for (const [reg, sup] of Object.entries(notif.por_regional || {})) {
-      if (sup) porRegional[reg] = sup
-    }
-    return {
-      enviar_supervisor: !!notif.enviar_supervisor,
-      supervisores: mapaSup,
-      por_regional: porRegional,
-      por_cidade: porCidade,
-      copia_fixa: notif.copia_fixa || { ativo: false, nome: 'Cópia fixa', numero: '' },
-    }
-  }
+  // A montagem mora em `notificacoes-dados.js`, onde tem teste: ela decide QUEM
+  // recebe WhatsApp, e um `ativo` invertido ou uma regional filtrada por engano
+  // não aparecem na tela — o efeito é supervisor não avisado de uma obra.
+  const montar = () => montarNotificacoes(notif, supervisores, excecoes)
 
   async function salvar() {
     definirErro(null); definirOk(null); definirSalvando(true)
