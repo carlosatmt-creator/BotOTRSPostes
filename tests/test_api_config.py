@@ -399,17 +399,44 @@ def test_gravar_cidades_exige_a_senha_do_painel(cliente, core):
     assert core.CIDADES_POR_EMPRESA["OnNet"] == antes
 
 
-def test_avisa_sobre_regional_sem_fila_mas_grava(cliente):
-    """Regional sem fila ROT é aviso, não erro.
+def test_avisa_sobre_regional_sem_fila_mas_grava(cliente, core, tmp_path):
+    """Regional sem fila ROT é aviso, não erro — e a gravação acontece MESMO ASSIM.
 
     O dado existente já pode estar assim (foi o caso de "São Paulo"), e recusar
     tudo impediria de corrigir o resto. Mas quem chamou precisa saber: chamado
-    dessas cidades falha depois de criar o pai.
+    dessas cidades **falha antes de criar qualquer coisa no OTRS**. Não é só
+    detalhe de redação — o docstring daqui dizia "falha depois de criar o pai",
+    que era verdade até a fila do filho ser conferida junto com a da empresa,
+    antes do `#submitRichText` (ver
+    `test_a_fila_do_filho_e_conferida_ANTES_de_criar_o_pai`, em test_robo.py).
+    Pai órfão era exatamente o que aquela mudança eliminou.
+
+    O nome do teste promete duas coisas e a versão anterior só conferia uma:
+    que a palavra "Regional Fantasma" aparecia em algum aviso. Nada exigia que
+    a lista tivesse sido GRAVADA — a rota podia devolver 200, avisar bonito e
+    descartar o mapa, e o teste seguiria verde. Nem que o aviso dissesse do QUE
+    se trata, nem que a regional que TEM fila ficasse de fora dele.
     """
-    r = cliente.put("/cidades/OnNet", json={"Patos de Minas": "Alto Paranaíba",
-                                            "Cidade X": "Regional Fantasma"})
+    novo_mapa = {"Patos de Minas": "Alto Paranaíba", "Cidade X": "Regional Fantasma"}
+    r = cliente.put("/cidades/OnNet", json=novo_mapa)
     assert r.status_code == 200
-    assert any("Regional Fantasma" in a for a in r.json()["avisos"])
+
+    avisos = r.json()["avisos"]
+    assert any("Regional Fantasma" in a and "fila ROT" in a for a in avisos), (
+        f"o aviso precisa nomear a regional E o motivo; veio: {avisos}"
+    )
+    assert not any("Alto Paranaíba" in a for a in avisos), (
+        "regional COM fila ROT mapeada não pode entrar no aviso: avisar sobre "
+        "todas é o mesmo que não avisar sobre nenhuma"
+    )
+
+    # A metade "mas grava", que não tinha asserção nenhuma. Tem que valer nos
+    # dois lugares: no mapa em memória (é dele que o formulário se serve) e no
+    # cidades.json (é dele que o processo se serve ao reiniciar).
+    assert core.CIDADES_POR_EMPRESA["OnNet"] == novo_mapa
+    do_disco = json.loads((tmp_path / "cidades.json").read_text(encoding="utf-8"))
+    assert do_disco["OnNet"] == novo_mapa
+    assert "Sempre" in do_disco, "gravar uma empresa não pode apagar as outras"
 
 
 # --------------------------------------------------------------------------

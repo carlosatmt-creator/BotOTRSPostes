@@ -11,6 +11,7 @@ from datetime import datetime
 
 import pytest
 
+from core.banco import classificar_estado_otrs
 from core.config import FUSO_BRASIL
 
 
@@ -89,16 +90,207 @@ def com_chamados(core):
     return core
 
 
+# ==========================================================================
+# `classificar_estado_otrs` — o texto do OTRS vira Aberto/Fechado/Desconhecido
+# ==========================================================================
+# Ficou sem teste NENHUM até aqui, e é ela que decide se um chamado continua
+# sendo consultado: `numeros_para_verificar()` pula o que já consta "Fechado".
+#
+# Os dois erros não custam o mesmo. Classificar um chamado ABERTO como fechado é
+# o desfecho caro e CALADO — ele some da fila de verificação e ninguém percebe.
+# Classificar um fechado como aberto só gasta um carregamento de página a mais.
+# Por isso a regra é conservadora: só o que claramente encerra vira "Fechado", e
+# qualquer outra coisa (inclusive estado customizado que este código nunca viu)
+# fica "Aberto".
+#
+# CÓPIA da tupla de `core/banco.py`. Não é para reimplementar a regra — é para
+# os testes abaixo poderem PROVAR que os casos que escolheram discriminam de
+# fato entre `startswith` e `in`. Se a tupla de produção mudar e esta ficar para
+# trás, são as próprias asserções-guarda que acusam.
+ENCERRADOS_NA_REGRA = ("fechado", "closed", "mesclado", "merged",
+                       "removido", "removed", "cancelad")
+
+
+@pytest.mark.parametrize("texto", [None, "", "   ", "\t\n"])
+def test_estado_ausente_vira_desconhecido_e_nao_aberto_nem_fechado(texto):
+    """Sem texto não se sabe nada — e há um terceiro valor exatamente para isso.
+
+    "Fechado" tiraria da fila de verificação um chamado cuja leitura FALHOU, que
+    é o desfecho caro. "Aberto" seria uma afirmação que o OTRS não fez. Só
+    "Desconhecido" diz a verdade, e como não é "Fechado" o chamado segue sendo
+    consultado na próxima rodada.
+    """
+    assert classificar_estado_otrs(texto) == "Desconhecido"
+
+
+# Estados reais do Znuny, nas duas línguas: a instalação pode estar em qualquer
+# uma, e o robô lê o selo exatamente como ele aparece na tela.
+ENCERRADOS_REAIS = [
+    "fechado com êxito",
+    "fechado sem êxito",
+    "mesclado",
+    "removido",
+    "cancelado",
+    # A tupla traz "cancelad" truncado de propósito: o gênero acompanha o
+    # substantivo que o instalador escolheu ("solicitação cancelada").
+    "cancelada",
+    "closed successful",
+    "closed unsuccessful",
+    "merged",
+    "removed",
+]
+
+
+@pytest.mark.parametrize("texto", ENCERRADOS_REAIS)
+def test_estado_que_encerra_o_chamado_vira_fechado(texto):
+    assert classificar_estado_otrs(texto) == "Fechado"
+
+
+@pytest.mark.parametrize("texto", (
+    [t.upper() for t in ENCERRADOS_REAIS]
+    + [f"  {t}  " for t in ENCERRADOS_REAIS]
+    + ["\tFechado Com Êxito\n", "Closed Successful"]
+))
+def test_caixa_e_espaco_em_volta_nao_mudam_a_classificacao(texto):
+    """O selo vem com a capitalização da instalação e espaço em volta do texto.
+
+    Tirar o `.strip()` ou o `.lower()` faria TODO chamado encerrado voltar a
+    ser consultado para sempre — o erro barato, mas em cima de todo o histórico.
+    """
+    assert classificar_estado_otrs(texto) == "Fechado"
+
+
+@pytest.mark.parametrize("texto", [
+    "novo", "aberto", "em atendimento",
+    "pendente lembrete", "pendente fechamento automático",
+    "new", "open", "pending reminder", "pending auto close+",
+])
+def test_estado_que_nao_encerra_continua_aberto(texto):
+    assert classificar_estado_otrs(texto) == "Aberto"
+
+
+@pytest.mark.parametrize("texto", [
+    "Em análise pelo jurídico",
+    "Aguardando material",
+    "Escalado para o N2",
+])
+def test_estado_customizado_desconhecido_cai_no_padrao_aberto(texto):
+    """A lista de estados do Znuny é configurável POR INSTALAÇÃO.
+
+    É a razão de o padrão ser "Aberto" e não "Fechado": um estado que este
+    código nunca viu tem que continuar aparecendo na tela do que precisa de
+    atenção, não sumir dela.
+    """
+    assert classificar_estado_otrs(texto) == "Aberto"
+
+
+# O caso que fixa a DECISÃO DE DESENHO: a palavra de encerramento aparece no
+# texto, mas não no começo dele. `startswith` diz Aberto; `in` diria Fechado —
+# e Fechado aqui é o erro caro e calado.
+@pytest.mark.parametrize("texto", [
+    "aguardando ser fechado pelo cliente",
+    "não cancelado",
+    "reaberto depois de fechado",
+    "waiting to be closed",
+])
+def test_palavra_de_encerramento_no_MEIO_do_texto_nao_fecha_o_chamado(texto):
+    """`startswith`, não `in`: o estado precisa COMEÇAR pela palavra que encerra.
+
+    Um estado customizado que apenas MENCIONA o encerramento ("aguardando ser
+    fechado pelo cliente") descreve um chamado que continua aberto. Sob a regra
+    do `in` ele seria marcado Fechado, sairia de `numeros_para_verificar()` e
+    nunca mais seria consultado — sem erro, sem log, sem ninguém notar.
+    """
+    assert classificar_estado_otrs(texto) == "Aberto", (
+        f"'{texto}' não começa por palavra de encerramento; classificá-lo como "
+        "Fechado tira o chamado da fila de verificação em silêncio"
+    )
+    # Guarda: se o texto escolhido não contivesse nenhuma palavra da regra,
+    # trocar `startswith` por `in` não mudaria nada e o caso acima não estaria
+    # fixando decisão de desenho nenhuma — seria um teste decorativo.
+    assert any(p in texto.lower() for p in ENCERRADOS_NA_REGRA), (
+        f"caso mal escolhido: '{texto}' não contém palavra de encerramento, "
+        "então não distingue `startswith` de `in`"
+    )
+
+
+def test_a_regra_e_prefixo_e_nao_igualdade_porque_o_znuny_qualifica_o_estado():
+    """Igualdade exata não serviria: o Znuny acrescenta o desfecho ao estado.
+
+    "fechado com êxito" é o estado mais comum de um chamado encerrado de
+    verdade, e não é igual a "fechado". Trocar `startswith` por `==` deixaria
+    todo o histórico encerrado sendo reconsultado para sempre — o erro barato
+    dos dois, mas exatamente o que a tupla de PREFIXOS existe para evitar.
+    """
+    qualificados = ["fechado com êxito", "fechado sem êxito",
+                    "closed successful", "closed unsuccessful", "cancelada"]
+    for texto in qualificados:
+        assert classificar_estado_otrs(texto) == "Fechado"
+    # Guarda: nenhum deles é IGUAL a um item da tupla, senão a igualdade
+    # decidiria o mesmo que o prefixo e o teste não provaria nada.
+    assert not any(t in ENCERRADOS_NA_REGRA for t in qualificados), (
+        "casos mal escolhidos: sob `==` estes textos decidiriam igual"
+    )
+
+
+def test_so_o_que_e_classificado_como_fechado_sai_da_fila_de_verificacao(core, com_chamados):
+    """O efeito da classificação medido onde ele custa: a fila do que consultar.
+
+    É o elo que torna a classificação errada CARA. Os três chamados passam por
+    `atualizar_status_no_historico`, e só o que encerrou de verdade some da
+    lista — o que apenas menciona "fechado" e o que não pôde ser lido continuam
+    sendo perguntados ao OTRS.
+    """
+    core.atualizar_status_no_historico({
+        "2026080100001": "fechado com êxito",                     # encerrou mesmo
+        "2026080100002": "aguardando ser fechado pelo cliente",   # só menciona
+        "2026080100003": "",                                      # leitura falhou
+    })
+
+    assert core.numeros_para_verificar() == ["2026080100002", "2026080100003"], (
+        "chamado que não encerrou não pode sair da fila de verificação"
+    )
+
+
 # --------------------------------------------------------------------------
 # Quando roda
 # --------------------------------------------------------------------------
 def test_consulta_e_grava_o_resultado(core, com_chamados, robo_consulta, executor_mod):
+    """Cada chamado recebe O SEU estado — texto cru e classificação — e a fila encolhe.
+
+    Os estados são DIFERENTES entre si de propósito. Com o padrão do dublê
+    ("fechado com êxito" para todo mundo) a versão anterior deste teste passaria
+    igual se o código gravasse "Fechado" fixo, ignorando o que o OTRS respondeu;
+    e como só olhava `status_pai`, também passaria se o ramo que atualiza o
+    FILHO sumisse — e o filho é metade dos chamados que o robô abre.
+    """
+    robo_consulta.estados = {
+        "2026080100001": "fechado com êxito",        # pai de A: encerrou
+        "2026080100002": "pendente lembrete",        # filho de A: segue aberto
+        "2026080100003": "Em análise pelo jurídico",  # pai de B: estado customizado
+    }
+
     lidos = executor_mod._ciclo_status(config=None)
     assert lidos == 3, "dois pais e um filho"
 
     registros = core.listar_chamados_historico()
-    assert all(r["status_pai"] == "Fechado" for r in registros)
+    assert len(registros) == 2, "sem isto o `all()` abaixo passaria no vazio"
+    por_pai = {r["chamado_pai"]: r for r in registros}
+
+    a = por_pai["2026080100001"]
+    assert (a["status_pai"], a["estado_pai"]) == ("Fechado", "fechado com êxito")
+    assert (a["status_filho"], a["estado_filho"]) == ("Aberto", "pendente lembrete"), \
+        "o estado do FILHO precisa ser gravado no registro dele, não o do pai"
+
+    b = por_pai["2026080100003"]
+    assert (b["status_pai"], b["estado_pai"]) == ("Aberto", "Em análise pelo jurídico"), \
+        "estado customizado desconhecido conta como aberto, e o texto cru fica visível"
+    assert b["status_filho"] is None, "o registro B não tem filho para ter estado"
+
     assert core.verificacao_mais_recente() is not None
+    assert all(r["status_verificado_em"] for r in registros), "todo registro lido é carimbado"
+    assert core.numeros_para_verificar() == ["2026080100002", "2026080100003"], \
+        "só o que encerrou de verdade deixa de ser consultado"
 
 
 def test_sem_limite_o_historico_vem_inteiro(core, com_chamados):

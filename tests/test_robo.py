@@ -69,10 +69,43 @@ def test_criar_driver_respeita_timeout_configurado(core, monkeypatch, tmp_path):
     assert ("script", 45) in driver.chamadas
 
 
-def test_timeouts_de_protocolo_sao_editaveis_pelo_painel(core):
-    """Mesma lista fechada que já vale para TIMEOUT_PADRAO e companhia."""
-    assert core.CHAVES_EDITAVEIS_PAINEL["TIMEOUT_PAGE_LOAD"] == "inteiro"
-    assert core.CHAVES_EDITAVEIS_PAINEL["TIMEOUT_SCRIPT"] == "inteiro"
+def test_timeouts_de_protocolo_sao_editaveis_pelo_painel(core, monkeypatch):
+    """A lista fechada é a ÚNICA porta do painel para estes dois timeouts.
+
+    Não é redundante com os dois testes acima, ainda que pareça: eles chegam ao
+    valor por `config.set()`, que escreve direto e **não passa pela lista**.
+    Tirar as duas chaves de `CHAVES_EDITAVEIS_PAINEL` deixaria os dois VERDES e
+    o painel sem conseguir editar o teto de protocolo — `PUT /config` responde
+    422 "não é uma configuração editável pelo painel", e a brecha de
+    `driver.get()` sem prazo volta a ser inajustável em produção sem editar o
+    `.env` na mão dentro do container.
+
+    Mas afirmar que a chave existe no dicionário, e com o valor "inteiro",
+    provava pouco: era a lista falando sobre si mesma. Aqui o valor entra pela
+    porta do painel (`validar_config_painel`, que é quem transforma "inteiro"
+    em regra: recusa vazio, texto e zero) e o teste segue até o driver, que é
+    onde o número finalmente vale alguma coisa.
+    """
+    driver = _driver_dublado(monkeypatch)
+    pedido = {"TIMEOUT_PAGE_LOAD": "90", "TIMEOUT_SCRIPT": "25"}
+
+    assert core.validar_config_painel(pedido) == [], (
+        "o painel deixou de aceitar os timeouts de protocolo — provavelmente "
+        "saíram de CHAVES_EDITAVEIS_PAINEL"
+    )
+    # E "inteiro" tem que ser mesmo "inteiro": um teto de protocolo em branco,
+    # zero ou "30s" só apareceria como robô travado no meio de uma execução.
+    for ruim in ({"TIMEOUT_PAGE_LOAD": "0"}, {"TIMEOUT_PAGE_LOAD": "30s"},
+                 {"TIMEOUT_SCRIPT": ""}, {"TIMEOUT_SCRIPT": "-5"}):
+        assert core.validar_config_painel(ruim), f"o painel aceitou {ruim}"
+
+    config = core.ConfigManager()
+    for chave, valor in pedido.items():
+        config.set(chave, valor)
+    robo_mod.OTRSRobot(config)._criar_driver(headless=True)
+
+    assert ("page_load", 90) in driver.chamadas
+    assert ("script", 25) in driver.chamadas
 
 
 # --------------------------------------------------------------------------
