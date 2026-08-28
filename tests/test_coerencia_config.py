@@ -411,7 +411,14 @@ def test_o_tipo_de_cada_chave_editavel_casa_com_o_do_modelo():
 # mesmo servidor e entrou na lista porque a mesma queda o derrubou por 27h — em
 # 17/08 o executor criou o chamado 2026081762000291 e o aviso de WhatsApp não
 # saiu. Por isso a lista abaixo, e não uma igualdade entre os dois conjuntos.
-ALVOS_DE_FORA_DO_COMPOSE = {"evolution-go", "evolution-go-postgres"}
+#
+# O `uptime-kuma` é app do ZimaOS, fora do nosso compose, e entrou na vigilância
+# em 28/08 por um motivo diferente dos outros: ele não faz parte do sistema, ele
+# é quem CONTA que o sistema caiu. Se uma queda o deixasse para trás como deixou
+# os quatro do OTRS, o silêncio deixaria de significar "nada quebrou" e passaria
+# a significar "ninguém mais avisa" — a única falha deste box que se esconde
+# sozinha.
+ALVOS_DE_FORA_DO_COMPOSE = {"evolution-go", "evolution-go-postgres", "uptime-kuma"}
 
 # O watchdog não pode se vigiar: ele é quem estaria parado. Quem o levanta é o
 # `restart: unless-stopped` dele — que funciona, porque foi o que trouxe de
