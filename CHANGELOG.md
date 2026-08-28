@@ -5,22 +5,6 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
-## [Não lançado] — 2026-08-27 — o chamado que saía errado em silêncio
-
-### Corrigido
-- **Campo ambíguo fazia o chamado nascer com o valor escolhido pela POSIÇÃO no dropdown.** Das três regras de casamento do `_JS_SELECIONAR_OPTION`, só a terceira ("texto contido") pode casar com mais de uma opção — e aí ela ficava com `parciais[0]`, a primeira da lista. O `CONTRATO_BUSCA` é `"dso"`, um pedaço de palavra: nunca será texto exato, então o contrato **sempre** depende dessa regra. Hoje há um contrato só com "dso" no nome e tudo funciona; no dia em que o OTRS ganhar o segundo, o chamado passaria a nascer com o contrato errado sem ninguém perceber — e contrato errado é faturamento errado, descoberto semanas depois. Havia um `logger.warning` para isso, mas ninguém lê esse log.
-- **O número do chamado podia ser INVENTADO.** `"".join(re.findall(r"\d+", link.text))` **concatena** todas as sequências de dígitos do texto do link: de "Chamado 2026081700123 criado em 17/08" saía `20260817001231708`, um número que não existe. Ele passava em todas as checagens seguintes (só string vazia era recusada) e ia para o histórico e para o WhatsApp — o supervisor recebia um link que não abre nada, a consulta periódica de status nunca achava o número (registro "Aberto" para sempre, contaminando `numeros_para_verificar()`) e o chamado real ficava órfão no OTRS. O **pai** tinha uma segunda fonte que já casava só uma sequência longa; o **filho** não tinha nada — nem extração segura, nem reserva, nem validação.
-
-### Mudança de comportamento em produção
-- **Um chamado pode deixar de ser criado onde hoje é criado**: se um campo do chamado **pai** (fila, serviço, tipo, SLA, contrato) casar por texto contido em mais de uma opção, o robô agora **para** com `ItemAmbiguo` em vez de seguir com a primeira. Ali parar não custa nada — nada foi criado ainda —, e a mensagem nomeia as candidatas para o operador corrigir o valor buscado. É a mesma escolha já feita para regional sem fila mapeada. Nos campos do chamado **filho** a política é a oposta e deliberada: o pai já existe, abortar deixaria pai órfão, então o robô segue com a primeira e **grita no `log_status`**, que aparece na tela de quem acompanha.
-- **Nenhum chamado passa a ser criado onde hoje não é.** Filho criado com número ilegível continua terminando como **sucesso**: o aviso de criação está na tela, o filho existe no OTRS, e virar erro faria o executor gravar "falhou após criar o pai" e convidaria alguém a executar de novo — abrindo um segundo par de chamados de verdade. O que faltava era o operador **saber**, e agora isso vai para a tela.
-
-### Notas técnicas
-- `extrair_numero_chamado()` lê **uma** sequência de dígitos, nunca a colagem de várias, e prefere a de `TAMANHO_NUMERO_CHAMADO` (16, o formato do OTRS). Uma sequência longa de outro tamanho passa **com aviso** — recusá-la perderia um chamado que já existe —, mas algarismo solto (data, hora) nunca vira número de chamado.
-- `_numero_do_texto_do_aviso()` é a segunda fonte que o pai já tinha, agora compartilhada com o filho. Nunca levanta: é chamada com o chamado já criado.
-- `ItemAmbiguo` é subclasse de `ItemNaoEncontrado` de propósito — todo tratador que já existe continua valendo — e, como a mãe, fica fora dos tipos que o `retry` repete: o dropdown não perde a segunda opção na tentativa seguinte.
-- 23 testes novos (`test_robo.py` foi de 100 para 123), incluindo a ambiguidade rodada no `_JS_SELECIONAR_OPTION` **real** sob Node. Cada correção foi provada por mutação: 9 reversões pontuais, todas vermelhas.
-
 ## [1.50.2] — 2026-08-28 — a data apagada e o import que ninguém pegava
 
 ### Corrigido
@@ -57,9 +41,17 @@ Rodada de auditoria em seis etapas, cada uma commitada e verificada por mutaçã
 - **A falha ao gravar o `.bak` era engolida.** A única cópia de recuperação envelhecia calada; agora o aviso sobe até a tela, sem bloquear a gravação.
 - **`AG_ORIGEM_AGENDADO` era constante morta**, e por isso o teste dela passaria com qualquer valor.
 
+### Mudança de comportamento em produção
+- **Um chamado pode deixar de ser criado onde hoje é criado**: se um campo do chamado **pai** (fila, serviço, tipo, SLA, contrato) casar por texto contido em mais de uma opção, o robô agora **para** com `ItemAmbiguo` em vez de seguir com a primeira. Ali parar não custa nada — nada foi criado ainda —, e a mensagem nomeia as candidatas para o operador corrigir o valor buscado. É a mesma escolha já feita para regional sem fila mapeada. Nos campos do chamado **filho** a política é a oposta e deliberada: o pai já existe, abortar deixaria pai órfão, então o robô segue com a primeira e **grita no `log_status`**, que aparece na tela de quem acompanha.
+- **Nenhum chamado passa a ser criado onde hoje não é.** Filho criado com número ilegível continua terminando como **sucesso**: o aviso de criação está na tela, o filho existe no OTRS, e virar erro faria o executor gravar "falhou após criar o pai" e convidaria alguém a executar de novo — abrindo um segundo par de chamados de verdade. O que faltava era o operador **saber**, e agora isso vai para a tela.
+
 ### Notas técnicas
 - **Regra de ouro da rodada: "passou" não é evidência — só a mutação é.** Cada correção foi verificada desfazendo-a e conferindo que o teste falha, com o arquivo de produção restaurado por sha256. Isso pegou um teste que casava com o próprio comentário, um detector cego para a forma mais fácil de escrever a causa nova, e um comentário que afirmava guardar a ordem de um spread sem guardar.
 - **O JS de seleção é testado de verdade**, executando o `_JS_SELECIONAR_OPTION` real no Node contra um `<select>` de mentira — não uma paráfrase em Python, que não pegaria mutação no fonte.
+- `extrair_numero_chamado()` lê **uma** sequência de dígitos, nunca a colagem de várias, e prefere a de `TAMANHO_NUMERO_CHAMADO` (16, o formato do OTRS). Uma sequência longa de outro tamanho passa **com aviso** — recusá-la perderia um chamado que já existe —, mas algarismo solto (data, hora) nunca vira número de chamado.
+- `_numero_do_texto_do_aviso()` é a segunda fonte que o pai já tinha, agora compartilhada com o filho. Nunca levanta: é chamada com o chamado já criado.
+- `ItemAmbiguo` é subclasse de `ItemNaoEncontrado` de propósito — todo tratador que já existe continua valendo — e, como a mãe, fica fora dos tipos que o `retry` repete: o dropdown não perde a segunda opção na tentativa seguinte.
+- A etapa da ambiguidade acrescentou **23 testes** (o `test_robo.py` foi de 100 para 123, fechando a rodada em 3 → 123), incluindo a ambiguidade rodada no `_JS_SELECIONAR_OPTION` **real** sob Node. Nove reversões pontuais, todas vermelhas.
 - **Sete cruzamentos de configuração ganharam teste** (`tests/test_coerencia_config.py`): pares que precisam casar e ninguém verificava, como as causas de 503 × os bullets do template do Kuma, e `cidades.json` × os mapas de fila. Rodam em milissegundos e trazem para o CI o erro que só apareceria no OTRS.
 - **A exceção do `os.makedirs(LOG_DIR)` no import ficou registrada** no `CLAUDE.md` em vez de "corrigida": mover para `configurar_logging()` trocaria um `mkdir -p` idempotente por uma ordem implícita que a própria suíte quebraria. Regra com exceção não declarada vira regra em que ninguém confia.
 
@@ -80,18 +72,9 @@ Rodada de auditoria em seis etapas, cada uma commitada e verificada por mutaçã
 ### Adicionado
 - **O administrador pode tirar do alerta um chamado que já foi comunicado por fora.** Botão "Marcar como avisado", no próprio aviso vermelho do topo. Nasceu de um caso real: em 17/08 o `evolution-go` estava fora desde a queda de energia do dia anterior, o executor criou o chamado 2026081762000291 (Patos de Minas) às 06:02 sem conseguir avisar ninguém, e o supervisor acabou avisado por telefone — mas o painel seguia vermelho, sem nada a fazer além de esperar a janela de 24h passar. **Alarme a que as pessoas se acostumam deixa de ser alarme**, e era para lá que isso caminhava.
 
-### Notas técnicas
-- **O alerta é DERIVADO do banco, não um sinalizador** — `chamados_sem_aviso()` pergunta "há chamado recente cujas tentativas falharam todas?" (`GROUP BY chamado HAVING ok = 0`). Não existe estado para alguém desligar, então a única forma honesta de apagá-lo é a mesma que o apagaria sozinho: passar a existir um aviso bem-sucedido. É o que `reconhecer_chamado_sem_aviso()` grava.
-- **Acrescenta, nunca reescreve.** As tentativas que falharam continuam no histórico, com o erro que as causou, ao lado de quem atestou a resolução. Apagá-las deixaria só a segunda metade da história para quem investigasse depois.
-- **Coluna `manual` nova** (por `ALTER TABLE` condicional, via `_COLUNAS_NOTIFICACOES`): `sucesso = 1` é o que apaga o alerta, mas sem distinguir manual de automático a auditoria não separaria "o WhatsApp saiu" de "alguém garantiu que o supervisor soube" — e uma fila de reconhecimentos manuais esconderia um Evolution quebrado.
-- **Raiz própria `/reconhecimentos`, e não `/notificacoes`.** O portão de admin do `web_server.py` casa pelo PRIMEIRO segmento do caminho; reaproveitar aquela raiz trancaria a aba de Notificações inteira, hoje liberada para qualquer usuário logado. Raiz nova custa uma linha em `PREFIXOS_ADMIN`.
-- **Quem recusa é o proxy, não a tela.** O botão só aparece para admin, mas isso é cortesia: `curl` não vê botão. Há teste de que um operador leva 403 e de que `/api/saude/../reconhecimentos` não escapa pela rota livre.
-- **O carimbo vai no formato de exibição** (`%d/%m/%Y %H:%M:%S`), igual ao de `registrar_notificacao`. Não é estilo: `chamados_sem_aviso()` lê com `strptime` e descarta em silêncio o que não casar — gravar em ISO faria o reconhecimento parecer ter funcionado com o alerta seguindo aceso. Há teste só para isso.
-- 7 testes novos (4 no núcleo, 3 no proxy).
-
-## [Não lançado] — 2026-08-13 — auditoria de bugs (backend, RPA, frontend)
-
 ### Corrigido
+Rodada de auditoria em quatro frentes (backend/arquitetura, RPA/Selenium, frontend, QA), começada em 13/08 sobre a v1.48.2 e continuada em 15/08. Na época ficou **sem bump de versão de propósito** — eram correções, não versão nova — e foi esta a v1.49.0 que acabou levando tudo a produção.
+
 - **Path traversal na rota da SPA** (`web_server.py`): `..`/`%2e%2e` na URL podia escapar de `web/dist/` e ler qualquer arquivo legível pelo processo, inclusive o `.env` com as credenciais do OTRS. Contido com `realpath` + checagem de que o resultado continua dentro do diretório do bundle.
 - **Corrida no contador de tentativas de login** (`core/usuarios.py`): duas requisições concorrentes com senha errada liam o mesmo valor de `tentativas` e uma escrita perdia o incremento da outra, alargando a janela de força bruta. Passou a incrementar em SQL, atômico.
 - **Agendamento podia ficar preso em "executando" para sempre** (`core/executor.py`): uma exceção entre reivindicar o agendamento e abrir o navegador escapava sem tratamento, travando o registro (só um restart destravava) e abortando o processamento dos demais agendamentos da mesma rodada.
@@ -101,9 +84,15 @@ Rodada de auditoria em seis etapas, cada uma commitada e verificada por mutaçã
 - Mais 9 correções pontuais: leak de conexão SQLite se a criação/migração de tabela falhar (`core/banco.py`, `core/usuarios.py`), `.env` e o lockout do painel truncados por um crash no meio da escrita (`core/config.py`, `core/seguranca.py`), `AttributeError` num campo `None` explícito (`core/validacao.py`), timeout de login caindo no erro genérico em vez da mensagem específica (`core/robo.py`), uma falha isolada num agendamento não abortar mais o ciclo inteiro do executor (`core/executor.py`), quantidade de postes vazia não validada (`tipos-servico.js`), e um re-render desnecessário na lista de agendados (`Agendados.jsx`).
 
 ### Notas técnicas
-- Auditoria em 4 frentes (backend/arquitetura, RPA/Selenium, frontend, QA) rodada em paralelo, cada correção revisada por um segundo agente antes de aplicada — nenhuma exigiu quebrar as regras de arquitetura do projeto (API não abre navegador, sem Alembic/WAL, dois segredos separados etc.).
-- 2 testes novos de concorrência real em `tests/test_agendamentos.py` (origem "imediato" da fila; corrida cancelar × reivindicar), sem alterar código de produção.
-- Sem bump de versão de propósito: são correções sobre a v1.48.2, não uma versão nova lançada.
+- **O alerta é DERIVADO do banco, não um sinalizador** — `chamados_sem_aviso()` pergunta "há chamado recente cujas tentativas falharam todas?" (`GROUP BY chamado HAVING ok = 0`). Não existe estado para alguém desligar, então a única forma honesta de apagá-lo é a mesma que o apagaria sozinho: passar a existir um aviso bem-sucedido. É o que `reconhecer_chamado_sem_aviso()` grava.
+- **Acrescenta, nunca reescreve.** As tentativas que falharam continuam no histórico, com o erro que as causou, ao lado de quem atestou a resolução. Apagá-las deixaria só a segunda metade da história para quem investigasse depois.
+- **Coluna `manual` nova** (por `ALTER TABLE` condicional, via `_COLUNAS_NOTIFICACOES`): `sucesso = 1` é o que apaga o alerta, mas sem distinguir manual de automático a auditoria não separaria "o WhatsApp saiu" de "alguém garantiu que o supervisor soube" — e uma fila de reconhecimentos manuais esconderia um Evolution quebrado.
+- **Raiz própria `/reconhecimentos`, e não `/notificacoes`.** O portão de admin do `web_server.py` casa pelo PRIMEIRO segmento do caminho; reaproveitar aquela raiz trancaria a aba de Notificações inteira, hoje liberada para qualquer usuário logado. Raiz nova custa uma linha em `PREFIXOS_ADMIN`.
+- **Quem recusa é o proxy, não a tela.** O botão só aparece para admin, mas isso é cortesia: `curl` não vê botão. Há teste de que um operador leva 403 e de que `/api/saude/../reconhecimentos` não escapa pela rota livre.
+- **O carimbo vai no formato de exibição** (`%d/%m/%Y %H:%M:%S`), igual ao de `registrar_notificacao`. Não é estilo: `chamados_sem_aviso()` lê com `strptime` e descarta em silêncio o que não casar — gravar em ISO faria o reconhecimento parecer ter funcionado com o alerta seguindo aceso. Há teste só para isso.
+- 7 testes novos (4 no núcleo, 3 no proxy).
+- Da auditoria acima: cada correção revisada por um segundo agente antes de aplicada, sem quebrar as regras de arquitetura do projeto (API não abre navegador, sem Alembic/WAL, dois segredos separados). Mais 2 testes de concorrência real em `tests/test_agendamentos.py` (origem "imediato" da fila; corrida cancelar × reivindicar), sem tocar em código de produção.
+- A segunda metade da rodada (15/08) não tem entrada própria aqui; está nos commits `93cd21e` (path traversal no proxy, injeção de chave no `.env`, timing de login), `5409cc6` (laço sem dormir, retry mudo, chromedriver zumbi, CKEditor), `503936b` (saúde derrubando com 500, backup não limpando parcial, alertas engolidos), `a18e9fd` (tela sumindo com data vazia, aviso de cidade apagado, sessão morta em silêncio) e `5052f3d` (guarda de isolamento).
 
 ## [1.48.2] — 2026-08-13 — acessibilidade do Formulário e do Histórico
 
