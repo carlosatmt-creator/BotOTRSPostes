@@ -5,6 +5,16 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.52.1] — 2026-10-09 — o deploy anunciou pronto sem ter trocado a imagem
+
+### Corrigido
+- **`docker restart` não troca a imagem, e o `deploy.sh` dizia que sim.** O deploy da v1.52.0 passou nos **sete** checks e anunciou "Pronto — v1.52.0 no ar" com os quatro containers ainda na `cimg/python:3.11-browsers`. A causa é simples: `restart` reusa o container existente, que fica preso à imagem com que foi **criado**; trocar `image:` no compose não alcança container já criado. E nada no comportamento denunciava, porque o código vem do bind mount e roda igual nas duas imagens. Só apareceu porque fui conferir `docker inspect` depois — sem isso, o `chromium`/`chromedriver` do apt, que é o ponto inteiro da v1.52.0, nunca teria entrado, e a Fase 0 constaria como concluída sem ter acontecido.
+
+### Notas técnicas
+- Duas guardas, nas duas pontas. **Passo 6**: compara a imagem do compose com a que cada container **roda** e **recria** quando diferem, em vez de reiniciar. Recriar descarta a camada gravável (o `pip install` do arranque roda do zero), então só acontece quando é necessário; com a fila ocupada **aborta**, porque recriar mataria um Selenium em voo. **Passo 7**: confere de novo depois do restart, e é `morrer`, não `aviso` — um deploy de imagem que não trocou a imagem é um deploy que **não aconteceu**, e a pior forma disso é a que se anuncia pronta.
+- Fica registrado o caminho que funciona no ZimaOS, agora em três lugares (as duas mensagens de erro e o `docs/migracao-vps.md`): o CLI não acha nem `docker compose` nem `docker build`, e `/DATA/.docker` não é gravável pelo usuário — daí o plugin por caminho absoluto em `/usr/lib/docker/cli-plugins/` e `DOCKER_CONFIG` em `/tmp`.
+- A v1.52.0 **está** em produção de fato desde a recriação manual dos quatro containers: `otrsbot/py311-chromium:154`, Chromium e ChromeDriver ambos `154.0.8037.92`, `/usr/bin/chromedriver` e `/usr/bin/chromium` achados pelo ramo "driver do sistema".
+
 ## [1.52.0] — 2026-10-09 — a imagem que dizia ter chromedriver, e não tinha
 
 Fase 0 da migração para o VPS ARM (`docs/migracao-vps.md`). Nada aqui é sobre ARM: é a correção que o projeto já devia ter, e que por acaso também desbloqueia o ARM.

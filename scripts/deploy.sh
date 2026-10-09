@@ -208,12 +208,45 @@ azul "6. Restart"
 if [ "$DRY_RUN" = "1" ]; then
   aviso "dry-run: reiniciaria otrs_web e otrs_api (e o executor só com fila vazia)"
 else
-  raiz_remota "docker restart otrs_web otrs_api"
-  if [ "$FILA" = "[]" ]; then
-    raiz_remota "docker restart otrs_executor otrs_backup"
-    ok "executor e backup reiniciados (fila estava vazia)"
+  # `docker restart` NAO TROCA A IMAGEM. Ele reusa o container existente, que
+  # fica preso a imagem com que foi CRIADO -- entao um deploy que muda o
+  # `image:` do compose passa nos sete checks e nao troca nada. Aconteceu no
+  # deploy da v1.52.0: os quatro containers seguiram na `cimg/python:3.11-browsers`
+  # com o script dizendo "Pronto", porque o codigo vem do bind mount e funciona
+  # igual nas duas imagens. Foi preciso ir olhar `docker inspect` para descobrir.
+  #
+  # Por isso: comparar a imagem do compose com a que cada container RODA, e
+  # recriar quando diferirem. Recriar e mais invasivo que reiniciar (descarta a
+  # camada gravavel, entao o `pip install` do arranque roda do zero), e por isso
+  # so acontece quando e necessario.
+  IMAGEM_ALVO="$(grep -m1 -oE 'image: (otrsbot/[^[:space:]]+)' "$RAIZ/docker-compose.yml" | cut -d' ' -f2)"
+  PRECISA_RECRIAR=""
+  if [ -n "$IMAGEM_ALVO" ]; then
+    for c in otrs_web otrs_api otrs_executor otrs_backup; do
+      ATUAL="$(remoto "docker inspect -f '{{.Config.Image}}' $c 2>/dev/null")"
+      [ "$ATUAL" != "$IMAGEM_ALVO" ] && PRECISA_RECRIAR="sim"
+    done
+  fi
+
+  if [ -n "$PRECISA_RECRIAR" ]; then
+    aviso "a imagem mudou para $IMAGEM_ALVO — recriando (restart nao trocaria)"
+    if [ "$FILA" = "[]" ]; then
+      # O plugin pelo caminho absoluto e DOCKER_CONFIG gravavel: o CLI do ZimaOS
+      # nao acha `docker compose` nem `docker build`, e /DATA/.docker e de root.
+      raiz_remota "export DOCKER_CONFIG=/tmp/dockercfg-otrsbot && mkdir -p \$DOCKER_CONFIG && /usr/lib/docker/cli-plugins/docker-compose -f $REMOTO/docker-compose.yml up -d --force-recreate executor api web backup"
+      ok "quatro containers recriados na imagem $IMAGEM_ALVO"
+    else
+      morrer "a imagem mudou mas a fila NAO esta vazia ($FILA). Recriar agora mataria um Selenium em voo.
+   Espere a fila esvaziar e rode de novo."
+    fi
   else
-    aviso "fila NÃO estava vazia — executor preservado. Reinicie depois: docker restart otrs_executor"
+    raiz_remota "docker restart otrs_web otrs_api"
+    if [ "$FILA" = "[]" ]; then
+      raiz_remota "docker restart otrs_executor otrs_backup"
+      ok "executor e backup reiniciados (fila estava vazia)"
+    else
+      aviso "fila NÃO estava vazia — executor preservado. Reinicie depois: docker restart otrs_executor"
+    fi
   fi
   printf '   aguardando os containers subirem'
   for _ in $(seq 1 12); do printf '.'; sleep 5; done; echo
@@ -231,6 +264,29 @@ fi
 VERSAO_DEPOIS="$(remoto "curl -s localhost:4600/openapi.json" | grep -o '"version":"[0-9.]*"' | head -1 | cut -d'"' -f4)"
 [ "$VERSAO_DEPOIS" = "$VERSAO" ] || morrer "a API responde v$VERSAO_DEPOIS, esperado v$VERSAO"
 ok "versão $VERSAO_DEPOIS"
+
+# A IMAGEM QUE CADA CONTAINER RODA, nao a que o compose pede. Sao coisas
+# diferentes, e confundi-las foi o que deixou o deploy da v1.52.0 anunciar
+# sucesso com os quatro containers ainda na imagem antiga: o `image:` novo
+# estava no arquivo, o `docker restart` nao o aplicou, e todos os outros
+# checks passaram porque o codigo vem do bind mount e roda igual nas duas.
+#
+# `morrer`, nao `aviso`: um deploy de imagem que nao trocou a imagem e um
+# deploy que NAO ACONTECEU, e a pior forma disso e a que se anuncia pronta.
+if [ -n "$IMAGEM_ALVO" ]; then
+  DIVERGENTES=""
+  for c in otrs_web otrs_api otrs_executor otrs_backup; do
+    EM_USO="$(remoto "docker inspect -f '{{.Config.Image}}' $c 2>/dev/null")"
+    [ "$EM_USO" = "$IMAGEM_ALVO" ] || DIVERGENTES="$DIVERGENTES $c($EM_USO)"
+  done
+  if [ -n "$DIVERGENTES" ]; then
+    morrer "containers rodando imagem DIFERENTE da do compose ($IMAGEM_ALVO):$DIVERGENTES
+   Recrie (restart nao basta):
+     export DOCKER_CONFIG=/tmp/dockercfg-otrsbot && mkdir -p \$DOCKER_CONFIG
+     /usr/lib/docker/cli-plugins/docker-compose -f $REMOTO/docker-compose.yml up -d --force-recreate executor api web backup"
+  fi
+  ok "os quatro containers rodam $IMAGEM_ALVO"
+fi
 
 SAUDE="$(remoto "curl -s -o /dev/null -w '%{http_code}' localhost:4500/api/saude")"
 [ "$SAUDE" = "200" ] || aviso "/api/saude respondeu $SAUDE — veja os problemas em /api/saude"
