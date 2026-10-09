@@ -144,3 +144,27 @@ O vazamento continua existindo no código da Evolution, mas um pool abandonado f
 **Onde a correção mora, e por que isso é um risco**: em `postgresql.auto.conf`, dentro do bind mount `/DATA/AppData/evolution-go/postgres_data` — **fora deste repositório**. Sobrevive a restart do container, mas **não** a recriar o volume nem à migração para a VPS (§9). Ao migrar, reaplicar o `ALTER SYSTEM` é passo obrigatório, senão o WhatsApp para de novo depois de ~9 dias, com o sintoma mais confuso possível: tudo parece certo.
 
 **Lição para este projeto**: o `notificar_supervisor_whatsapp()` é best-effort e segurou como devia — o chamado foi criado, `ultimo_erro` ficou `None`, nada foi revertido (convenção 12 do `CLAUDE.md`). Mas a falha ficou **só no log**: cada destinatário já é gravado em `notificacoes_enviadas` com `sucesso=0` e o erro, e ninguém lê essa tabela. "Chamado criado e ninguém avisado" é um desfecho ruim que hoje não dispara alarme nenhum — candidato natural a virar problema de saúde em `core/saude.py`, como falha de execução e backup atrasado viraram na v1.39.0.
+
+## 11. Migração para o VPS ARM — o plano vive em `docs/migracao-vps.md` (09/10/2026)
+
+Levantamento em cinco frentes com verificação adversarial dos bloqueios. 29
+levantados, 11 verificados, **nenhum sobreviveu como "impede"**. O plano, os
+riscos de cutover e o que ficou por verificar estão em **`docs/migracao-vps.md`**.
+
+Duas correções que pertencem a este arquivo, porque desmentem o que está escrito
+acima e no `CLAUDE.md`:
+
+- **A imagem `cimg/python:3.11-browsers` NÃO traz chromedriver.** Medido no
+  container de produção em 09/10: `which chromedriver` → *not found*; o driver
+  real vem do `webdriver_manager` (`/root/.wdm/.../145.0.7632.117/`), enquanto o
+  Chrome da imagem é 145.0.7632.159. A frase "a imagem já vem com Chrome e
+  chromedriver casados" é falsa desde sempre. Importa porque é justamente esse
+  fallback que **morre em aarch64**: o Chrome for Testing não publica driver ARM.
+- **O `Xvfb` está morto em produção.** O `entrypoint: /docker-entrypoint.sh` dos
+  4 serviços só repete o default da imagem, e o que ele sobe (`Xvfb :99`) não
+  aparece no `ps` do container — com `MODO_HEADLESS=True`, o robô nunca encosta
+  no display. Remover as 4 chaves não perde nada em uso.
+
+Sobre a §9: a viabilidade ARM continua valendo e **o Selenium não é o bloqueio**.
+O que quebra no ARM é a imagem base, que é amd64-only — problema de empacotamento,
+não de automação.

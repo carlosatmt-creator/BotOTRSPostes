@@ -1,0 +1,277 @@
+# Migração do bot para o VPS ARM — plano e medições
+
+> **Estado:** plano aprovado em 09/10/2026, Fase 0 em andamento.
+> Documento vivo: cada fase concluída vira registro do que foi feito, não some.
+
+## Por que
+
+Duas quedas de internet no ZimaOS (Patos de Minas) em outubro/2026. O robô
+depende da rede local para alcançar o OTRS, que é remoto — então queda de
+internet em Patos vira chamado não aberto.
+
+O candidato é a VPS Oracle free tier (`64.181.186.81`, Ampere aarch64, São
+Paulo, IP público), já usada para provar a viabilidade ARM (§9 da
+`discovery-notes.md`).
+
+**O que a migração resolve:** o executor deixa de depender do link de Patos
+para falar com o OTRS. Medido em 09/10: a VPS alcança
+`atende.sempre.net.br/znuny/index.pl` em **0,38 s**.
+
+**O que ela NÃO resolve sozinha:** o operador continua precisando da própria
+internet para abrir o painel, e o WhatsApp continua dependendo do ZimaOS
+enquanto a Evolution GO estiver lá. Ver Fase 3.
+
+## O erro de premissa que este levantamento corrigiu
+
+A primeira hipótese foi "a VPS é ARM, então primeiro é preciso tirar o
+Selenium". **Está errada, e o próprio repositório já tinha a resposta.**
+
+1. A §9 provou o fluxo COMPLETO do robô em hardware Ampere real (02/08/2026),
+   com Chromium 151 + chromedriver 151 de `apt install`. Selenium não é
+   bloqueio para ARM.
+2. O que de fato quebra no ARM é a **imagem base**: `cimg/python:3.11-browsers`
+   é amd64-only (manifest inspecionado em 09/10, da própria VPS).
+3. Reescrever o `executar()` é a mudança mais arriscada do sistema e **não há
+   fila de teste no OTRS** — validar significa criar chamado real numa fila que
+   uma equipe de campo atende. Empilhar isso numa migração de servidor seria
+   somar as duas maiores fontes de risco sem rede em nenhuma.
+
+Tirar o Selenium continua valendo, pelos motivos de estabilidade medidos em
+08/10 (ver "Fase 4"), mas é **depois** e por outro motivo.
+
+## Medições de 09/10/2026 (método: leitura, nos dois servidores)
+
+### A imagem cimg entrega menos do que se supunha
+
+| Afirmação antiga | Medição |
+|---|---|
+| "a imagem já vem com Chrome e chromedriver casados" (`CLAUDE.md:138`, `spec.md:94`) | **FALSO.** `which chromedriver` no `otrs_executor` → *not found*. O driver real vem do `webdriver_manager`, em `/root/.wdm/drivers/chromedriver/linux64/145.0.7632.117/`, enquanto o Chrome da imagem é 145.0.7632.159 |
+| o `entrypoint: /docker-entrypoint.sh` dos 4 serviços é necessário | É **redundância**: repete o `Config.Entrypoint` da própria imagem. E o que ele faz — subir `Xvfb :99` — está **morto**: `ps` no container mostra só `sh` e `python`, com `MODO_HEADLESS=True` |
+
+Isso muda o peso da troca de imagem: no x86 o `webdriver_manager` é o caminho
+real e funciona; no aarch64 o Chrome for Testing **não publica driver**, então
+esse fallback morre e o `chromium`/`chromium-driver` do apt deixa de ser
+otimização e passa a ser o único caminho.
+
+### O que está pronto no destino
+
+- `python:3.11-slim-bookworm` tem **arm64/v8** no manifest oficial.
+- Debian **bookworm**-security publica `chromium` e `chromium-driver` para
+  arm64 na mesma versão `154.0.8037.92-1~deb12u1`, e o driver declara
+  `Depends: chromium (= mesma versão)` — pareamento garantido pelo apt, que é
+  exatamente a vantagem que a convenção 18 descreve.
+- Os binários caem em `/usr/bin/chromium` e `/usr/bin/chromedriver`, que são os
+  caminhos que `core/robo.py` já procura. **`robo.py` não precisa mudar.**
+- Nenhuma dependência Python fica sem wheel aarch64 cp311 (`pydantic-core`,
+  `uvloop`, `httptools`, `watchfiles`, `pyyaml`, `greenlet`; o resto é
+  `py3-none-any`).
+
+**Precisa ser bookworm, não trixie:** o chromium 154 de bookworm depende de
+`libasound2` (nome pré-`time_t64`); em trixie o pacote é `libasound2t64`.
+Misturar suíte de imagem com suíte de repositório é como esse tipo de migração
+quebra em silêncio meses depois.
+
+### Estado da VPS (09/10)
+
+| | ago/2026 | 09/10/2026 |
+|---|---|---|
+| load (4 núcleos) | 1,8 | **3,42** |
+| containers | 7 | **11** |
+| RAM livre | 20 GB | 14 GB |
+| disco | — | 96 G, 72 G livres |
+
+Já roda: `sistema-financeiro`, `pocketbase-prod`, `portainer`, `uptime-kuma`,
+`gatekeeper_api`, `gatekeeper_web`, `mosquitto_broker`, `painel-auth`, `caddy`,
+`gatekeeper_nodered`, `palworld`.
+
+**A VPS já tem entrada pública em produção**: `caddy:2` v2.11.4 na 443, Let's
+Encrypt por TLS-ALPN-01, servindo quatro hostnames, com `forward_auth
+painel-auth:8080 /verify` já gateando Kuma, Portainer e CasaOS. Não é terreno
+virgem.
+
+### O túnel entre os dois servidores JÁ EXISTE
+
+O ZimaOS roda `big-bear-wg-easy` (51820/udp) e a **VPS é peer**, `10.8.0.6/32`,
+com handshake recente. Mas ele **não roteia `10.10.10.0/24`**, e `10.8.0.1:4100`
+recusa conexão — o `10.8.0.1` vive dentro do container do wg-easy, não no host.
+
+Alcançar a Evolution por ele é acrescentar `10.10.10.10/32` aos `AllowedIPs`
+(e o encaminhamento no ZimaOS): **configuração, não infraestrutura nova**.
+
+> ⚠️ **Não verificado de ponta a ponta.** Dois agentes mediram isso de ângulos
+> diferentes e chegaram a leituras conciliáveis mas não idênticas. Nada no
+> plano deve depender do túnel antes de um teste real de requisição.
+
+## Os três riscos de cutover
+
+Estes não são teóricos — cada um tem mecanismo confirmado no código e medição.
+
+### 1. O watchdog ressuscita o executor que você acabou de parar
+
+`scripts/otrs-watchdog.sh` (cópia viva em `/DATA/AppData/otrs-watchdog/`) tem
+`ALVOS` incluindo `otrs_executor`, `INTERVALO=60`, e `esta_de_pe()` lê **apenas**
+`{{.State.Running}}` — não distingue "caiu" de "desliguei para migrar".
+
+Quem para o executor sem parar o watchdog antes ganha um **segundo executor de
+volta em até 60 s**, contra o mesmo usuário do OTRS, com dois `historico.db` que
+não se enxergam.
+
+**`docker stop otrs-watchdog` é o PRIMEIRO comando da janela.** Nada vigia o
+watchdog (exclusão deliberada, `CONTAINER_DO_PROPRIO_WATCHDOG`), então esse stop
+fica.
+
+### 2. Dois executores = chamado duplicado de verdade
+
+`reivindicar_agendamento()` é um `UPDATE` condicional dentro de **um** arquivo
+SQLite; `adquirir_lock_automacao()` é um `O_EXCL` em `LOG_DIR`. Dois hosts têm
+dois bancos e dois `LOG_DIR`: as duas proteções valem zero.
+
+Pior: `destravar_execucoes_interrompidas()` roda na subida do executor
+(`core/executor.py:579`) e devolve todo `executando` para `pendente` — então um
+agendamento em execução no instante da cópia **ressuscita** no VPS.
+
+O próprio docstring já avisa: *"Vale porque só há um container do app"*.
+
+**Cutover, nunca operação paralela.** Um `historico.db` vivo por instante.
+
+### 3. Os caminhos `/app` estão dentro do banco
+
+61 registros guardam `["/app/agendamentos_anexos/<uuid>.png"]` em
+`arquivos_json`, e `core/executor.py:91` filtra por `os.path.isfile()` nessa
+string literal.
+
+Montar o código em qualquer lugar que não seja `/app` dentro do container faz o
+anexo **desaparecer do chamado em silêncio** — não vira `AG_ERRO`, não vira
+problema em `core/saude.py`, não vira 503, não vira WhatsApp. O chamado nasce
+sem a foto da obra e ninguém fica sabendo.
+
+O ponto de montagem **tem que continuar `/app`**, e isso passa de hábito a
+invariante travada por teste (Fase 0, passo 4).
+
+## O plano, na ordem
+
+### Fase 0 — no ZimaOS, em x86, sem tocar na VPS
+
+O objetivo é **isolar variáveis**. A migração trocaria arquitetura, navegador e
+versão do Selenium de uma vez; a Fase 0 resolve duas delas no ambiente que já
+funciona e onde o rollback é o `deploy.sh` de sempre.
+
+1. **Dockerfile próprio**: `python:3.11-slim-bookworm` + `chromium` e
+   `chromium-driver` pinados em `154.0.8037.92-1~deb12u1` + `fonts-liberation`.
+   Sem `COPY` de código — o código continua vindo pelo bind mount.
+2. **Remover as 4 chaves `entrypoint:`** do `docker-compose.yml`.
+3. **Travar os requirements** nas versões de produção (`pip freeze` dos
+   containers), em vez das faixas atuais.
+4. **Teste de coerência**: para todo serviço do compose, destino do volume de
+   código e `working_dir` são `/app`. Trava o invariante do risco 3.
+5. **Corrigir as 4 afirmações falsas** sobre o par Chrome+driver
+   (`CLAUDE.md:138`, `spec.md:94`, `discovery-notes.md:15`, comentário do
+   compose).
+
+Critério de pronto: um chamado real criado em produção, no x86, com a imagem
+nova. **Aí metade do risco do ARM já morreu.**
+
+### Fase 1 — preparar a VPS, sem cortar nada
+
+6. Construir a imagem em ARM (`buildx` já está lá); subir os 4 containers com
+   **cópia** do banco e o **executor parado**.
+7. **Entrada**: `cloudflared` novo na VPS, token próprio (nunca o do ZimaOS),
+   validado num hostname de ensaio antes de repontar o real.
+8. **Trocar `network_mode: host` por `127.0.0.1:4500`.** Em LAN host network é
+   inofensivo; num IP público é a forma exata do incidente da v1.41.3 —
+   configuração correta num lugar, universal no outro.
+9. **Kuma na própria VPS, com notificação NOVA.** ⚠️ `scripts/kuma_template.py`
+   tem default `KUMA_NOTIFICACAO_ID=1`, e no Kuma da VPS o id 1 é
+   `Alerta Roteador PMS01` — rodar `aplicar` lá sobrescreveria o alerta errado,
+   e a conferência do próprio script não perceberia. Passar `KUMA_URL` e
+   `KUMA_NOTIFICACAO_ID` explicitamente.
+10. **Backup**: o `/dev/sda` da VPS é um **OCI Block Volume** (`lsblk -o MODEL`
+    → `BlockVolume`), não um prato girando — a regra "outro disco físico" perde
+    o sentido original. Recomendado: rotação local na VPS + **pull pelo ZimaOS
+    por SSH**, mantendo a cópia fria nos 884 GB do HDD-Storage. O código não
+    muda: `OTRS_BACKUP_DESTINO` já é variável.
+
+### Fase 2 — o corte
+
+11. `docker stop otrs-watchdog` **primeiro**. Conferir
+    `.State.Running` → false, e conferir de novo **depois de 60 s** — "parou"
+    não é evidência; "continuou parado depois de uma volta do laço" é.
+12. Parar `otrs_executor`, `otrs_web`, `otrs_api`, `otrs_backup`. Confirmar pelo
+    `/api/saude` que o heartbeat envelheceu além de `limite_segundos=420`.
+13. Copiar com `sqlite3 .backup` (**nunca `cp`**) — ou reusar
+    `scripts/backup_historico.py`, que é a mesma API e já confere a cópia.
+14. **Conferir as CINCO contagens**, não uma: `chamados`, `agendamentos`,
+    `usuarios`, `sessoes`, `notificacoes_enviadas`. Em 09/10 eram
+    203 / 150 / 3 / 2 / 142. O `deploy.sh` confere só a primeira — correto para
+    deploy, cego para migração: perder `usuarios` passaria batido e ninguém
+    entraria no painel.
+15. Levar à mão o que o `deploy.sh` não leva e é gitignored: **`.env` e
+    `notificacoes.json`**. Sem o segundo, `destinos` vem vazio, o código grava
+    "nenhum destinatário configurado" e `chamados_sem_aviso()` acende 503 — com
+    a Evolution sã, que é o diagnóstico mais confuso possível.
+16. Subir, verificar, e só então liberar o executor.
+
+**Rollback**: o ZimaOS continua de pé com os containers parados e o banco
+intacto. Voltar é religar lá e parar aqui — na mesma ordem, watchdog por último.
+
+### Fase 3 — WhatsApp (mudança própria, com janela própria)
+
+17. Estender o túnel WireGuard (`AllowedIPs += 10.10.10.10/32`) e apontar
+    `EVOLUTION_API_URL` para o ZimaOS. Mantém o número pareado e tira o caminho
+    crítico de Patos; o aviso continua dependendo do link de lá.
+18. Migrar a Evolution depois, se valer. Ao migrar: **reaplicar o
+    `idle_session_timeout`** — melhor, declarar no compose
+    (`command: postgres -c idle_session_timeout=10min`), tirando a correção do
+    volume e pondo em arquivo versionado. Sem ela o WhatsApp morre sozinho em
+    ~9 dias (§10).
+19. Sessão única: **as duas Evolutions não podem ficar de pé ao mesmo tempo** —
+    há um dispositivo pareado, e duas instâncias com o mesmo jid é conflito
+    multi-device, cujo desfecho é o número pedir QR de novo.
+
+### Fase 4 — tirar o Selenium
+
+Só aqui, e pelos motivos medidos em 08/10 (estabilidade: 7 classes de falha
+eliminadas), **não** para viabilizar ARM. Depende de haver fila de teste no
+OTRS, ou do GenericInterface.
+
+## O que NÃO está verificado
+
+- **4 refutações não rodaram** (limite de uso, 09/10): a da imagem ARM, a dos
+  dois executores, a da sessão única da Evolution e a do watchdog. Os três
+  últimos são de cutover. O mecanismo de cada um está confirmado por leitura de
+  código e medição; o que faltou foi alguém tentando derrubá-los.
+- **O túnel de ponta a ponta** (ver aviso acima).
+- **As regras de ingress da Oracle**: Kuma (3001), Portainer (8000/9443) e Samba
+  (445/139) estão publicados em `0.0.0.0` e não respondem de fora — mas a regra
+  que os fecha não é legível sem o console da Oracle. Não há `ufw`, e publicação
+  do Docker contorna firewall de host. **Conferir no console antes de publicar
+  qualquer porta.**
+- **A licença da Evolution em outro host.**
+
+## Riscos que não têm mitigação dentro deste plano
+
+- **A VPS pode ser o próprio ponto único de falha.** Shape
+  `VM.Standard.A1.Flex` 4/23Gi — exatamente a cota Always Free — com um
+  `stress-ng` rodando há 23 h como root, que é o truque contra recuperação de
+  instância ociosa. Se a Oracle recuperar a instância, some tudo junto: bot,
+  banco e backup local.
+- **Capacidade**: load 3,42 de 4 núcleos antes de o Chrome chegar. Vale limitar
+  `cpus`/`mem` no compose para o robô não degradar o sistema financeiro e o
+  portão MQTT que já moram lá.
+
+## Pergunta em aberto que muda a prioridade
+
+**O que exatamente as 2 quedas custaram?**
+
+- Agendamento não executado → o plano está na ordem certa.
+- Painel inacessível → a Fase 1 (entrada pelo Cloudflare) sobe de prioridade.
+- WhatsApp não enviado → a Fase 3 sobe, e o túnel vira caminho crítico.
+
+## Proveniência
+
+Levantamento de 09/10/2026 em cinco frentes paralelas (imagem/navegador,
+WhatsApp/Evolution, dados/backup/disco, rede/segurança/monitoramento,
+capacidade/deploy), com verificação adversarial dos bloqueios — cada verificador
+instruído a **refutar** antes de aceitar. 29 bloqueios levantados, 11
+verificados, **nenhum sobreviveu como "impede"**: todos viraram "degrada" ou
+"custa X". Medições feitas por leitura nos dois servidores; nada foi alterado.
