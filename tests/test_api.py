@@ -562,3 +562,94 @@ def test_versao_da_api_vem_do_arquivo_VERSION(cliente):
 
     assert api.app.version == do_arquivo
     assert cliente.get("/saude").json()["versao"] == do_arquivo
+
+
+# ----------------------------------------------------- reabrir o que falhou
+def _agendamento_com_erro(cliente, corpo_valido, core, chamado_pai=None):
+    ag_id = cliente.post("/agendamentos", json=corpo_valido).json()["id"]
+    core._finalizar_agendamento(ag_id, core.AG_ERRO, chamado_pai=chamado_pai,
+                                erro="Selenium: elemento nao encontrado")
+    return ag_id
+
+
+def test_reabrir_sem_corpo_joga_na_fila_agora(cliente, corpo_valido, core):
+    """POST /agendamentos/{id}/reabrir sem `executar_em` = abrir agora."""
+    ag_id = _agendamento_com_erro(cliente, corpo_valido, core)
+
+    r = cliente.post(f"/agendamentos/{ag_id}/reabrir", json={})
+
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == core.AG_PENDENTE
+    executar, _ = core.agendamentos_a_executar()
+    assert ag_id in [a["id"] for a in executar]
+
+
+def test_reabrir_com_hora_futura_remarca(cliente, corpo_valido, core):
+    ag_id = _agendamento_com_erro(cliente, corpo_valido, core)
+    quando = (core.agora_br() + timedelta(days=2)).isoformat()
+
+    r = cliente.post(f"/agendamentos/{ag_id}/reabrir", json={"executar_em": quando})
+
+    assert r.status_code == 200, r.text
+    executar, _ = core.agendamentos_a_executar()
+    assert ag_id not in [a["id"] for a in executar], "marcado para depois"
+
+
+def test_reabrir_com_hora_PASSADA_e_recusado(cliente, corpo_valido, core):
+    """O seletor da tela vem com a hora ORIGINAL, que quase sempre ja passou.
+
+    Aceitar em silencio faria a execucao disparar na hora sem o operador
+    perceber que escolheu isso. Recusar o obriga a decidir.
+    """
+    ag_id = _agendamento_com_erro(cliente, corpo_valido, core)
+    passado = (core.agora_br() - timedelta(days=1)).isoformat()
+
+    r = cliente.post(f"/agendamentos/{ag_id}/reabrir", json={"executar_em": passado})
+
+    assert r.status_code == 422
+    assert "sem `executar_em`" in r.json()["detail"], "a mensagem precisa dizer como abrir agora"
+    assert core.obter_agendamento(ag_id)["status"] == core.AG_ERRO
+
+
+def test_reabrir_com_chamado_pai_da_409_e_explica(cliente, corpo_valido, core):
+    """A recusa que impede o chamado duplicado, vista pela API."""
+    ag_id = _agendamento_com_erro(cliente, corpo_valido, core,
+                                  chamado_pai="2026100962000123")
+
+    r = cliente.post(f"/agendamentos/{ag_id}/reabrir", json={})
+
+    assert r.status_code == 409
+    assert "2026100962000123" in r.json()["detail"], \
+        "sem o numero do pai o operador nao tem o que conferir no OTRS"
+    assert core.obter_agendamento(ag_id)["status"] == core.AG_ERRO
+
+
+def test_reabrir_o_que_nao_falhou_da_409(cliente, corpo_valido, core):
+    ag_id = cliente.post("/agendamentos", json=corpo_valido).json()["id"]
+
+    r = cliente.post(f"/agendamentos/{ag_id}/reabrir", json={})
+
+    assert r.status_code == 409
+    assert core.AG_PENDENTE in r.json()["detail"], "a mensagem diz o status atual"
+
+
+def test_reabrir_inexistente_da_404(cliente):
+    assert cliente.post("/agendamentos/9999/reabrir", json={}).status_code == 404
+
+
+def test_reabrir_recusa_campo_desconhecido(cliente, corpo_valido, core):
+    """`extra='forbid'`: sem isso um campo errado seria ignorado e a rota
+    responderia 200 a um pedido que o cliente achou que tinha mandado."""
+    ag_id = _agendamento_com_erro(cliente, corpo_valido, core)
+
+    r = cliente.post(f"/agendamentos/{ag_id}/reabrir", json={"quando": "amanha"})
+
+    assert r.status_code == 422
+
+
+def test_reabrir_exige_token(cliente, corpo_valido, core):
+    ag_id = _agendamento_com_erro(cliente, corpo_valido, core)
+    r = cliente.post(f"/agendamentos/{ag_id}/reabrir", json={},
+                     headers={"X-API-Key": "errado"})
+    assert r.status_code == 401
+    assert core.obter_agendamento(ag_id)["status"] == core.AG_ERRO

@@ -6,7 +6,9 @@
 // encerrados é um chamado que ninguém vai criar, e ninguém vai reparar.
 import { describe, expect, it } from 'vitest'
 
-import { ABERTOS, particionarAgendamentos } from './agendados-dados.js'
+import {
+  ABERTOS, motivoParaNaoReabrir, particionarAgendamentos, podeReabrir,
+} from './agendados-dados.js'
 
 /** Um agendamento com o mínimo que a partição olha. */
 function ag(id, status) {
@@ -79,5 +81,39 @@ describe('partição', () => {
     // agendamento em voo tem de continuar visível na lista de cima) e nenhum
     // status encerrado pode entrar.
     expect([...ABERTOS].sort()).toEqual(['executando', 'pendente', 'revisao'])
+  })
+})
+
+describe('reabrir agendamento que falhou', () => {
+  const comErro = (extras = {}) => ({ id: 1, status: 'erro', chamado_pai: null, ...extras })
+
+  it('erro sem chamado pai pode ser reaberto', () => {
+    expect(motivoParaNaoReabrir(comErro())).toBeNull()
+    expect(podeReabrir(comErro())).toBe(true)
+  })
+
+  it('erro COM chamado pai não pode, e o motivo cita o número', () => {
+    // O caso perigoso: a falha veio depois de o pai nascer no OTRS, então
+    // reabrir criaria um segundo chamado para a mesma solicitação.
+    const motivo = motivoParaNaoReabrir(comErro({ chamado_pai: '2026100962000123' }))
+
+    expect(motivo).toContain('2026100962000123')
+    expect(podeReabrir(comErro({ chamado_pai: '2026100962000123' }))).toBe(false)
+  })
+
+  it('chamado pai vazio conta como "não criado"', () => {
+    // Espelha o `OR chamado_pai = ''` do WHERE: string vazia não é chamado.
+    expect(podeReabrir(comErro({ chamado_pai: '' }))).toBe(true)
+  })
+
+  it.each(['pendente', 'revisao', 'executando', 'executado', 'cancelado'])(
+    'status %s não pode ser reaberto', (status) => {
+      expect(podeReabrir(comErro({ status }))).toBe(false)
+    })
+
+  it('não quebra com agendamento ausente', () => {
+    // A tabela de encerrados renderiza durante a recarga da lista.
+    expect(podeReabrir(undefined)).toBe(false)
+    expect(podeReabrir(null)).toBe(false)
   })
 })

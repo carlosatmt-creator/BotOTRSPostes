@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from '../api.js'
-import { particionarAgendamentos } from '../agendados-dados.js'
+import {
+  motivoParaNaoReabrir, particionarAgendamentos, podeReabrir,
+} from '../agendados-dados.js'
 import PainelExecucao from './PainelExecucao.jsx'
 import {
   AlertCircle, AlertTriangle, Ban, Bot, CalendarClock, CheckCircle2, Clock,
-  FolderArchive, Play, Save, Trash2, XCircle,
+  FolderArchive, Play, RotateCcw, Save, Trash2, XCircle,
 } from 'lucide-react'
 import {
   Aviso, Botao, CABECALHO_TABELA, CAMPO, CORPO_TABELA, Cartao, LINHA_TABELA,
@@ -39,6 +41,9 @@ export default function Agendados({ aoMudar }) {
   // digitado sobreviver a uma recarga da lista sem se misturar entre itens.
   const [edicao, definirEdicao] = useState({})
   const [acompanhando, definirAcompanhando] = useState(null)
+  // Separado de `remarcando`: as duas edições usam o mesmo mapa `edicao`,
+  // mas abrir uma não pode deixar a outra aberta na mesma linha.
+  const [reabrindo, definirReabrindo] = useState(null)
 
   const carregar = useCallback(async () => {
     try {
@@ -100,6 +105,26 @@ export default function Agendados({ aoMudar }) {
     }
     await agir((id) => api.remarcar(id, novo.toISOString()), ag.id)
     definirRemarcando(null)
+  }
+
+  /** Reabre um agendamento que falhou: sem data = agora, com data = remarcado. */
+  async function reabrir(ag, comData) {
+    if (!comData) {
+      await agir((id) => api.reabrir(id), ag.id)
+      definirReabrindo(null)
+      return
+    }
+    const { dia, hora } = edicao[ag.id] || {}
+    const novo = new Date(`${dia}T${hora}`)
+    // O seletor nasce com a hora ORIGINAL do agendamento, que quase sempre já
+    // passou — é o ponto em que o operador mais provavelmente erra. A API
+    // também recusa, mas dizer aqui é mais rápido e mais claro.
+    if (novo <= new Date()) {
+      definirErro('A data/hora precisa ser no futuro. Para executar imediatamente, use “Abrir agora”.')
+      return
+    }
+    await agir((id) => api.reabrir(id, novo.toISOString()), ag.id)
+    definirReabrindo(null)
   }
 
   async function agir(acao, id) {
@@ -243,7 +268,8 @@ export default function Agendados({ aoMudar }) {
               </thead>
               <tbody className={CORPO_TABELA}>
                 {encerrados.map((a) => (
-                  <tr key={a.id} className={LINHA_TABELA}>
+                  <Fragment key={a.id}>
+                  <tr className={LINHA_TABELA}>
                     <td className={`${TD} font-mono tabular-nums text-zinc-500`}>{a.id}</td>
                     <td className={`${TD} tabular-nums whitespace-nowrap`}>{quando(a.executar_em)}</td>
                     <td className={`${TD} tabular-nums whitespace-nowrap`}>
@@ -272,13 +298,83 @@ export default function Agendados({ aoMudar }) {
                           sempre: nenhuma ação disponível na tela, contando
                           para o alerta de "chamado não aberto" até a janela
                           de 24h expirar sozinha. Dispensar (= cancelar) some
-                          com ele da contagem na hora, sem esperar. */}
+                          com ele da contagem na hora, sem esperar.
+
+                          Reabrir é a outra saída, e a boa: dispensar perde a
+                          intenção registrada e obriga a redigitar o formulário
+                          inteiro, com os dados já no banco e os anexos já no
+                          servidor. Só aparece quando NÃO há chamado pai — ali
+                          reabrir criaria um segundo chamado de verdade. */}
                       {a.status === 'erro' && (
-                        <Botao variante="perigo" tamanho="sm" icone={Trash2}
-                               onClick={() => agir(api.cancelar, a.id)}>Dispensar</Botao>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          {podeReabrir(a) ? (
+                            <>
+                              <Botao variante="primario" tamanho="sm" icone={Play}
+                                     onClick={() => reabrir(a, false)}>Abrir agora</Botao>
+                              <Botao variante="secundario" tamanho="sm" icone={CalendarClock}
+                                     onClick={() => {
+                                       definirReabrindo(reabrindo === a.id ? null : a.id)
+                                       definirErro(null)
+                                     }}>Reagendar</Botao>
+                            </>
+                          ) : (
+                            <span className="text-xs text-amber-400 max-w-xs"
+                                  title={motivoParaNaoReabrir(a)}>
+                              Não dá para reabrir
+                            </span>
+                          )}
+                          <Botao variante="perigo" tamanho="sm" icone={Trash2}
+                                 onClick={() => agir(api.cancelar, a.id)}>Dispensar</Botao>
+                        </div>
                       )}
                     </td>
                   </tr>
+
+                  {/* Linha expansível em vez de um campo na célula: a tabela
+                      tem 9 colunas e um seletor de data dentro de uma delas
+                      ficaria ilegível. O seletor nasce pré-preenchido com a
+                      hora ORIGINAL do agendamento — que quase sempre já
+                      passou. É deliberado: mostra ao operador quando ERA para
+                      ter rodado, e o obriga a escolher a hora nova em vez de
+                      a execução disparar sem ele perceber. */}
+                  {reabrindo === a.id && (
+                    <tr className="bg-zinc-950/40">
+                      <td colSpan={9} className="px-4 py-3 border-t border-zinc-800/60">
+                        <div className="space-y-3">
+                          <p className="text-xs text-zinc-400">
+                            Estava marcado para {quando(a.executar_em)}. Escolha a nova
+                            data e hora — precisa ser no futuro.
+                          </p>
+                          <Linha>
+                            <div>
+                              <Rotulo htmlFor={`rdata-${a.id}`}>Nova data</Rotulo>
+                              <input id={`rdata-${a.id}`} type="date" className={CAMPO}
+                                     value={edicao[a.id]?.dia || ''}
+                                     onChange={(e) => mudarEdicao(a.id, 'dia', e.target.value)} />
+                            </div>
+                            <div>
+                              <Rotulo htmlFor={`rhora-${a.id}`}>Nova hora</Rotulo>
+                              <input id={`rhora-${a.id}`} type="time" step="60" className={CAMPO}
+                                     value={edicao[a.id]?.hora || ''}
+                                     onChange={(e) => mudarEdicao(a.id, 'hora', e.target.value)} />
+                            </div>
+                          </Linha>
+                          <div className="flex gap-2 flex-wrap">
+                            <Botao variante="primario" tamanho="sm" icone={RotateCcw}
+                                   onClick={() => reabrir(a, true)}
+                                   disabled={!edicao[a.id]?.dia || !edicao[a.id]?.hora}>
+                              Reagendar
+                            </Botao>
+                            <Botao variante="secundario" tamanho="sm"
+                                   onClick={() => { definirReabrindo(null); definirErro(null) }}>
+                              Descartar
+                            </Botao>
+                          </div>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                  </Fragment>
                 ))}
               </tbody>
             </table>

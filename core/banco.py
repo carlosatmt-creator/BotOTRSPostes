@@ -698,6 +698,59 @@ def cancelar_agendamento(ag_id):
         logger.info(f"Agendamento #{ag_id} cancelado.")
     return cancelou
 
+# Reabrir tem guard PRÓPRIO pela mesma razão que cancelar — e carrega um risco
+# a mais que ele não tem.
+#
+# IGUAL a cancelar: um `erro` já TERMINOU (`executar_agendamento()` só marca
+# AG_ERRO depois que a tentativa acabou, nunca durante), então não existe
+# execução em voo para duplicar.
+#
+# DIFERENTE de cancelar: reabrir DEVOLVE o registro para a fila, que é
+# exatamente o caminho perigoso descrito no comentário de
+# `AG_STATUS_CANCELAVEIS` — se o chamado PAI já tinha nascido quando a
+# execução falhou (`chamado_pai` preenchido mesmo com status `erro`),
+# reivindicar de novo abriria um SEGUNDO pai para a mesma solicitação. Chamado
+# duplicado não tem desfazer.
+#
+# Por isso "sem chamado pai" é condição do próprio UPDATE, não um `if` lido
+# antes: entre a leitura e a escrita o executor pode ter mexido na linha. É a
+# mesma estratégia atômica de `reivindicar_agendamento()`.
+#
+# Os ANEXOS sobrevivem ao erro e por isso reabrir não perde a foto da
+# localização: `_remover_anexos_agendamento()` só roda no sucesso e no
+# cancelamento, e `agendamentos_anexos/` não é varrido pelas 24h de
+# `temp_uploads/`.
+AG_STATUS_REABRIVEIS = (AG_ERRO,)
+
+def reabrir_agendamento(ag_id, executar_em=None):
+    """Devolve para a fila um agendamento que falhou. True se conseguiu.
+
+    `executar_em` vazio é "abrir agora": vira `agora_br()`, igual ao
+    `antecipar_agendamento()`. Com valor, é o operador escolhendo a hora.
+
+    Recusa — devolvendo False, sem levantar — quando o registro não está em
+    `erro` ou quando já tem `chamado_pai`. Quem chama distingue os dois casos
+    relendo o registro; o que importa aqui é a recusa ser atômica.
+
+    NÃO limpa `ultimo_erro` nem zera `tentativas`: os dois são o histórico da
+    tentativa anterior, e `_finalizar_agendamento()` sobrescreve ambos na
+    próxima (ele grava o erro novo e faz `tentativas + 1`). Zerar aqui
+    esconderia que este agendamento já falhou antes.
+    """
+    quando = executar_em or agora_br()
+    marcadores = ",".join("?" * len(AG_STATUS_REABRIVEIS))
+    with _conexao_agendamentos() as conn:
+        cur = conn.execute(
+            f"UPDATE agendamentos SET executar_em = ?, status = ? WHERE id = ?"
+            f" AND status IN ({marcadores})"
+            " AND (chamado_pai IS NULL OR chamado_pai = '')",
+            (_iso_br(quando), AG_PENDENTE, ag_id, *AG_STATUS_REABRIVEIS),
+        )
+        reabriu = cur.rowcount > 0
+    if reabriu:
+        logger.info(f"Agendamento #{ag_id} reaberto para {_iso_br(quando)}.")
+    return reabriu
+
 def _finalizar_agendamento(ag_id, status, chamado_pai=None, chamado_filho=None, erro=None):
     """Encerra o agendamento. NUNCA sobrescreve um que já saiu como EXECUTADO.
 

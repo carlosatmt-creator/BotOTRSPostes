@@ -26,3 +26,29 @@ export function particionarAgendamentos(lista) {
     encerrados: lista.filter((a) => !ABERTOS.includes(a.status)).reverse(),
   }
 }
+
+/**
+ * Por que este agendamento NÃO pode ser reaberto, ou `null` se pode.
+ *
+ * Espelha o guard do núcleo (`AG_STATUS_REABRIVEIS` + o `chamado_pai` vazio no
+ * `WHERE`). A tela nunca é a autoridade — quem recusa de verdade é o `UPDATE`
+ * atômico, porque entre o render e o clique o executor pode ter mexido na
+ * linha. Isto existe para o operador **entender** antes de clicar, e para o
+ * botão não aparecer onde levaria a um 409 garantido.
+ *
+ * O caso perigoso é o segundo: erro que aconteceu DEPOIS de o pai nascer no
+ * OTRS deixa `chamado_pai` preenchido, e reabrir criaria um segundo chamado
+ * para a mesma solicitação. Chamado duplicado não tem desfazer.
+ */
+export function motivoParaNaoReabrir(ag) {
+  if (ag?.status !== 'erro') return 'Só agendamento encerrado com erro pode ser reaberto.'
+  if (ag.chamado_pai) {
+    return `O chamado pai ${ag.chamado_pai} já existe no OTRS: a falha veio depois de criá-lo. `
+      + 'Reabrir abriria um segundo chamado para a mesma solicitação — '
+      + 'confira o pai no OTRS e, se o filho faltar, abra-o a partir dele.'
+  }
+  return null
+}
+
+/** Atalho de leitura para a tela decidir se mostra os botões. */
+export const podeReabrir = (ag) => motivoParaNaoReabrir(ag) === null

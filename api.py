@@ -24,11 +24,12 @@ from fastapi import (Depends, FastAPI, File, HTTPException, Header, Query,
                      Response, UploadFile, status)
 from pydantic import BaseModel, ConfigDict, Field
 
-from core import (AG_EXECUTANDO, AG_PENDENTE, AnexoInvalido,
+from core import (AG_ERRO, AG_EXECUTANDO, AG_PENDENTE, AnexoInvalido,
                   CHAVES_EDITAVEIS_PAINEL, CIDADES_POR_EMPRESA, ConfigManager,
                   caminho_de_upload, gravar_upload,
                   TAMANHO_MAXIMO_ANEXO_BYTES,
                   FUSO_BRASIL, agora_br, antecipar_agendamento,
+                  reabrir_agendamento,
                   cancelar_agendamento, carregar_changelog,
                   carregar_notificacoes, chamados_sem_aviso,
                   configurar_logging, criar_agendamento, diagnostico,
@@ -759,6 +760,70 @@ def executar_agora(ag_id: int):
         )
     logger.info(f"[api] agendamento #{ag_id} antecipado para a fila")
     return _estado(obter_agendamento(ag_id))
+
+
+class ReabrirAgendamento(BaseModel):
+    """Pedido para devolver à fila um agendamento que falhou."""
+    model_config = ConfigDict(extra="forbid")
+
+    executar_em: Optional[datetime] = Field(
+        default=None,
+        description="Quando executar. Ausente = agora. Se vier, precisa ser futura.",
+    )
+
+
+@app.post("/agendamentos/{ag_id}/reabrir", response_model=RespostaAgendamento,
+          tags=["agendamentos"], summary="Devolve à fila um agendamento que falhou",
+          dependencies=[Depends(exigir_permissao_de_escrita)])
+def reabrir(ag_id: int, pedido: ReabrirAgendamento):
+    """Reabre um agendamento encerrado como `erro`.
+
+    Existe porque uma falha deixava o registro num beco: a única ação na tela
+    era dispensar, e refazer o chamado significava redigitar o formulário
+    inteiro — com os anexos já no servidor e os dados já no banco. Caso real,
+    o #124: falhou sem criar nada e a obra era três dias depois.
+
+    `executar_em` ausente é "abrir agora". Com valor, é remarcação, e a regra
+    é a mesma do `PUT`: precisa ser futura. O seletor da tela vem
+    pré-preenchido com a hora original, que normalmente JÁ PASSOU — recusar
+    aqui é deliberado, para o operador escolher a hora nova em vez de a
+    execução disparar na hora sem ele perceber.
+
+    **Nunca reabre um agendamento que já tem `chamado_pai`**: ali a falha veio
+    DEPOIS de o chamado nascer no OTRS, e reabrir criaria um segundo pai para
+    a mesma solicitação. A recusa é atômica, no `WHERE` do UPDATE.
+    """
+    ag = obter_agendamento(ag_id)
+    if not ag:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Agendamento {ag_id} não existe.")
+
+    quando = pedido.executar_em
+    if quando is not None:
+        if quando.tzinfo is None:
+            quando = quando.replace(tzinfo=FUSO_BRASIL)
+        if quando <= agora_br():
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                f"executar_em precisa ser no futuro (recebido {quando.isoformat()}). "
+                f"Para executar imediatamente, envie o pedido sem `executar_em`.",
+            )
+
+    if not reabrir_agendamento(ag_id, quando):
+        if ag["status"] != AG_ERRO:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"Só agendamento encerrado com erro pode ser reaberto "
+                f"(o {ag_id} está como '{ag['status']}').",
+            )
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Agendamento {ag_id} falhou DEPOIS de criar o chamado pai "
+            f"{ag['chamado_pai']}, que já existe no OTRS. Reabrir criaria um "
+            f"segundo chamado para a mesma solicitação. Confira o {ag['chamado_pai']} "
+            f"no OTRS e, se o filho faltar, abra-o a partir dele.",
+        )
+    logger.info(f"[api] agendamento #{ag_id} reaberto")
+    return _para_resposta(obter_agendamento(ag_id))
 
 
 # ============================================================== configurações

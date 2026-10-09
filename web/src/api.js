@@ -99,6 +99,11 @@ export const api = {
     pedir(`/agendamentos/${id}`, comJson('PUT', { executar_em: executarEm })),
   cancelar: (id) => pedir(`/agendamentos/${id}`, { method: 'DELETE' }),
   executarAgora: (id) => pedir(`/agendamentos/${id}/executar`, { method: 'POST' }),
+  // Sem `executarEm` = abrir agora. Com valor, remarca — e a API recusa data
+  // passada, porque o seletor da tela vem com a hora original, que já passou.
+  reabrir: (id, executarEm) =>
+    pedir(`/agendamentos/${id}/reabrir`,
+          comJson('POST', executarEm ? { executar_em: executarEm } : {})),
 
   // Uma PÁGINA do histórico, da mais recente para a mais antiga. A tela pede
   // lote por lote até vir menos que o `limite` (ver `Historico.jsx`): assim

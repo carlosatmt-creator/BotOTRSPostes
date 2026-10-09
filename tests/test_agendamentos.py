@@ -777,3 +777,123 @@ def test_cancelar_entre_a_gravacao_e_a_marca_de_origem_nao_ressuscita(
     executor_mod._ciclo_executor(config=None)
     assert robo.chamadas == [], "nenhum chamado pode nascer de um item cancelado na fresta"
     assert core.obter_agendamento(ag_id)["status"] == core.AG_CANCELADO
+
+
+# --------------------------------------------------------------------------
+# Reabrir um agendamento que falhou
+# --------------------------------------------------------------------------
+# Nasceu do #124 em producao: falhou sem criar nada, obra tres dias depois, e
+# a unica acao na tela era dispensar. Refazer significava redigitar o
+# formulario inteiro com os dados ja no banco e os anexos ja no servidor.
+def _falhou(core, dados, chamado_pai=None, **kw):
+    ag_id, _ = _cria(core, dados, **kw)
+    core._finalizar_agendamento(ag_id, core.AG_ERRO, chamado_pai=chamado_pai,
+                                erro="Selenium: elemento nao encontrado")
+    return ag_id
+
+
+def test_reabrir_sem_hora_devolve_para_a_fila_agora(core, dados_validos):
+    """'Abrir agora': so muda a hora marcada. Quem executa e o executor."""
+    ag_id = _falhou(core, dados_validos)
+
+    assert core.reabrir_agendamento(ag_id) is True
+
+    ag = core.obter_agendamento(ag_id)
+    assert ag["status"] == core.AG_PENDENTE
+    executar, _ = core.agendamentos_a_executar()
+    assert ag_id in [a["id"] for a in executar], "o executor tem que pegar no proximo ciclo"
+
+
+def test_reabrir_com_hora_marca_para_depois(core, dados_validos):
+    """Remarcar: fica pendente, mas o executor nao pega antes da hora."""
+    ag_id = _falhou(core, dados_validos)
+    quando = core.agora_br() + timedelta(days=2)
+
+    assert core.reabrir_agendamento(ag_id, quando) is True
+
+    assert core.obter_agendamento(ag_id)["status"] == core.AG_PENDENTE
+    executar, _ = core.agendamentos_a_executar()
+    assert ag_id not in [a["id"] for a in executar], "ainda nao chegou a hora"
+
+
+def test_reabrir_RECUSA_quando_o_chamado_pai_ja_existe(core, dados_validos):
+    """O risco inteiro da funcionalidade, em um teste.
+
+    Erro que aconteceu DEPOIS de criar o pai deixa `chamado_pai` preenchido.
+    Reabrir devolveria para a fila, o executor reivindicaria de novo e abriria
+    um SEGUNDO pai para a mesma solicitacao -- e chamado duplicado nao tem
+    desfazer. A recusa e condicao do UPDATE, nao `if` lido antes.
+    """
+    ag_id = _falhou(core, dados_validos, chamado_pai="2026100962000123")
+
+    assert core.reabrir_agendamento(ag_id) is False
+    assert core.reabrir_agendamento(ag_id, core.agora_br() + timedelta(days=1)) is False
+    assert core.obter_agendamento(ag_id)["status"] == core.AG_ERRO, "nao pode ter voltado para a fila"
+
+
+def test_reabrir_recusa_chamado_pai_string_vazia(core, dados_validos):
+    """`chamado_pai = ''` e `NULL` precisam valer o mesmo para o guard.
+
+    Sem o `OR chamado_pai = ''` no WHERE, uma string vazia passaria pela
+    checagem de NULL e o guard teria um buraco silencioso.
+    """
+    ag_id = _falhou(core, dados_validos, chamado_pai="")
+
+    assert core.reabrir_agendamento(ag_id) is True, "vazio nao e chamado criado"
+
+
+@pytest.mark.parametrize("status_atual", ["pendente", "executando", "executado", "cancelado"])
+def test_reabrir_so_alcanca_quem_terminou_em_erro(core, dados_validos, status_atual):
+    """Reabrir `executando` devolveria para `pendente` com o robo nele."""
+    ag_id, _ = _cria(core, dados_validos)
+    if status_atual != "pendente":
+        core._finalizar_agendamento(ag_id, status_atual)
+
+    assert core.reabrir_agendamento(ag_id) is False
+    assert core.obter_agendamento(ag_id)["status"] == status_atual
+
+
+def test_reabrir_preserva_os_anexos(core, dados_validos, anexo):
+    """A foto da localizacao e o motivo de a divisao escolher aquele artigo.
+
+    Os anexos sobrevivem ao erro de proposito: `_remover_anexos_agendamento()`
+    so roda no sucesso e no cancelamento. Se reabrir perdesse a foto, o chamado
+    filho nasceria sem ela.
+    """
+    ag_id = _falhou(core, dados_validos, anexos=[anexo])
+    antes = json.loads(core.obter_agendamento(ag_id)["arquivos_json"])
+    assert antes and all(os.path.exists(a) for a in antes)
+
+    core.reabrir_agendamento(ag_id)
+
+    depois = json.loads(core.obter_agendamento(ag_id)["arquivos_json"])
+    assert depois == antes
+    assert all(os.path.exists(a) for a in depois), "os arquivos ainda tem que estar em disco"
+
+
+def test_reabrir_nao_apaga_o_historico_da_tentativa_anterior(core, dados_validos):
+    """Zerar `tentativas` esconderia que este agendamento ja falhou antes."""
+    ag_id = _falhou(core, dados_validos)
+    tentativas = core.obter_agendamento(ag_id)["tentativas"]
+    assert tentativas == 1
+
+    core.reabrir_agendamento(ag_id)
+
+    ag = core.obter_agendamento(ag_id)
+    assert ag["tentativas"] == tentativas, "o contador conta tentativas, nao reaberturas"
+    assert ag["ultimo_erro"], "o motivo da falha anterior segue registrado ate a proxima"
+
+
+def test_reabrir_tira_do_alerta_de_chamado_nao_aberto(core, dados_validos):
+    """Reabrir resolve o alarme sem precisar dispensar o agendamento.
+
+    Antes disto as duas unicas saidas eram dispensar (perdendo o registro da
+    intencao) ou esperar; agora reabrir sai do estado `erro` e o alerta apaga
+    na hora, porque ele e derivado do banco.
+    """
+    ag_id = _falhou(core, dados_validos)
+    assert len(core.agendamentos_com_erro(core.agora_br() - timedelta(hours=24))) == 1
+
+    core.reabrir_agendamento(ag_id)
+
+    assert core.agendamentos_com_erro(core.agora_br() - timedelta(hours=24)) == []

@@ -5,6 +5,26 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.51.0] — 2026-10-09 — reabrir o que falhou, em vez de redigitar
+
+### Adicionado
+- **Agendamento que falhou pode voltar para a fila pela própria aba Agendados**, em "Agendamentos encerrados": **Abrir agora** ou **Reagendar**. Antes a única ação disponível era *Dispensar*, e refazer o chamado significava redigitar o formulário inteiro — com os dados já no banco e os anexos já no servidor. Nasceu do **#124**: falhou em 06/10 sem criar nada, a obra era em 09/10, e a saída foi digitar tudo de novo na véspera.
+- **Rota `POST /agendamentos/{id}/reabrir`.** Sem `executar_em` é "abrir agora"; com ele é remarcação, e vale a mesma regra do `PUT` — precisa ser futura.
+
+### Mudança de comportamento em produção
+- **Um agendamento em `erro` deixou de ser estado terminal.** Ele pode voltar para `pendente` e ser executado de novo. A proteção contra chamado duplicado continua sendo a de sempre (`reivindicar_agendamento()`), mais o guard novo abaixo.
+
+### Notas técnicas
+- **O risco inteiro da funcionalidade é um só, e tem guard próprio: reabrir NUNCA alcança um agendamento que já tem `chamado_pai`.** Erro que aconteceu *depois* de o pai nascer no OTRS deixa esse campo preenchido; devolver para a fila faria o executor reivindicar de novo e abrir um **segundo pai** para a mesma solicitação, e chamado duplicado não tem desfazer. O comentário de `AG_STATUS_CANCELAVEIS` já tinha descrito exatamente este perigo na v1.49 — a funcionalidade só precisou respeitá-lo.
+- A recusa é **condição do próprio `UPDATE`** (`AND (chamado_pai IS NULL OR chamado_pai = '')`), não um `if` lido antes: entre a leitura e a escrita o executor pode ter mexido na linha. É a mesma estratégia atômica de `reivindicar_agendamento()`. O `OR chamado_pai = ''` não é zelo: sem ele a string vazia passaria pela checagem de `NULL` e o guard teria um buraco silencioso — há teste para isso.
+- `AG_STATUS_REABRIVEIS` é tupla **própria**, pelo mesmo motivo que `AG_STATUS_CANCELAVEIS`: alargar `AG_STATUS_EDITAVEIS` alcançaria `remarcar` e `antecipar`, que é o caminho perigoso.
+- **Reabrir não perde os anexos.** `_remover_anexos_agendamento()` só roda no sucesso e no cancelamento, e `agendamentos_anexos/` não é varrido pelas 24h de `temp_uploads/` — a foto da localização sobrevive ao erro. Há teste conferindo que os arquivos continuam em disco depois da reabertura.
+- **Não zera `tentativas` nem limpa `ultimo_erro`**: os dois são o histórico da tentativa anterior, e `_finalizar_agendamento()` sobrescreve ambos na próxima. Zerar esconderia que aquele agendamento já falhou antes.
+- **O seletor de "Reagendar" nasce com a hora ORIGINAL, que quase sempre já passou, e a API recusa data passada.** É deliberado nos dois lados: mostra ao operador quando *era* para ter rodado, e o obriga a escolher a hora nova em vez de a execução disparar sem ele perceber que pediu isso. Quem quer imediato usa "Abrir agora", e a mensagem do 422 diz isso.
+- Reabrir **apaga o alerta de "chamado não aberto" na hora**, porque ele é derivado do banco. Até aqui as únicas saídas eram dispensar (perdendo o registro da intenção) ou esperar.
+- A decisão "pode reabrir?" vive em `agendados-dados.js` (`motivoParaNaoReabrir`), não dentro do `.jsx`: é lógica, e lógica no componente só se prova clicando. A tela nunca é a autoridade — ela evita um 409 garantido e explica o porquê; quem recusa é o `UPDATE`.
+- Oito mutações no fonte, todas vermelhas, arquivos restaurados por sha256. Front: 212 → **221 testes**.
+
 ## [1.50.3] — 2026-10-08 — o alarme calava justamente na véspera da obra
 
 ### Corrigido
