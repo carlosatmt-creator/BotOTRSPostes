@@ -1,6 +1,6 @@
 # Migração do bot para o VPS ARM — plano e medições
 
-> **Estado:** plano aprovado em 09/10/2026. **Fase 0 escrita e verificada (v1.52.0, commit `02f13b9`) — falta o deploy.** Fases 1 a 4 pendentes.
+> **Estado:** plano aprovado em 09/10/2026. **Fase 0 NO AR em produção (v1.52.1).** Chromium 154 rodando no ZimaOS. Fases 1 a 4 pendentes.
 > Documento vivo: cada fase concluída vira registro do que foi feito, não some.
 
 ## Por que
@@ -207,6 +207,49 @@ export DOCKER_CONFIG=/tmp/dockercfg && mkdir -p $DOCKER_CONFIG
 **Para deployar a Fase 0:** a imagem já está construída no ZimaOS; é só rodar o
 `scripts/deploy.sh`. Depois, **criar um chamado real** — o navegador mudou de
 Chrome 145 para Chromium 154, e isso só se prova assim.
+
+#### Três lições do deploy da Fase 0 — todas valem para o cutover
+
+**1. `docker restart` NÃO troca a imagem.** O deploy da v1.52.0 passou nos sete
+checks e anunciou "Pronto" com os quatro containers ainda na imagem antiga:
+`restart` reusa o container existente, preso à imagem com que foi **criado**.
+Nada denunciava, porque o código vem do bind mount e roda igual nas duas.
+
+Consequência para a migração: **na VPS os containers nascem novos, então isso
+não se repete lá** — mas o `deploy.sh` ganhou duas guardas (recriar no passo 6,
+conferir no passo 7 com `morrer`) e elas valem para qualquer troca de imagem
+futura, inclusive a da própria VPS se a tag mudar.
+
+**2. O CLI do ZimaOS não acha nem `docker compose` nem `docker build`.** Os
+plugins existem em `/usr/lib/docker/cli-plugins/` e o config padrão
+`/DATA/.docker` não é gravável pelo usuário. O que funciona:
+
+```bash
+export DOCKER_CONFIG=/tmp/dockercfg-otrsbot && mkdir -p $DOCKER_CONFIG
+/usr/lib/docker/cli-plugins/docker-compose -f <compose> up -d --force-recreate executor api web backup
+/usr/lib/docker/cli-plugins/docker-buildx  build --load -t <tag> <dir>
+```
+
+**3. O túnel WireGuard NÃO alcança o host — agora verificado.** O aviso de
+"não verificado de ponta a ponta" caiu, e a resposta é a desfavorável:
+
+```
+ping 10.8.0.1  -> 0% de perda, 7 ms
+ssh  10.8.0.1  -> Connection refused
+```
+
+O `10.8.0.1` é o endereço **dentro do container do wg-easy**, não do host. O
+túnel entrega pacote na rede, não nos serviços do ZimaOS. Isso **encarece a
+Fase 3**: alcançar a Evolution por ele não é "acrescentar um AllowedIPs" —
+falta o encaminhamento do container para o host. Tratar como peça a projetar,
+não como configuração de uma linha.
+
+Descoberto por acidente, do jeito mais útil: a VPN do notebook capturou a rota
+da LAN e o deploy abortou no passo 1, limpo, sem tocar em nada. O servidor
+estava perfeito o tempo todo — o VPS alcançava o túnel dele de São Paulo com
+0% de perda. **O que caiu foi o acesso do operador**, que é o terceiro tipo de
+queda e aquele em que a migração mais ajuda: com o painel atrás de um hostname
+público, bastaria o 4G do celular.
 
 ### Fase 1 — preparar a VPS, sem cortar nada
 
