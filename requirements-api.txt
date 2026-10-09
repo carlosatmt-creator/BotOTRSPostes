@@ -4,10 +4,10 @@
 # interface. Até a v1.32.0 apontava para uma lista maior e o container
 # instalava sete pacotes que jamais usaria, a cada arranque.
 -r requirements-core.txt
-fastapi>=0.115,<1.0
-uvicorn[standard]>=0.30,<1.0
+fastapi==0.141.1
+uvicorn[standard]==0.52.1
 # Exigido pelo FastAPI para ler multipart — é o que `POST /anexos` usa.
 # Vinha de carona num pacote maior e sumiu quando a cadeia encolheu, derrubando
 # a API na v1.32.0. É o caso exato do aviso escrito no requirements-web.txt:
 # depender de dependência transitiva é como uma mudança alheia quebra o build.
-python-multipart>=0.0.9
+python-multipart==0.0.32

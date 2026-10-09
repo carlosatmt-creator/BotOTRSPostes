@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v5
 
       # 3.11 de propósito: é a versão que roda em produção (container
-      # cimg/python:3.11-browsers). Testar aqui no que o servidor usa vale
+      # otrsbot/py311-chromium, Python 3.11). Testar aqui no que o servidor usa vale
       # mais do que cobrir versões que ninguém executa.
       - uses: actions/setup-python@v6
         with:

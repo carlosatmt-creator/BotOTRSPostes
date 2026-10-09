@@ -682,3 +682,125 @@ def test_bak_que_funciona_nao_inventa_aviso(core, tmp_path):
         "aviso que aparece sempre deixa de ser lido"
     with open(alvo + ".bak", encoding="utf-8") as fh:
         assert _json.load(fh) == {"versao": "antiga"}, "o .bak guarda o ANTERIOR"
+
+
+# --------------------------------------------------------------------------
+# 8. docker-compose.yml -> os caminhos ABSOLUTOS gravados dentro do banco
+# --------------------------------------------------------------------------
+# O banco guarda caminho absoluto de anexo. Medido em producao (09/10/2026):
+# 61 registros com ["/app/agendamentos_anexos/<uuid>.png"] em `arquivos_json`,
+# e core/executor.py filtra esses caminhos por os.path.isfile() sobre a STRING
+# LITERAL.
+#
+# Consequencia: montar o codigo em qualquer destino que nao seja /app faz o
+# anexo DESAPARECER do chamado em silencio. Nao vira AG_ERRO, nao entra em
+# core/saude.py, nao acende 503, nao manda WhatsApp. O chamado nasce sem a foto
+# da obra -- que e justamente o que a escolha do artigo na divisao existe para
+# preservar (convencao 4) -- e ninguem fica sabendo.
+#
+# Ate aqui /app era HABITO: os quatro servicos coincidiam. Na migracao para o
+# VPS alguem vai reescrever esses volumes, e o lado de origem MUDA
+# (/DATA/AppData/otrs-bot deixa de existir). Este teste trava o lado que NAO
+# pode mudar.
+DESTINO_DO_CODIGO = "/app"
+
+# Servicos que montam o codigo da aplicacao. O `watchdog` fica de fora de
+# proposito: ele monta /DATA/AppData/otrs-watchdog em /watchdog, e e outro
+# programa -- nao le o banco nem abre chamado.
+SERVICOS_COM_CODIGO = {"otrs_executor", "otrs_api", "otrs_web", "otrs_backup"}
+
+
+def _blocos_de_servico():
+    """Corta o compose em (container_name, texto do bloco). Regex, nao YAML:
+    este arquivo ja le o compose assim (ver secao 5) e nao vale trazer uma
+    dependencia nova para quatro linhas."""
+    texto = _ler("docker-compose.yml")
+    # Um servico comeca em 4 espacos + nome + ':' e vai ate o proximo.
+    partes = re.split(r"^ {4}(?=[a-z_]+:\s*$)", texto, flags=re.M)
+    blocos = {}
+    for parte in partes:
+        m = re.search(r"^\s*container_name:\s*(\S+)", parte, re.M)
+        if m:
+            blocos[m.group(1)] = parte
+    return blocos
+
+
+def test_todo_servico_com_codigo_monta_em_app():
+    """O DESTINO do bind mount precisa ser /app nos quatro. A ORIGEM pode ser
+    o que o host quiser -- e vai mudar no VPS."""
+    blocos = _blocos_de_servico()
+    faltando = SERVICOS_COM_CODIGO - set(blocos)
+    assert not faltando, f"servicos sumiram do compose: {sorted(faltando)}"
+
+    for nome in sorted(SERVICOS_COM_CODIGO):
+        destinos = re.findall(r"^\s*-\s*[^\s:]+:(\S+)\s*$", blocos[nome], re.M)
+        assert DESTINO_DO_CODIGO in destinos, (
+            f"o servico {nome} nao monta nada em {DESTINO_DO_CODIGO} (destinos: {destinos}). "
+            f"O banco guarda caminho absoluto /app/agendamentos_anexos/...; mudar o "
+            f"ponto de montagem faz o anexo sumir do chamado SEM erro nenhum."
+        )
+
+
+def test_todo_servico_com_codigo_tem_working_dir_app():
+    """`working_dir` precisa casar com o destino: o `pip install -r
+    requirements-*.txt` do command e relativo, e os caminhos do banco sao
+    absolutos. Os dois apontam para o mesmo lugar ou nada funciona."""
+    blocos = _blocos_de_servico()
+    for nome in sorted(SERVICOS_COM_CODIGO):
+        m = re.search(r"^\s*working_dir:\s*(\S+)", blocos[nome], re.M)
+        assert m, f"{nome} esta sem working_dir"
+        assert m.group(1) == DESTINO_DO_CODIGO, (
+            f"{nome} tem working_dir={m.group(1)!r}, esperado {DESTINO_DO_CODIGO!r}"
+        )
+
+
+def test_nenhum_servico_declara_entrypoint_de_imagem_antiga():
+    """`/docker-entrypoint.sh` era arquivo da cimg/python:3.11-browsers.
+
+    Os quatro servicos o declaravam na mao, repetindo o default da propria
+    imagem, e o que ele fazia (subir `Xvfb :99`) estava MORTO em producao --
+    `ps` no container mostrava so `sh` e `python`, com MODO_HEADLESS=True.
+    Com a imagem propria o arquivo nao existe: se alguem reintroduzir a chave,
+    os quatro containers morrem no arranque, antes de qualquer linha de Python,
+    e o erro nao parece em nada com "faltou ajustar o compose".
+    """
+    texto = _ler("docker-compose.yml")
+    assert "/docker-entrypoint.sh" not in texto, (
+        "o compose voltou a citar /docker-entrypoint.sh, que so existia na imagem cimg"
+    )
+
+
+def test_a_imagem_do_compose_e_a_que_o_dockerfile_constroi():
+    """A tag carrega a versao do Chromium, e e ela que da reprodutibilidade:
+    a imagem e construida uma vez e `pull_policy: never` impede troca por
+    acidente. Se o Dockerfile mudar de base sem a tag mudar, o container
+    continua rodando a imagem velha e ninguem percebe."""
+    texto = _ler("docker-compose.yml")
+    imagens = set(re.findall(r"^\s*image:\s*(\S+)", texto, re.M))
+    do_app = {i for i in imagens if i.startswith("otrsbot/")}
+    assert len(do_app) == 1, f"esperava UMA imagem propria no compose, achei {sorted(do_app)}"
+
+    # Nas linhas `image:`, nao no arquivo: o cabecalho CITA a cimg de proposito,
+    # para registrar o que mudou e por que. Teste que proibisse a palavra
+    # apagaria o historico junto com o defeito.
+    assert not [i for i in imagens if i.startswith("cimg/")], (
+        f"o compose ainda USA a cimg, que e amd64-only e nao tem chromedriver: {sorted(imagens)}"
+    )
+    dockerfile = _ler("Dockerfile")
+    assert "python:3.11-slim-bookworm" in dockerfile, (
+        "a base precisa ser bookworm: o chromium do trixie depende de libasound2t64, "
+        "nome diferente, e a tag flutuante python:3.11-slim ja aponta para trixie"
+    )
+    # Os pacotes que o apt INSTALA, nao a palavra solta: os comentarios deste
+    # Dockerfile explicam longamente por que o chromium-driver importa, e
+    # procurar a palavra no arquivo inteiro passava verde com a linha de
+    # instalacao removida. Mutacao pegou.
+    bloco = re.search(r"apt-get install[^\n]*\n((?:\s+\S+\s*\\\n)+)", dockerfile)
+    assert bloco, "nao achei o bloco de apt-get install no Dockerfile"
+    pacotes = {l.strip().rstrip("\\").strip() for l in bloco.group(1).splitlines()}
+    for exigido in ("chromium", "chromium-driver"):
+        assert exigido in pacotes, (
+            f"o Dockerfile nao instala {exigido!r} (instala: {sorted(pacotes)}). "
+            f"E o par chromium/chromium-driver do apt que garante as versoes casadas; "
+            f"sem o driver volta-se ao webdriver_manager, que NAO publica build aarch64."
+        )

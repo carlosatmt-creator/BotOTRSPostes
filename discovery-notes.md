@@ -12,7 +12,7 @@ O container que rodava em produção **não correspondia ao `Dockerfile` do proj
 
 | | Dockerfile (repo) | Container real (produção) |
 |---|---|---|
-| Imagem base | `python:3.11-slim` + Chrome via apt | `cimg/python:3.11-browsers` |
+| Imagem base | `python:3.11-slim` + Chrome via apt | `cimg/python:3.11-browsers` (até 09/10/2026; hoje é `otrsbot/py311-chromium`, ver §11) |
 | Porta | 4000 | **4500** |
 | Origem | build do Dockerfile | `docker-compose.yml` gerado pelo CasaOS/Portainer |
 

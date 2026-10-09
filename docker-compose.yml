@@ -1,9 +1,16 @@
 # Descrição fiel do que roda em produção (ZimaOS/CasaOS, 10.10.10.10).
 #
-# Não há build: a imagem `cimg/python:3.11-browsers` já vem com Chrome e
-# chromedriver casados, e cada container instala as dependências no arranque.
-# O código NÃO é copiado para dentro da imagem — vem do bind mount, que é o que
-# permite o deploy ser cópia de arquivo + restart, sem rebuild.
+# A imagem é construída UMA vez a partir do `Dockerfile` da raiz e fica
+# fixada pela tag; `pull_policy: never` garante que ninguém a troque por
+# acidente. O DEPLOY continua sem build: o código NÃO é copiado para dentro da
+# imagem, vem do bind mount, e por isso deploy é cópia de arquivo + restart.
+#
+# Antes daqui a imagem era `cimg/python:3.11-browsers`, e o comentário deste
+# bloco afirmava que ela "já vem com Chrome e chromedriver casados". Era falso:
+# medido em 09/10/2026, `which chromedriver` dentro do container não achava
+# nada, e o driver vinha do `webdriver_manager` a cada arranque, numa versão
+# que nem casava com o Chrome da imagem. Agora o par vem do apt do Debian, que
+# o declara como dependência exata. Ver o Dockerfile e `docs/migracao-vps.md`.
 #
 # Os três serviços são gerenciados por compose (projeto `otrsbot`) desde a
 # v1.26.0 — `docker compose ps` mostra todos. Antes disso, `otrs_executor` e
@@ -23,7 +30,7 @@ services:
     # próprio para subir junto com o container, sem depender de alguém abrir a
     # página. É o ÚNICO lugar que executa: a API e o front só gravam pedidos.
     executor:
-        image: cimg/python:3.11-browsers
+        image: otrsbot/py311-chromium:154
         pull_policy: never
         container_name: otrs_executor
         user: root
@@ -31,8 +38,6 @@ services:
         working_dir: /app
         volumes:
             - /DATA/AppData/otrs-bot:/app
-        entrypoint:
-            - /docker-entrypoint.sh
         command:
             - sh
             - -c
@@ -42,7 +47,7 @@ services:
     # API HTTP. Escuta só em 127.0.0.1 de propósito: a escrita exige token, mas
     # não há motivo para expor enquanto não houver um front em outra máquina.
     api:
-        image: cimg/python:3.11-browsers
+        image: otrsbot/py311-chromium:154
         pull_policy: never
         container_name: otrs_api
         user: root
@@ -50,8 +55,6 @@ services:
         working_dir: /app
         volumes:
             - /DATA/AppData/otrs-bot:/app
-        entrypoint:
-            - /docker-entrypoint.sh
         command:
             - sh
             - -c
@@ -65,7 +68,7 @@ services:
     # Ver `web_server.py`. O `web/dist` precisa estar no bind mount: o build
     # roda fora daqui (`npm run build` em web/) e sobe junto com o código.
     web:
-        image: cimg/python:3.11-browsers
+        image: otrsbot/py311-chromium:154
         pull_policy: never
         container_name: otrs_web
         user: root
@@ -73,8 +76,6 @@ services:
         working_dir: /app
         volumes:
             - /DATA/AppData/otrs-bot:/app
-        entrypoint:
-            - /docker-entrypoint.sh
         command:
             - sh
             - -c
@@ -97,7 +98,7 @@ services:
     #
     # Sem `pip install`: o script só usa a biblioteca padrão do Python.
     backup:
-        image: cimg/python:3.11-browsers
+        image: otrsbot/py311-chromium:154
         pull_policy: never
         container_name: otrs_backup
         user: root
@@ -106,8 +107,6 @@ services:
         volumes:
             - /DATA/AppData/otrs-bot:/app
             - /media/HDD-Storage/backups/otrs-bot:/backups
-        entrypoint:
-            - /docker-entrypoint.sh
         command:
             - sh
             - -c

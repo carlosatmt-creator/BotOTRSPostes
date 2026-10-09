@@ -110,6 +110,29 @@ ok "versão $VERSAO_ANTES · histórico $HISTORICO_ANTES · agendamentos $AGENDA
 
 [ "$HISTORICO_ANTES" -gt 0 ] || morrer "o histórico veio com 0 registros — a API não respondeu direito"
 
+# A IMAGEM PRECISA JA EXISTIR NO SERVIDOR. Este script nao constroi nada, e o
+# compose usa `pull_policy: never` -- entao um restart com a imagem ausente nao
+# cai para o Docker Hub: ele simplesmente NAO sobe, e os quatro containers
+# morrem juntos, inclusive a API que daria o diagnostico.
+#
+# Ate 09/10/2026 isso nao podia acontecer, porque a imagem era publica
+# (`cimg/python:3.11-browsers`) e ja estava la desde sempre. Com a imagem
+# propria, construida a parte pelo `Dockerfile` da raiz, passou a ser um jeito
+# novo de derrubar producao inteira -- e silencioso, porque o restart "funciona".
+IMAGEM="$(grep -m1 -oE 'image: (otrsbot/[^[:space:]]+)' "$RAIZ/docker-compose.yml" | cut -d' ' -f2)"
+if [ -n "$IMAGEM" ]; then
+  if remoto "docker image inspect '$IMAGEM' >/dev/null 2>&1"; then
+    ok "imagem $IMAGEM presente no servidor"
+  else
+    morrer "a imagem $IMAGEM NAO existe no servidor e o compose nao faz pull (pull_policy: never).
+   Construa antes, no servidor:
+     export DOCKER_CONFIG=/tmp/dockercfg && mkdir -p \$DOCKER_CONFIG
+     /usr/lib/docker/cli-plugins/docker-buildx build --load -t $IMAGEM <dir-com-Dockerfile>
+   (o \`docker build\` do ZimaOS nao acha o plugin buildx, e o config padrao
+    /DATA/.docker nao e gravavel pelo usuario -- dai as duas linhas acima)"
+  fi
+fi
+
 # ---------------------------------------------------------------- 2. drift
 azul "2. Alguém editou direto no servidor?"
 

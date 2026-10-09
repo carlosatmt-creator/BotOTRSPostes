@@ -9,8 +9,23 @@
 #
 # Versões travadas pelo mesmo motivo de sempre: uma atualização do Selenium
 # muda comportamento do robô sem aviso.
-selenium>=4.44.0,<5.0.0
-webdriver-manager>=4.0.0,<5.0.0
-python-dotenv>=1.0.0,<2.0.0
-packaging>=24.0
-requests>=2.31.0,<3.0.0
+#
+# VERSÕES TRAVADAS EM `==`, NAS QUE PRODUÇÃO RODA (medidas por `pip freeze`
+# dentro dos containers em 09/10/2026). Antes eram FAIXAS, e o comentário acima
+# dizia "travadas" sem ser verdade: o `pip install` é o PID 1 de cada container
+# e resolve a cada arranque, então `selenium>=4.44.0,<5.0.0` já entregaria
+# 4.50.0 hoje — sem ninguém escolher.
+#
+# Isso passou a importar porque a migração para o VPS ARM trocaria arquitetura,
+# navegador E versão do Selenium na mesma mudança, num robô que dirige UI por
+# seletor CSS e que não tem fila de teste para errar à vontade. Travar aqui
+# deixa UMA variável por vez. Ver `docs/migracao-vps.md`.
+#
+# Para subir uma versão: mude aqui, recrie o container
+# (`docker compose up -d --force-recreate <serviço>` — `restart` não basta) e
+# verifique criando um chamado real.
+selenium==4.46.0
+webdriver-manager==4.1.2
+python-dotenv==1.2.2
+packaging==26.0
+requests==2.34.2

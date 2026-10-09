@@ -7,4 +7,4 @@
 # declarado aqui de propósito: este arquivo é a lista do que ESTE processo usa,
 # e depender de dependência transitiva é como um upgrade alheio quebra o build.
 -r requirements-api.txt
-httpx>=0.27,<1.0
+httpx==0.28.1

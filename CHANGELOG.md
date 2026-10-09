@@ -5,6 +5,32 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.52.0] — 2026-10-09 — a imagem que dizia ter chromedriver, e não tinha
+
+Fase 0 da migração para o VPS ARM (`docs/migracao-vps.md`). Nada aqui é sobre ARM: é a correção que o projeto já devia ter, e que por acaso também desbloqueia o ARM.
+
+### Corrigido
+- **A imagem de produção nunca teve chromedriver, ao contrário do que quatro lugares afirmavam.** Medido dentro do container em 09/10: `which chromedriver` → *not found*. O driver real vinha do `webdriver_manager`, baixado a cada arranque para `/root/.wdm/`, numa versão (145.0.7632.117) que **nem casava** com o Chrome da imagem (145.0.7632.159). A frase "a imagem já vem com Chrome e chromedriver casados" estava no topo do `docker-compose.yml`, no `CLAUDE.md:138`, no `spec.md:94` e na `discovery-notes.md:15` — e era falsa desde sempre. Agora o par vem do apt do Debian, que declara `chromium-driver Depends: chromium (= mesma versão)`: o pareamento é garantido pelo gerenciador de pacotes, que é a vantagem descrita na convenção 18, valendo de verdade pela primeira vez.
+- **Os quatro `entrypoint: /docker-entrypoint.sh` eram redundância sobre algo morto.** Repetiam o default da própria imagem cimg, e o que o script fazia — subir `Xvfb :99` — não aparecia no `ps` do container. Com `MODO_HEADLESS=True` o robô usa `--headless=new` e nunca encosta num display.
+- **Os requirements diziam "versões travadas" e eram faixas.** O `pip install` é o PID 1 de cada container e resolve a cada arranque: medido hoje, produção roda `selenium 4.46.0` e a faixa `>=4.44.0,<5.0.0` resolve **4.51.0**. Um `--force-recreate` saltaria cinco versões menores sem ninguém escolher. As cinco linhas do `-core`, as três do `-api` e a do `-web` passaram a `==`, nas versões medidas em produção.
+
+### Adicionado
+- **`Dockerfile` na raiz** — `python:3.11-slim-bookworm` + `chromium` + `chromium-driver` + `fonts-liberation`. O código **não** entra na imagem: continua vindo do bind mount, e o deploy segue sendo cópia de arquivo + restart.
+- **O `deploy.sh` recusa subir se a imagem não existir no servidor.** Com `pull_policy: never`, um restart sem a imagem não cai para o Docker Hub — os quatro containers simplesmente morrem juntos, inclusive a API que daria o diagnóstico. Antes isso era impossível (a imagem era pública e estava lá desde sempre); com imagem própria virou um jeito novo e silencioso de derrubar produção inteira.
+- **Quatro testes de coerência** (`tests/test_coerencia_config.py`): destino do volume e `working_dir` são `/app` nos quatro serviços, ninguém reintroduz o entrypoint da imagem antiga, e a imagem do compose casa com o que o `Dockerfile` constrói.
+
+### Mudança de comportamento em produção
+- **O navegador mudou**: Chrome 145 → **Chromium 154.0.8037.92**, com ChromeDriver 154.0.8037.92. É a mudança mais significativa desta versão e precisa ser verificada criando um chamado real.
+- **A imagem precisa ser construída no servidor ANTES do deploy.** O `deploy.sh` agora aborta com a instrução se faltar.
+
+### Notas técnicas
+- **Por que isto é a Fase 0, e no x86**: a migração para o VPS trocaria arquitetura, navegador **e** versão do Selenium na mesma mudança, num robô que dirige UI por seletor CSS e sem fila de teste no OTRS para errar à vontade. Fazer navegador e dependências agora, no servidor que já funciona e com o `deploy.sh` de sempre como rollback, deixa **uma** variável para a migração.
+- **Bookworm, não trixie, e nunca a tag flutuante.** O chromium do bookworm depende de `libasound2`, nome anterior à transição `time_t64`; no trixie o pacote é `libasound2t64`, e `python:3.11-slim` já aponta para trixie.
+- **Sem versão fixa de apt no Dockerfile**: fixar `chromium=154.0.8037.92-1~deb12u1` daria reprodutibilidade por algumas semanas e depois um build quebrado, porque o Debian retira a versão antiga do pool na correção seguinte. A reprodutibilidade aqui vem da tag + `pull_policy: never`: o container só troca de navegador quando alguém reconstrói de propósito.
+- **Verificado no servidor, não suposto**: a imagem foi construída no ZimaOS e, num container descartável, `obter_caminho_chromedriver()` devolveu `/usr/bin/chromedriver` (o ramo do SISTEMA, não o `webdriver_manager`), `_primeiro_executavel()` devolveu `/usr/bin/chromium` com `binary_location` definido, o pin resolveu `selenium 4.46.0`, e o Selenium subiu o navegador, carregou a tela de login real do OTRS e encontrou o `#User` — o seletor exato que `_fazer_login()` usa.
+- **`docker build` não funciona no ZimaOS**: o plugin `docker-buildx` existe em `/usr/lib/docker/cli-plugins/` mas o CLI não o encontra, e o config padrão `/DATA/.docker` não é gravável pelo usuário. O caminho que funciona está na mensagem de erro do `deploy.sh`, para ninguém redescobrir isso sob pressão.
+- Seis mutações nos invariantes novos, todas vermelhas. Uma derrubou um teste **meu**: eu afirmava `"chromium-driver" in dockerfile`, e a palavra aparece nos comentários — passava verde com a linha de instalação removida. Passou a extrair a lista de pacotes do `apt-get install`. É a mesma classe de cegueira do teste anterior, que afirmava a palavra "obra" em vez da data.
+
 ## [1.51.0] — 2026-10-09 — reabrir o que falhou, em vez de redigitar
 
 ### Adicionado

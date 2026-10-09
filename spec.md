@@ -91,7 +91,7 @@ Lê e grava o `.env` preservando comentários/linhas. Chaves: `USUARIO`, `SENHA`
 ## 5. Deploy / Infra
 
 - **Servidor**: ZimaOS (CasaOS) em `10.10.10.10`, pasta `/DATA/AppData/otrs-bot/` montada como `/app` no container.
-- **Containers**: `otrs_web` (4500), `otrs_api` (127.0.0.1:4600) e `otrs_executor`, todos da imagem `cimg/python:3.11-browsers`, `network_mode: host`. Cada `command` roda `pip install -r <requisitos>` a cada start — não há build.
+- **Containers**: `otrs_web` (4500), `otrs_api` (127.0.0.1:4600) e `otrs_executor`, todos da imagem `otrsbot/py311-chromium:154`, `network_mode: host`. Cada `command` roda `pip install -r <requisitos>` a cada start — o **deploy** não tem build; a imagem é construída à parte, uma vez, pelo `Dockerfile` da raiz.
 - **Fluxo de atualização**: backup do banco e dos arquivos → cópia para o bind mount → `docker restart`. O detalhe está no `CLAUDE.md`, que é a fonte de verdade.
 
 ## 6. Riscos e mitigações
