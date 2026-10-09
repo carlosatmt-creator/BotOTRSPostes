@@ -1,6 +1,6 @@
 # Migração do bot para o VPS ARM — plano e medições
 
-> **Estado:** plano aprovado em 09/10/2026, Fase 0 em andamento.
+> **Estado:** plano aprovado em 09/10/2026. **Fase 0 escrita e verificada (v1.52.0, commit `02f13b9`) — falta o deploy.** Fases 1 a 4 pendentes.
 > Documento vivo: cada fase concluída vira registro do que foi feito, não some.
 
 ## Por que
@@ -170,6 +170,43 @@ funciona e onde o rollback é o `deploy.sh` de sempre.
 
 Critério de pronto: um chamado real criado em produção, no x86, com a imagem
 nova. **Aí metade do risco do ARM já morreu.**
+
+#### Fase 0 — o que ficou pronto em 09/10/2026 (v1.52.0)
+
+Escrita e verificada **no servidor**, não suposta. Falta só o deploy.
+
+| passo | estado |
+|---|---|
+| 1. `Dockerfile` na raiz | feito, e **construído no ZimaOS**: Chromium 154.0.8037.92 + ChromeDriver 154.0.8037.92, par casado |
+| 2. remover os 4 `entrypoint:` | feito |
+| 3. travar requirements | feito — e a deriva foi medida ao vivo: a faixa antiga resolve **4.51.0**, produção roda **4.46.0** |
+| 4. teste de coerência `/app` | feito, 4 testes, 6 mutações vermelhas |
+| 5. corrigir as 4 afirmações falsas | feito (`CLAUDE.md`, `spec.md`, `discovery-notes.md`, workflow do CI) |
+| extra: guarda no `deploy.sh` | feito — recusa subir se a imagem não existir no servidor |
+
+Verificação num container descartável com a imagem nova:
+
+```
+obter_caminho_chromedriver() -> /usr/bin/chromedriver   (ramo do SISTEMA)
+_primeiro_executavel(...)    -> /usr/bin/chromium       (binary_location definido)
+selenium                     -> 4.46.0                  (o pin resolve)
+Selenium subiu o navegador, carregou a tela de login REAL do OTRS
+e achou o #User — o seletor exato que _fazer_login() usa.
+```
+
+**Armadilha descoberta aqui, registrada para não custar tempo de novo:**
+`docker build` NÃO funciona no ZimaOS. O plugin existe em
+`/usr/lib/docker/cli-plugins/docker-buildx` mas o CLI não o encontra, e o
+config padrão `/DATA/.docker` não é gravável pelo usuário. O que funciona:
+
+```bash
+export DOCKER_CONFIG=/tmp/dockercfg && mkdir -p $DOCKER_CONFIG
+/usr/lib/docker/cli-plugins/docker-buildx build --load -t otrsbot/py311-chromium:154 <dir>
+```
+
+**Para deployar a Fase 0:** a imagem já está construída no ZimaOS; é só rodar o
+`scripts/deploy.sh`. Depois, **criar um chamado real** — o navegador mudou de
+Chrome 145 para Chromium 154, e isso só se prova assim.
 
 ### Fase 1 — preparar a VPS, sem cortar nada
 
