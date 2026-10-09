@@ -348,6 +348,85 @@ def test_dispensar_tira_da_contagem_de_erro_na_hora(core, dados_validos):
 
 
 # --------------------------------------------------------------------------
+# Até quando um erro é notícia
+# --------------------------------------------------------------------------
+# São dois critérios em OR, e o segundo nasceu de um caso real: o #124 falhou
+# em 06/10/2026 com obra marcada para 09/10, o alarme de 24h apagou no dia 07
+# e NADA avisou no dia 08, a véspera. Alarme que cala enquanto o prazo se
+# aproxima é pior que não ter alarme.
+#
+# A janela é empurrada para o FUTURO nestes testes (`agora + 1h`) para que
+# nada seja "recente": assim só o braço da OBRA pode fazer o registro
+# aparecer, e um teste que passe por causa do outro braço fica impossível.
+def _fora_da_janela(core):
+    return core.agora_br() + timedelta(hours=1)
+
+
+def test_erro_com_obra_por_vir_continua_sendo_noticia_fora_da_janela(core, dados_validos):
+    """O caso #124. Enquanto a obra não ocorreu, o chamado ainda precisa nascer."""
+    ag_id, _ = _cria(core, dados_validos, obra=obra_futura())
+    core._finalizar_agendamento(ag_id, core.AG_ERRO, erro="falhou")
+
+    (achado,) = core.agendamentos_com_erro(_fora_da_janela(core))
+
+    assert achado["id"] == ag_id
+
+
+def test_erro_com_obra_passada_cala_fora_da_janela(core, dados_validos):
+    """O contrapeso: sem isto o alarme nunca se apagaria.
+
+    Obra que já aconteceu não tem chamado a abrir — abrir agora só geraria
+    trabalho inútil na fila da equipe. Calar é o certo, e é o que impede o 503
+    preso para sempre.
+    """
+    ag_id, _ = _cria(core, dados_validos, obra="01/01/2020")
+    core._finalizar_agendamento(ag_id, core.AG_ERRO, erro="falhou")
+
+    assert core.agendamentos_com_erro(_fora_da_janela(core)) == []
+    assert len(core.agendamentos_com_erro(core.agora_br() - timedelta(hours=24))) == 1, \
+        "dentro da janela ele continua aparecendo — o primeiro braço não mudou"
+
+
+def test_obra_ilegivel_nao_mantem_o_alarme_aceso_para_sempre(core, dados_validos):
+    """Divergência DELIBERADA de `agendamentos_a_executar()`.
+
+    Lá, data ilegível desempata em executar: é ação única e foi o que o
+    operador pediu ao agendar. Aqui desempata em calar, porque o custo do
+    engano é oposto — um 503 que não se apaga nunca é como um monitor deixa de
+    ser lido. Sem data legível vale só a janela.
+    """
+    ag_id, _ = _cria(core, dados_validos, obra="sem data")
+    core._finalizar_agendamento(ag_id, core.AG_ERRO, erro="falhou")
+
+    assert core.agendamentos_com_erro(_fora_da_janela(core)) == []
+
+
+def test_obra_HOJE_ainda_e_noticia(core, dados_validos):
+    """A borda que mais importa: a obra é hoje e o chamado não existe.
+
+    O corte é o FIM do dia da obra, não o começo — às 7h da manhã do dia da
+    obra ainda dá tempo de abrir o chamado, e é justamente quando o aviso mais
+    vale.
+    """
+    hoje = core.agora_br().strftime("%d/%m/%Y")
+    ag_id, _ = _cria(core, dados_validos, dias=0, obra=hoje)
+    core._finalizar_agendamento(ag_id, core.AG_ERRO, erro="falhou")
+
+    (achado,) = core.agendamentos_com_erro(_fora_da_janela(core))
+
+    assert achado["id"] == ag_id
+
+
+def test_obra_de_ontem_ja_nao_e_noticia(core, dados_validos):
+    """O outro lado da mesma borda, para o corte não poder escorregar um dia."""
+    ontem = (core.agora_br() - timedelta(days=1)).strftime("%d/%m/%Y")
+    ag_id, _ = _cria(core, dados_validos, dias=0, obra=ontem)
+    core._finalizar_agendamento(ag_id, core.AG_ERRO, erro="falhou")
+
+    assert core.agendamentos_com_erro(_fora_da_janela(core)) == []
+
+
+# --------------------------------------------------------------------------
 # "Criar agora": antecipar em vez de executar na sessão
 # --------------------------------------------------------------------------
 def test_antecipar_traz_para_a_frente_da_fila(core, dados_validos):

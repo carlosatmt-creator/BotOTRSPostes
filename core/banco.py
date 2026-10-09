@@ -574,26 +574,62 @@ def listar_agendamentos(somente_abertos=False):
         cur = conn.execute(sql, AG_STATUS_ABERTOS if somente_abertos else ())
         return [_linha_agendamento(r) for r in cur.fetchall()]
 
-def agendamentos_com_erro(desde):
-    """Agendamentos que falharam a partir de `desde` (datetime com fuso).
+def agendamentos_com_erro(desde, agora=None):
+    """Agendamentos que falharam e sobre os quais AINDA dá para agir.
 
     Existe para o `/saude` — falha de execução era o ponto cego mais grave:
     o chamado NÃO foi aberto e o erro ficava só aqui, esperando alguém abrir a
     tela e notar.
 
-    Filtra por `executado_em`, que é quando a tentativa terminou, e não por
-    `executar_em`, que é quando ela estava PREVISTA: um agendamento de semana
-    passada que falhou hoje é notícia de hoje.
+    São DOIS critérios, em OR, porque um alarme vale enquanto ainda houver o
+    que fazer:
+
+    - **falhou agora há pouco** (`executado_em >= desde`). Pega a falha do dia
+      mesmo quando a obra já passou e não resta nada a fazer: é o aviso de
+      "aconteceu agora, veja". Filtra por `executado_em`, quando a tentativa
+      TERMINOU, e não por `executar_em`, quando ela estava prevista — um
+      agendamento de semana passada que falhou hoje é notícia de hoje.
+    - **a obra ainda não ocorreu**. Enquanto ela está no futuro o chamado
+      PRECISA ser aberto, e a idade da falha não muda isso. Sem este braço o
+      alarme calava 24h depois e ficava mudo justamente enquanto a obra se
+      aproximava: foi o que houve com o #124 em produção, que falhou em
+      06/10/2026 com obra marcada para 09/10 e não gerou aviso nenhum no dia
+      08 — a véspera.
+
+    **Data da obra ILEGÍVEL não entra pelo segundo braço**, e aqui o critério
+    diverge de propósito do `agendamentos_a_executar()`: lá o desempate é
+    executar, porque é ação única e foi o que o operador pediu ao agendar;
+    aqui seria um 503 que nunca se apaga, que é como um monitor deixa de ser
+    lido. Sem data legível vale só a janela.
+
+    O segundo braço é filtrado em Python, não em SQL, porque `data_obra` é
+    texto 'DD/MM/YYYY' — comparar isso no SQLite exigiria fatiar a string em
+    três pedaços e remontar, que quebra calado no registro malformado. `erro`
+    é estado terminal e raro (6 de 148 em produção), então ler as linhas e
+    filtrar aqui custa nada.
     """
+    agora = agora or agora_br()
+    limite = _iso_br(desde)
     with _conexao_agendamentos() as conn:
         conn.row_factory = sqlite3.Row
         cur = conn.execute(
-            "SELECT * FROM agendamentos WHERE status = ?"
-            " AND executado_em IS NOT NULL AND executado_em >= ?"
-            " ORDER BY executado_em DESC",
-            (AG_ERRO, _iso_br(desde)),
+            "SELECT * FROM agendamentos WHERE status = ? ORDER BY executado_em DESC",
+            (AG_ERRO,),
         )
-        return [_linha_agendamento(r) for r in cur.fetchall()]
+        linhas = [_linha_agendamento(r) for r in cur.fetchall()]
+
+    noticia = []
+    for ag in linhas:
+        executado_em = ag.get("executado_em")
+        # Comparação de STRING ISO-8601, como era no SQL: todos os carimbos
+        # saem de `_iso_br()`, mesmo offset, então a ordem lexicográfica é a
+        # cronológica.
+        recente = bool(executado_em) and executado_em >= limite
+        fim_da_obra = _fim_do_dia_obra(ag.get("data_obra"))
+        obra_por_vir = fim_da_obra is not None and agora <= fim_da_obra
+        if recente or obra_por_vir:
+            noticia.append(ag)
+    return noticia
 
 def obter_agendamento(ag_id):
     with _conexao_agendamentos() as conn:

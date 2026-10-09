@@ -5,6 +5,24 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.50.3] — 2026-10-08 — o alarme calava justamente na véspera da obra
+
+### Corrigido
+- **Agendamento que falhou parava de alarmar 24h depois, mesmo com a obra ainda por vir.** O `/saude` contava só o que falhou dentro de `OTRS_AG_ERRO_JANELA_H` (24h), e a janela existe por um bom motivo: é ela que apaga o alarme sozinho, para um 503 não ficar preso por causa de um chamado do mês passado. Só que ela media a coisa errada — a **idade da falha** em vez do **prazo que resta**. Caso real, o agendamento **#124**: falhou em 06/10 às 09:31 (Belo Horizonte, obra marcada para **09/10**), o alerta apagou no dia 07 e **nada avisou no dia 08**, a véspera. O sistema ficou mais calado quanto mais perto a obra chegava, que é o oposto do que um alarme deve fazer. Agora são **dois critérios em OR**: falhou nas últimas 24h **ou** a obra ainda não ocorreu.
+
+### Mudança de comportamento em produção
+- **Agendamentos com erro que hoje estão silenciosos podem voltar a acender o `/saude`.** Qualquer falha ainda sem chamado cuja obra esteja no futuro passa a pesar, independentemente de quando falhou — inclusive as que já estão no banco. Resolvê-las (abrir o chamado à mão, ou **Dispensar** na aba Agendados) apaga o alerta na hora, como já apagava.
+- **Nenhum alarme passa a ficar aceso para sempre.** Obra que já aconteceu continua regida pela janela de 24h e cala depois dela: não há mais chamado a abrir, e abrir um agora só geraria trabalho inútil na fila da equipe.
+
+### Notas técnicas
+- **Data de obra ilegível NÃO entra pelo segundo critério**, e isso diverge de propósito do `agendamentos_a_executar()`. Lá o desempate é *executar*, porque é ação única e foi o que o operador pediu ao agendar; aqui o custo do engano é oposto — um 503 que nunca se apaga é como um monitor deixa de ser lido. Sem data legível vale só a janela.
+- O corte é o **fim** do dia da obra, não o começo (`_fim_do_dia_obra()`, o mesmo helper que o executor já usava): às 7h da manhã do dia da obra ainda dá tempo de abrir o chamado, e é justamente quando o aviso mais vale. Há teste nas duas bordas — obra hoje ainda é notícia, obra de ontem não.
+- O segundo critério filtra em **Python, não em SQL**: `data_obra` é texto `DD/MM/YYYY`, e compará-lo no SQLite exigiria fatiar a string em três pedaços e remontar, que quebra calado no registro malformado. `erro` é estado terminal e raro (6 de 148 em produção), então ler as linhas e filtrar fora do banco não custa nada.
+- **A mensagem do alerta deixou de afirmar "nas últimas 24h"**, que virou mentira em metade dos casos — e alerta que mente é pior que alerta nenhum, porque quem lê descarta o aviso achando que é de outro dia. Ela passou a trazer também a **data da obra**, que é o prazo: "falhou" sem a data não diz se há três dias para resolver ou se já passou. O `criterio` entrou no corpo do `/saude` pelo mesmo motivo.
+- O template do Kuma **não** mudou: ele já dizia "execução falhou: o chamado NÃO foi aberto" sem citar prazo. Causa nova exigiria atualizá-lo; esta é a mesma causa com o critério corrigido.
+- Sete mutações no fonte, todas vermelhas, arquivos restaurados por sha256. Uma delas derrubou um teste **meu**: eu afirmava que a palavra "obra" aparecia na mensagem, e ela já aparece em "ou obra ainda por vir" — o teste passava com a data removida. Passou a afirmar a data.
+- Vai junto, sem relação com o alerta: **o parser de Markdown do CHANGELOG saiu do `Changelog.jsx`** para `changelog-markdown.js` e ganhou 26 testes (front: 186 → 212). Era o único código do front que interpreta este arquivo e não tinha teste nenhum. Zero mudança no que a tela desenha, provado comparando o HTML das duas implementações sobre o `CHANGELOG.md` real.
+
 ## [1.50.2] — 2026-08-28 — a data apagada e o import que ninguém pegava
 
 ### Corrigido

@@ -285,10 +285,17 @@ def test_rota_saude_responde_503_quando_doente(core, backup_recente, monkeypatch
 # Era o ponto cego mais grave: o chamado NÃO foi aberto, o erro ficava só no
 # banco e ninguém era avisado. Num sistema que existe para não perder chamado,
 # justamente o caso que ele existe para evitar.
-def _agendamento_que_falhou(core, ha_horas, erro="Selenium: elemento não encontrado"):
+def _agendamento_que_falhou(core, ha_horas, erro="Selenium: elemento não encontrado",
+                            obra=None):
+    """Um agendamento que terminou em erro há `ha_horas`.
+
+    `obra` é parâmetro porque desde a correção da véspera ela decide tanto
+    quanto a idade da falha: obra por vir mantém o alarme aceso, obra passada
+    deixa a janela apagá-lo.
+    """
     from datetime import timedelta as _td
 
-    obra = obra_futura()
+    obra = obra or obra_futura()
     dados = {"empresa": "OnNet", "assunto": f"Troca de postes {obra} - Patos de Minas",
              "texto": "", "localizacao": "x", "cidade": "Patos de Minas",
              "regiao": "Alto Paranaíba", "data": obra, "qtd_postes": "1",
@@ -320,18 +327,64 @@ def test_agendamento_que_falhou_deixa_o_sistema_doente(core, backup_recente):
     assert diag["agendamentos_com_erro"]["ids"] == [ag_id]
 
 
-def test_erro_antigo_para_de_alarmar(core, backup_recente, saude_mod):
+def test_erro_antigo_de_obra_que_JA_PASSOU_para_de_alarmar(core, backup_recente, saude_mod):
     """A janela é o que faz o alarme se apagar sozinho.
 
     Sem ela, um chamado que falhou no mês passado deixaria o `/saude` em 503
     para sempre — e um monitor sempre vermelho é um monitor que ninguém lê.
+
+    A obra PASSADA é o que torna este caso inofensivo: não há mais chamado a
+    abrir, então calar é o certo. Com obra por vir a resposta é a oposta — ver
+    o teste seguinte.
     """
     core.registrar_heartbeat()
-    _agendamento_que_falhou(core, ha_horas=saude_mod.AG_ERRO_JANELA_H + 2)
+    _agendamento_que_falhou(core, ha_horas=saude_mod.AG_ERRO_JANELA_H + 2,
+                            obra="01/01/2020")
 
     diag = core.diagnostico()
     assert diag["ok"] is True, diag["problemas"]
     assert diag["agendamentos_com_erro"]["quantidade"] == 0
+
+
+def test_erro_antigo_com_obra_POR_VIR_continua_alarmando(core, backup_recente, saude_mod):
+    """Regressão do caso real #124, e a razão desta correção existir.
+
+    Em produção: falhou em 06/10/2026 com obra marcada para 09/10. O alerta
+    de 24h apagou em 07/10 e **nada avisou no dia 08**, a véspera — o sistema
+    ficou calado exatamente enquanto a obra se aproximava, que é o oposto do
+    que um alarme deve fazer. Enquanto a obra não ocorreu o chamado ainda
+    precisa ser aberto, e a idade da falha não muda isso.
+    """
+    core.registrar_heartbeat()
+    obra = obra_futura()
+    ag_id = _agendamento_que_falhou(core, ha_horas=saude_mod.AG_ERRO_JANELA_H + 48,
+                                    obra=obra)
+
+    diag = core.diagnostico()
+    assert diag["ok"] is False, "obra por vir e chamado não aberto não pode ficar calado"
+    assert diag["agendamentos_com_erro"]["quantidade"] == 1
+    assert diag["agendamentos_com_erro"]["ids"] == [ag_id]
+    # A DATA, não a palavra "obra": ela já aparece em "ou obra ainda por vir",
+    # e afirmar a palavra deixava o teste passar com a data removida da
+    # mensagem — mutação pegou isso.
+    assert any(obra in p for p in diag["problemas"]), \
+        f"a mensagem precisa trazer a data da obra ({obra}): é ela que dá o prazo"
+
+
+def test_mensagem_do_alerta_nao_promete_24h_para_erro_antigo(core, backup_recente, saude_mod):
+    """A mensagem antiga afirmava 'falharam nas últimas 24h'.
+
+    Com o braço da obra isso passou a ser mentira em metade dos casos, e
+    mensagem de alerta que mente é pior que alerta nenhum: quem lê descarta o
+    aviso por achar que é de outro dia.
+    """
+    core.registrar_heartbeat()
+    _agendamento_que_falhou(core, ha_horas=saude_mod.AG_ERRO_JANELA_H + 48,
+                            obra=obra_futura())
+
+    (problema,) = [p for p in core.diagnostico()["problemas"] if "NÃO foi aberto" in p]
+    assert "nas últimas 24h e o" not in problema, \
+        "não pode afirmar que a falha foi nas últimas 24h — esta tem 3 dias"
 
 
 def test_agendamento_pendente_nao_conta_como_erro(core, backup_recente, agendar):

@@ -232,9 +232,13 @@ def diagnostico():
         logger.exception("[saude] falha ao contar agendamentos com erro")
     if erros:
         ultimo = (erros[0].get("ultimo_erro") or "sem motivo registrado").strip()
+        # A obra vai na mensagem porque é ela que dá o PRAZO. "Falhou" sem a
+        # data não diz se há três dias para resolver ou se já passou.
+        obra = erros[0].get("data_obra") or "data não registrada"
         problemas.append(
-            f"{len(erros)} agendamento(s) falharam nas últimas {AG_ERRO_JANELA_H}h e o "
-            f"chamado NÃO foi aberto. Último: #{erros[0]['id']} — {ultimo[:160]}"
+            f"{len(erros)} agendamento(s) falharam e o chamado NÃO foi aberto "
+            f"(falha nas últimas {AG_ERRO_JANELA_H}h, ou obra ainda por vir). "
+            f"Último: #{erros[0]['id']}, obra {obra} — {ultimo[:160]}"
         )
 
     # Chamado criado e NINGUÉM avisado. Diferente do bloco acima: aqui a
@@ -301,6 +305,9 @@ def diagnostico():
         "agendamentos_com_erro": {
             "quantidade": len(erros),
             "janela_horas": AG_ERRO_JANELA_H,
+            # A janela sozinha mentia na leitura: desde que a obra por vir
+            # também conta, um erro de três dias atrás pode estar aqui.
+            "criterio": f"falhou nas últimas {AG_ERRO_JANELA_H}h OU obra ainda por vir",
             "ids": [e["id"] for e in erros[:10]],
         },
         "chamados_sem_aviso": {
