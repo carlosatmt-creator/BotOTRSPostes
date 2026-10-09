@@ -145,7 +145,11 @@ Servidor **ZimaOS** (CasaOS) em `10.10.10.10`, pasta `/DATA/AppData/otrs-bot/`. 
 
 Os três leem o mesmo `logs/historico.db` e só um deles executa. Mesmo assim, toda execução passa por `reivindicar_agendamento()`: é o `UPDATE` condicional que impede chamado duplicado se algum dia houver um segundo executor no ar.
 
-**Não existe build.** O `Dockerfile` foi removido na v1.26.0: descrevia uma imagem (`python:3.11-slim`, porta 4000) que ninguém usava, e o compose nem tem `build:` — usa `image:` com `pull_policy: never`. O código vem do bind mount, e é por isso que deploy é cópia de arquivo + restart.
+**O DEPLOY não tem build, mas a IMAGEM é construída.** Os dois convivem e a distinção importa: o compose não tem `build:` — usa `image:` com `pull_policy: never` — e o código vem do bind mount, e é por isso que deploy continua sendo cópia de arquivo + restart. A imagem em si é construída **à parte, uma vez**, a partir do `Dockerfile` da raiz, e fica fixada pela tag.
+
+O `Dockerfile` havia sido removido na v1.26.0 porque descrevia uma imagem (`python:3.11-slim`, porta 4000) que **ninguém usava** — era drift, não infraestrutura. O que voltou na v1.52.0 é o oposto: é a imagem que produção usa de fato, e ela existe porque a `cimg/python:3.11-browsers` não servia mais (não tinha chromedriver, e é amd64-only). Ver `docs/migracao-vps.md`.
+
+**Construir a imagem é pré-requisito do deploy, não parte dele.** Com `pull_policy: never`, reiniciar sem a imagem presente não cai para o Docker Hub: os quatro containers morrem juntos, inclusive a API que daria o diagnóstico. Por isso o `scripts/deploy.sh` **aborta** se a imagem não estiver no servidor, com a instrução de construção na mensagem — e ela não é óbvia: o `docker build` do ZimaOS não acha o plugin buildx e o config padrão `/DATA/.docker` não é gravável pelo usuário.
 
 O diretório `/DATA/AppData/otrs-bot` é **bind mount** de `/app` no container (confirmado nos dois sentidos): copiar para o host já basta, o `docker cp` é redundante.
 
