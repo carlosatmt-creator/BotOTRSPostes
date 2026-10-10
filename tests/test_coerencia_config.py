@@ -937,3 +937,29 @@ def test_os_dois_composes_usam_a_MESMA_imagem():
         f"Os dois hosts precisam rodar o MESMO navegador, ou a migracao volta a "
         f"trocar arquitetura e navegador de uma vez."
     )
+
+
+def test_o_token_do_tunel_nao_esta_no_compose_versionado():
+    """O compose vai para o git; o token da entrada publica nao pode ir junto.
+
+    Um TUNNEL_TOKEN e credencial de ENTRADA: quem o tem publica o proprio
+    servico no hostname da equipe. Ele vive num env_file fora do repositorio,
+    e o `env_file` e deliberado em vez de `environment:` — o docker compose le
+    sozinho o `.env` do diretorio do projeto, que aqui e o `.env` DA APLICACAO,
+    com a senha do OTRS; interpolar qualquer coisa a partir dali e caminho para
+    segredo vazar para o arquivo errado.
+
+    O teste olha o VALOR, nao a palavra: o comentario do servico explica
+    longamente por que o token nao fica aqui, e proibir a palavra reprovaria a
+    propria explicacao — erro que ja cometi tres vezes nesta base.
+    """
+    texto = _ler(VPS)
+    atribuicoes = re.findall(r"TUNNEL_TOKEN\s*[:=]\s*(\S+)", texto)
+    assert not atribuicoes, (
+        f"ha TUNNEL_TOKEN com valor no compose versionado: {atribuicoes}. "
+        f"Ele pertence ao env_file fora do git."
+    )
+    assert re.search(r"^\s*env_file:", _blocos_de_servico(VPS)["otrs_cloudflared"], re.M), (
+        "o cloudflared perdeu o env_file e passaria a depender de variavel "
+        "interpolada do .env da aplicacao"
+    )

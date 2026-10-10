@@ -422,7 +422,28 @@ pede — não defeitos.
 
 | passo | estado |
 |---|---|
-| 7. entrada pelo `cloudflared` | **precisa de você**: o token sai do painel da Cloudflare, e tem que ser token NOVO, não o do ZimaOS |
+| 7. entrada pelo `cloudflared` | **tudo pronto menos o token** — serviço declarado, arquivo criado com permissão 600, falta uma linha |
+
+##### Passo 7 — o que já está no lugar
+
+`cloudflared:2026.10.0` (arm64 confirmado) declarado no `docker-compose.vps.yml`,
+falando com o front pela rede **interna** (`http://otrs_web:4500`), não pelo
+loopback do host.
+
+**Por que túnel e não o Caddy que já roda lá:** o Caddy na 443 exporia o IP de
+origem da mesma máquina que serve o GateKeeper, e o `caddy:2` de lá não tem o
+módulo de rate limit (medido). O `POST /auth/login` é anônimo e gasta PBKDF2 de
+200 mil iterações por tentativa — inclusive para usuário inexistente, que é a
+defesa correta contra ataque de tempo. Numa máquina de 4 núcleos já em load 3,
+isso é CPU de graça para quem quiser. O túnel resolve os dois: origem escondida
+e rate limit na borda.
+
+**O token não fica no compose**, que é versionado. Vive em
+`/home/ubuntu/cloudflared-otrs.env` (600, já criado e vazio), passado por
+`env_file` — deliberadamente, e não `environment:`: o `docker compose` lê
+sozinho o `.env` do diretório do projeto, que aqui é o `.env` **da aplicação**,
+com a senha do OTRS. Há teste travando isso, e a mutação confirma que ele acusa
+tanto o token escrito no compose quanto o `env_file` removido.
 | 9. Kuma próprio na VPS | **metade feita**: o script já recusa errar o alvo. Falta criar a notificação e o monitor, que precisam da senha do Kuma |
 
 ##### Passo 9, o que mudou no código (10/10/2026)

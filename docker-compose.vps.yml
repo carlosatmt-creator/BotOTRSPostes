@@ -159,6 +159,38 @@ services:
             - "python scripts/backup_historico.py --laco"
         restart: unless-stopped
 
+    # A ENTRADA PÚBLICA. Túnel de SAÍDA: nada é aberto na VPS.
+    #
+    # Por que túnel e não o Caddy que já roda aqui: o Caddy na 443 exporia o IP
+    # de ORIGEM da mesma máquina que serve o GateKeeper (abertura de portão), e
+    # o `caddy:2` daqui não tem o módulo de rate limit (medido) — o
+    # `POST /auth/login` é anônimo e gasta PBKDF2 de 200 mil iterações por
+    # tentativa, inclusive para usuário inexistente. Numa máquina de 4 núcleos
+    # já em load 3, isso é CPU de graça para quem quiser. O túnel resolve os
+    # dois: origem escondida e rate limit na borda da Cloudflare.
+    #
+    # Ele fala com o front pela rede INTERNA (`http://otrs_web:4500`), não pelo
+    # loopback do host — o front publica em 127.0.0.1 só para depuração local.
+    #
+    # TOKEN PRÓPRIO, NUNCA O DO ZimaOS. Aquele túnel serve outros hostnames do
+    # box; reaproveitá-lo amarraria as duas máquinas no mesmo credencial e, para
+    # revogar um, derrubaria o outro.
+    #
+    # O token NÃO fica neste arquivo, que é versionado: ele vive em
+    # `/home/ubuntu/cloudflared-otrs.env`, fora do git, com permissão 600. O
+    # `env_file` passa a variável ao container sem interpolar nada aqui — e
+    # isso importa porque o `docker compose` lê sozinho o `.env` do diretório
+    # do projeto, que neste caso é o `.env` DA APLICAÇÃO, com a senha do OTRS.
+    cloudflared:
+        image: cloudflare/cloudflared:2026.10.0
+        container_name: otrs_cloudflared
+        networks: [interna]
+        env_file:
+            - /home/ubuntu/cloudflared-otrs.env
+        command: tunnel --no-autoupdate run
+        restart: unless-stopped
+        depends_on: [web]
+
 # Rede própria, não a `default` do projeto: deixa explícito que os quatro se
 # falam só entre si, e que nada aqui depende do netns do host.
 networks:
