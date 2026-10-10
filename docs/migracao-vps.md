@@ -444,7 +444,54 @@ e rate limit na borda.
 sozinho o `.env` do diretório do projeto, que aqui é o `.env` **da aplicação**,
 com a senha do OTRS. Há teste travando isso, e a mutação confirma que ele acusa
 tanto o token escrito no compose quanto o `env_file` removido.
-| 9. Kuma próprio na VPS | **metade feita**: o script já recusa errar o alvo. Falta criar a notificação e o monitor, que precisam da senha do Kuma |
+| 9. Kuma próprio na VPS | **monitor criado**; falta a notificação, que precisa do bot token do Telegram |
+
+##### Passo 9 — o monitor #5 (10/10/2026)
+
+```
+#5  OTRS Troca Postes — VPS
+    https://bototrs-vps.mapfiber.com.br/api/saude
+    120s · 2 retries · códigos aceitáveis 200-299
+```
+
+Os 120 s e 2 retries vêm do monitor do ZimaOS, e o motivo é o mesmo: um deploy
+reinicia o container por ~40 s, e sem os retries **todo deploy viraria alarme
+falso**.
+
+**Por que o alvo é o hostname público, e não um endereço local.** O Kuma roda
+em rede bridge e o front publica só em `127.0.0.1` — então, medido:
+
+```
+172.17.0.1:4500        -> 000     (o front não escuta ali, por decisão nossa)
+otrs_web:4500          -> 000     (o Kuma está noutra rede)
+hostname público       -> 503     (alcança, e devolve a resposta da aplicação)
+```
+
+É consequência direta da decisão de publicar só em loopback. O efeito colateral
+é bom: o monitor passa a cobrir **o túnel também**, e se a Cloudflare cair, o
+sistema está de fato inacessível para quem opera — o alarme não mente.
+
+**O monitor fica vermelho até o cutover, e isso é verdade**: `/api/saude`
+devolve 503 porque o executor está travado pelo `profiles`. Tentei pausá-lo e
+a UI do Kuma não respondeu ao clique (o renderizador do navegador travou);
+**não forcei**. É inofensivo porque **nenhuma notificação está anexada** — ele
+não envia nada a ninguém. Vale pausar ou anexar a notificação quando for mexer
+ali de novo.
+
+**Falta, e precisa de você** (envolve o bot token do Telegram, que eu não leio):
+
+1. No Kuma da VPS: **Configurações → Notificações → Configurar Notificação**,
+   tipo Telegram, nome exatamente **`Alerta OTRS Postes`**. As três que já
+   existem compartilham o mesmo bot token e o mesmo chat.
+2. Editar o monitor #5 e marcar essa notificação.
+3. Aplicar o template, **com o alvo explícito** — o guarda recusa sem isso:
+
+```bash
+KUMA_URL=https://up-vps1-carlos.duckdns.org KUMA_NOTIFICACAO_ID=<id da nova> KUMA_NOTIFICACAO_NOME="Alerta OTRS Postes" python scripts/kuma_template.py diff      # confira ANTES
+```
+
+Rode `diff` primeiro: ele é somente leitura e imprime `[alvo] notificação N:
+'nome'`, que é como você confirma que o id é o certo antes de gravar.
 
 ##### Passo 9, o que mudou no código (10/10/2026)
 
