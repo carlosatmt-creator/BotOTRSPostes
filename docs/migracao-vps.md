@@ -380,10 +380,55 @@ docker compose -f docker-compose.vps.yml --profile cutover up -d executor
 
 Oito mutações no compose da VPS, todas vermelhas.
 
-**Falta na Fase 1:** copiar código + banco + `.env` para a VPS e subir
-api/web/backup (passo 6b), a entrada pelo cloudflared (passo 7) e o Kuma
-próprio (passo 9). O passo 6b envolve levar **as credenciais do OTRS** para um
-segundo host — decisão consciente, não detalhe de execução.
+**Passo 6b (código + dados + segredos): feito em 10/10, com autorização explícita.**
+
+Código do repositório (commit `41c9a92`, v1.52.2); dados e segredos do ZimaOS.
+O banco veio por **`sqlite3.Connection.backup()`**, não `cp` — o executor do
+ZimaOS estava rodando, e `cp` arrisca capturar o arquivo no meio de um
+`reivindicar_agendamento()`. `integrity_check: ok`, md5 conferido nas duas
+pontas (`e7f09457…`), contagens: chamados 205 · agendamentos 151 · usuarios 3
+· sessoes 5 · notificacoes_enviadas 142.
+
+> Esta cópia é **descartável**: no cutover o banco é copiado de novo, fresco.
+> Nada feito pelo painel da VPS agora sobrevive — e não deve.
+
+**Uma armadilha removida:** o `.env` de produção carrega
+`OTRS_BOT_SEM_EXECUTOR=1`, que é **variável morta** desde a v1.34.0 (saiu com
+o Streamlit; ninguém mais a lê). Num host novo ela *parece* um interruptor de
+segurança, e alguém — inclusive eu — poderia ler "SEM_EXECUTOR=1" e concluir
+que o executor da VPS está desligado por configuração. Está desligado pelo
+`profiles`, não por ela. Removida da cópia da VPS. No ZimaOS ela segue inócua,
+mas vale limpar.
+
+**O que subiu, e o que ficou de fora de propósito:** `api` e `web`. O
+`executor` não subiu (profiles) e o `backup` não foi iniciado.
+
+```
+otrs_web | otrsbot/py311-chromium:154 | Up      painel 127.0.0.1:4500  -> 200
+otrs_api | otrsbot/py311-chromium:154 | Up      /api/historico s/ sessao -> 401
+otrs_executor                 NAO EXISTE        127.0.0.1:4600 direto -> HTTP 000
+bundle servido: v1.52.2                         load da VPS: 3.12 (era 3.28)
+```
+
+As três decisões do compose, provadas na prática e não no papel: o executor
+não subiu, o portão recusa sem sessão, e **a API não tem porta alcançável nem
+do próprio host**.
+
+O `/api/saude` responde **503**, e pelos dois motivos certos: "o executor nunca
+deu sinal de vida" e "nunca houve backup". São exatamente o estado que a Fase 1
+pede — não defeitos.
+
+**Falta na Fase 1:**
+
+| passo | estado |
+|---|---|
+| 7. entrada pelo `cloudflared` | **precisa de você**: o token sai do painel da Cloudflare, e tem que ser token NOVO, não o do ZimaOS |
+| 9. Kuma próprio na VPS | pendente — lembrar do `KUMA_NOTIFICACAO_ID`, que na VPS o id 1 é outro alerta |
+| 10. backup + pull pelo ZimaOS | pendente |
+
+**Decisão de cutover ainda em aberto:** `EVOLUTION_API_URL` continua
+`http://127.0.0.1:4100` na cópia da VPS, e lá isso não existe. Inerte enquanto
+o executor não roda; no cutover precisa de resposta, que é a Fase 3.
 
 ### Fase 2 — o corte
 
