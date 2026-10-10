@@ -255,8 +255,19 @@ público, bastaria o 4G do celular.
 
 6. Construir a imagem em ARM (`buildx` já está lá); subir os 4 containers com
    **cópia** do banco e o **executor parado**.
-7. **Entrada**: `cloudflared` novo na VPS, token próprio (nunca o do ZimaOS),
-   validado num hostname de ensaio antes de repontar o real.
+7. **Entrada: não é construir, é REPONTAR.** A entrada pública já existe e
+   funciona hoje — `https://bototrs.mapfiber.com.br` entra por um túnel
+   Cloudflare **no próprio ZimaOS** (`big-bear-cloudflared-web`). Medido de
+   fora em 10/10: HTTP 200, TLS válido, 0,14 s. Então o trabalho é subir um
+   `cloudflared` na VPS com **token próprio** (nunca o do ZimaOS), validar
+   num hostname de ensaio e só então mover o `bototrs`. O rollback é uma
+   edição no painel da Cloudflare.
+
+   > Isso também responde o "terceiro tipo de queda" (o acesso do operador):
+   > ele **já tem remédio hoje**. Quando a VPN derrubou a rota da LAN em
+   > 09/10, o painel seguiu alcançável pelo hostname — o que faltou foi
+   > deixar de usar o IP. E pelo IP não dá para entrar mesmo: o cookie de
+   > sessão é `Secure` e o navegador o descarta em `http://`.
 8. **Trocar `network_mode: host` por `127.0.0.1:4500`.** Em LAN host network é
    inofensivo; num IP público é a forma exata do incidente da v1.41.3 —
    configuração correta num lugar, universal no outro.
