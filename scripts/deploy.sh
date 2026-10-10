@@ -254,15 +254,25 @@ else
   # arquivo e nao criava nada -- o compose ficava certo no disco e errado na
   # maquina, calado. E a mesma familia do defeito da v1.52.1 (restart nao troca
   # imagem): o script dizia "Pronto" sobre algo que nao aconteceu.
-  DECLARADOS="$(grep -oE '^\s+container_name:\s*\S+' "$RAIZ/docker-compose.yml" | awk '{print $2}')"
-  FALTANDO=""
-  for c in $DECLARADOS; do
-    remoto "docker inspect -f '{{.State.Status}}' $c >/dev/null 2>&1" || FALTANDO="$FALTANDO $c"
+  # Pares "servico container_name": o `up` precisa do nome do SERVICO, e a
+  # checagem de existencia precisa do nome do CONTAINER. Sao coisas diferentes
+  # neste compose e confundi-las foi o primeiro erro desta correcao.
+  PARES="$(awk '/^ {4}[a-z_]+:[[:space:]]*$/ {svc=$1; sub(":","",svc)} /container_name:/ {print svc "=" $2}' "$RAIZ/docker-compose.yml")"
+  FALTANDO_SVC=""
+  FALTANDO_NOME=""
+  for par in $PARES; do
+    svc="${par%%=*}"; nome="${par#*=}"
+    remoto "docker inspect -f '{{.State.Status}}' $nome >/dev/null 2>&1"       || { FALTANDO_SVC="$FALTANDO_SVC $svc"; FALTANDO_NOME="$FALTANDO_NOME $nome"; }
   done
-  if [ -n "$FALTANDO" ]; then
-    aviso "container(s) declarado(s) no compose que ainda nao existem:$FALTANDO"
-    raiz_remota "export DOCKER_CONFIG=/tmp/dockercfg-otrsbot && mkdir -p \$DOCKER_CONFIG && cd $REMOTO && /usr/lib/docker/cli-plugins/docker-compose up -d"
-    ok "criados pelo compose"
+  if [ -n "$FALTANDO_SVC" ]; then
+    aviso "container(s) declarado(s) no compose que ainda nao existem:$FALTANDO_NOME"
+    # SO os que faltam, nomeados. Um `up -d` sem argumento mexe em TODOS os
+    # servicos -- inclusive o `watchdog`, que existe desde antes e foi criado
+    # por `docker run`, fora do compose: o compose nao o reconhece como seu e
+    # aborta com conflito de nome, deixando o deploy pela metade. Aconteceu no
+    # primeiro deploy da v1.53.0.
+    raiz_remota "export DOCKER_CONFIG=/tmp/dockercfg-otrsbot && mkdir -p \$DOCKER_CONFIG && cd $REMOTO && /usr/lib/docker/cli-plugins/docker-compose up -d --no-deps$FALTANDO_SVC"
+    ok "criado(s):$FALTANDO_NOME"
   fi
 
   printf '   aguardando os containers subirem'

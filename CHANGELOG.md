@@ -5,6 +5,20 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.53.1] — 2026-10-10 — três defeitos do próprio deploy da v1.53.0
+
+Todos descobertos **deployando**, não revisando. A v1.53.0 entrou em produção e funciona; estes são os tropeços do caminho, corrigidos.
+
+### Corrigido
+- **Serviço novo no compose não nascia de um `docker restart`.** O `deploy.sh` reinicia quatro nomes fixos, então declarar um serviço novo copiava o arquivo e não criava nada — compose certo no disco, errado na máquina, calado. É a mesma família do defeito da v1.52.1 (restart não troca imagem). Agora o passo 6 compara os `container_name` do compose com o que existe na máquina e cria o que falta; o passo 7 exige que **todos** estejam `running`, e é `morrer`, não `aviso`.
+- **A primeira versão dessa correção derrubou o próprio deploy.** Ela rodava `docker compose up -d` sem argumento, que mexe em **todos** os serviços — inclusive o `watchdog`, que existe desde antes e foi criado por `docker run`, fora do compose: o compose não o reconhece como seu e aborta com conflito de nome, deixando o deploy pela metade. Agora sobe **só os serviços que faltam**, nomeados, com `--no-deps`. O mapeamento serviço↔container precisou ser explícito: o `up` quer nome de **serviço**, a checagem de existência quer nome de **container**, e confundi-los foi o erro.
+- **O `pull_backup_vps.sh` passava o caminho errado para a verificação.** Ele roda `docker run -v` pelo socket do host, e quem interpreta esse `-v` é o daemon do **host**, não o container — passar o caminho de dentro (`/backups-vps`) fazia o daemon tentar criar esse diretório na raiz, que é imutável no ZimaOS. Entrou `OTRS_VPS_DESTINO_HOST`.
+- **E, pior que o caminho errado, a mensagem errada:** o script anunciava "há arquivo com integridade RUIM" quando o que falhara era a própria verificação. Confundir "não consegui verificar" com "o arquivo está ruim" torna uma corrupção de verdade **indistinguível de um erro de configuração**. Agora são três desfechos, e o terceiro diz o que é: "NÃO CONSEGUI VERIFICAR — a cópia pode estar boa ou ruim, e ninguém sabe qual".
+
+### Notas técnicas
+- Menor privilégio no mount da chave do pull: o **arquivo**, não o `/DATA/.ssh` inteiro — aquele diretório guarda `authorized_keys` e `known_hosts`, e nada disso interessa ao rsync. É a mesma regra já aplicada do outro lado, onde a chave só roda `rrsync -ro` num diretório.
+- O ciclo do pull, verificado em produção depois das correções: `rsync ok` → `1 arquivo(s), 0 com problema` → `cópia conferida: integridade ok`.
+
 ## [1.53.0] — 2026-10-10 — o backup da VPS tem destino frio, e a chave que o puxa não faz mais nada
 
 Fase 1 da migração (`docs/migracao-vps.md`). Nada aqui muda o comportamento do bot no ZimaOS.

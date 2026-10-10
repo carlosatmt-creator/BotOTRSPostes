@@ -41,6 +41,12 @@ set -eu
 ORIGEM="${OTRS_VPS_ORIGEM:-ubuntu@64.181.186.81}"
 CHAVE="${OTRS_VPS_CHAVE:-/chaves/vps_backup_pull}"
 DESTINO="${OTRS_VPS_DESTINO:-/backups-vps}"
+# O caminho do destino VISTO PELO HOST. Precisa existir separado porque a
+# conferencia roda `docker run -v`, e quem interpreta esse -v e o daemon do
+# host, nao este container: passar "$DESTINO" ali faz o daemon tentar criar
+# /backups-vps na raiz dele, que e imutavel no ZimaOS. Custou o primeiro ciclo
+# deste container.
+DESTINO_HOST="${OTRS_VPS_DESTINO_HOST:-/media/HDD-Storage/backups/otrs-bot-vps}"
 INTERVALO_H="${OTRS_VPS_PULL_INTERVALO_H:-24}"
 IMAGEM_SQLITE="${OTRS_VPS_IMAGEM:-otrsbot/py311-chromium:154}"
 
@@ -62,7 +68,7 @@ puxar() {
 # descobrir. Usa a imagem do projeto porque o host do ZimaOS nao tem python
 # com sqlite3 garantido.
 conferir() {
-  docker run --rm -v "$DESTINO:/v:ro" "$IMAGEM_SQLITE" python -c "
+  docker run --rm -v "$DESTINO_HOST:/v:ro" "$IMAGEM_SQLITE" python -c "
 import glob, os, sqlite3, sys
 arquivos = sorted(glob.glob('/v/*.db'))
 if not arquivos:
@@ -92,15 +98,21 @@ rodada() {
     log "FALHA no rsync (codigo $?) -- destino preservado, nada foi apagado"
     return 1
   fi
-  if conferir; then
-    log "copia conferida: integridade ok"
-  else
-    # Nao apaga nada: um backup suspeito vale mais que nenhum, e apagar o bom
-    # para dar lugar ao ruim e o pior desfecho -- mesma regra do
-    # `backup_historico.py`.
-    log "ATENCAO: ha arquivo com integridade RUIM no destino"
-    return 1
-  fi
+  # TRES desfechos, nao dois. Confundir "nao consegui verificar" com "o arquivo
+  # esta ruim" tornaria uma corrupcao de verdade indistinguivel de um erro de
+  # configuracao -- e foi exatamente o que a primeira versao deste script fez,
+  # anunciando integridade RUIM quando o que falhara era o `docker run`.
+  SAIDA="$(conferir 2>&1)"; CODIGO=$?
+  echo "$SAIDA" | sed 's/^/    /'
+  case "$CODIGO" in
+    0) log "copia conferida: integridade ok" ;;
+    1) # Nao apaga nada: backup suspeito vale mais que nenhum, e apagar o bom
+       # para dar lugar ao ruim e o pior desfecho -- mesma regra do
+       # `backup_historico.py`.
+       log "ATENCAO: ha arquivo com integridade RUIM no destino"; return 1 ;;
+    *) log "ATENCAO: NAO CONSEGUI VERIFICAR (codigo $CODIGO) -- a copia pode estar boa ou ruim, e ninguem sabe qual"
+       return 1 ;;
+  esac
 }
 
 log "origem=$ORIGEM destino=$DESTINO intervalo=${INTERVALO_H}h"
