@@ -1,6 +1,6 @@
 # Migração do bot para o VPS ARM — plano e medições
 
-> **Estado:** plano aprovado em 09/10/2026. **Fase 0 CONCLUÍDA e provada (v1.52.1).** Chamados reais nascendo no Chromium 154. Fases 1 a 4 pendentes.
+> **Estado:** plano aprovado em 09/10/2026. **Fase 0 CONCLUÍDA e provada.** **Fase 1 em andamento**: imagem ARM construída e verificada na VPS; `docker-compose.vps.yml` escrito e travado por teste. Fases 1 a 4 pendentes.
 > Documento vivo: cada fase concluída vira registro do que foi feito, não some.
 
 ## Por que
@@ -331,6 +331,59 @@ ganho de tempo que eu havia somado a ele.
     o sentido original. Recomendado: rotação local na VPS + **pull pelo ZimaOS
     por SSH**, mantendo a cópia fria nos 884 GB do HDD-Storage. O código não
     muda: `OTRS_BACKUP_DESTINO` já é variável.
+
+#### Fase 1 — o que já está feito (10/10/2026)
+
+**Passo 6 (imagem ARM): feito e verificado na VPS.**
+
+```
+uname -m     aarch64
+Chromium     154.0.8037.92   ← versões IDÊNTICAS às do x86
+ChromeDriver 154.0.8037.92
+driver       /usr/bin/chromedriver     browser  /usr/bin/chromium
+```
+
+Smoke test do Selenium real, de São Paulo contra o OTRS: navegador sobe em
+**1,5 s**, tela de login carrega em **0,7 s**, `#User` e `#Password` presentes,
+fecha limpo.
+
+As versões baterem com as do x86 **elimina o navegador como variável da
+migração** — que era o objetivo inteiro da Fase 0. A migração vira "mesmo
+software, CPU diferente".
+
+**Passos 8 e 9 (exposição e topologia): escritos em `docker-compose.vps.yml`.**
+
+Arquivo separado em vez de variáveis no de produção: os dois hosts diferem em
+rede, caminho, destino de backup e em **quem pode executar** — coisas que não
+viram `${VAR:-padrão}` sem o arquivo ficar ilegível. Os invariantes que não
+podem divergir (destino `/app`, `working_dir`, imagem) passaram a ser exigidos
+nos **dois** composes por teste.
+
+| decisão | por quê |
+|---|---|
+| sem `network_mode: host` | em LAN é inofensivo; com IP público a única contenção seria a security list da Oracle — regra remota e invisível. É a forma exata do incidente da v1.41.3 |
+| front publica em `127.0.0.1:4500` | quem expõe é o Caddy/cloudflared que já roda lá, com TLS |
+| **API sem porta nenhuma** | existe só na rede interna do compose. Mais forte que o `127.0.0.1` do ZimaOS: não há porta para encostar nem por engano de firewall |
+| `OTRS_API_INTERNA=http://otrs_api:4600` | sem host network, `127.0.0.1:4600` seria o próprio container do front. A variável já existia (`web_server.py:43`) — **zero linha de código muda** |
+| **executor atrás de `profiles: ["cutover"]`** | ver abaixo |
+| backup em disco local + pull pelo ZimaOS | `/media/HDD-Storage` não existe lá, e bind mount para caminho inexistente faz o Docker criar o diretório vazio e o backup gravar junto do dado, calado |
+
+**O `profiles` do executor é a trava contra o risco nº 2.** Durante a Fase 1 o
+executor do ZimaOS continua no ar; um `docker compose up -d` distraído na VPS
+subiria o segundo. `profiles` transforma "lembre-se de não subir o executor"
+em algo que o próprio comando respeita. Para subir no cutover, e só depois de
+o do ZimaOS estar comprovadamente parado:
+
+```bash
+docker compose -f docker-compose.vps.yml --profile cutover up -d executor
+```
+
+Oito mutações no compose da VPS, todas vermelhas.
+
+**Falta na Fase 1:** copiar código + banco + `.env` para a VPS e subir
+api/web/backup (passo 6b), a entrada pelo cloudflared (passo 7) e o Kuma
+próprio (passo 9). O passo 6b envolve levar **as credenciais do OTRS** para um
+segundo host — decisão consciente, não detalhe de execução.
 
 ### Fase 2 — o corte
 

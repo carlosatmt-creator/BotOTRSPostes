@@ -710,11 +710,18 @@ DESTINO_DO_CODIGO = "/app"
 SERVICOS_COM_CODIGO = {"otrs_executor", "otrs_api", "otrs_web", "otrs_backup"}
 
 
-def _blocos_de_servico():
+# Os dois composes: o do ZimaOS e o da VPS ARM. Os invariantes abaixo valem
+# nos DOIS -- divergir no destino do volume quebra os caminhos absolutos que o
+# banco guarda, e divergir na imagem faz um host rodar navegador diferente do
+# outro, que e exatamente a variavel que a Fase 0 existiu para eliminar.
+COMPOSES = ["docker-compose.yml", "docker-compose.vps.yml"]
+
+
+def _blocos_de_servico(arquivo="docker-compose.yml"):
     """Corta o compose em (container_name, texto do bloco). Regex, nao YAML:
     este arquivo ja le o compose assim (ver secao 5) e nao vale trazer uma
     dependencia nova para quatro linhas."""
-    texto = _ler("docker-compose.yml")
+    texto = _ler(arquivo)
     # Um servico comeca em 4 espacos + nome + ':' e vai ate o proximo.
     partes = re.split(r"^ {4}(?=[a-z_]+:\s*$)", texto, flags=re.M)
     blocos = {}
@@ -725,32 +732,34 @@ def _blocos_de_servico():
     return blocos
 
 
-def test_todo_servico_com_codigo_monta_em_app():
+@pytest.mark.parametrize("compose", COMPOSES)
+def test_todo_servico_com_codigo_monta_em_app(compose):
     """O DESTINO do bind mount precisa ser /app nos quatro. A ORIGEM pode ser
-    o que o host quiser -- e vai mudar no VPS."""
-    blocos = _blocos_de_servico()
+    o que o host quiser -- e muda mesmo entre ZimaOS e VPS."""
+    blocos = _blocos_de_servico(compose)
     faltando = SERVICOS_COM_CODIGO - set(blocos)
     assert not faltando, f"servicos sumiram do compose: {sorted(faltando)}"
 
     for nome in sorted(SERVICOS_COM_CODIGO):
         destinos = re.findall(r"^\s*-\s*[^\s:]+:(\S+)\s*$", blocos[nome], re.M)
         assert DESTINO_DO_CODIGO in destinos, (
-            f"o servico {nome} nao monta nada em {DESTINO_DO_CODIGO} (destinos: {destinos}). "
+            f"em {compose}, o servico {nome} nao monta nada em {DESTINO_DO_CODIGO} (destinos: {destinos}). "
             f"O banco guarda caminho absoluto /app/agendamentos_anexos/...; mudar o "
             f"ponto de montagem faz o anexo sumir do chamado SEM erro nenhum."
         )
 
 
-def test_todo_servico_com_codigo_tem_working_dir_app():
+@pytest.mark.parametrize("compose", COMPOSES)
+def test_todo_servico_com_codigo_tem_working_dir_app(compose):
     """`working_dir` precisa casar com o destino: o `pip install -r
     requirements-*.txt` do command e relativo, e os caminhos do banco sao
     absolutos. Os dois apontam para o mesmo lugar ou nada funciona."""
-    blocos = _blocos_de_servico()
+    blocos = _blocos_de_servico(compose)
     for nome in sorted(SERVICOS_COM_CODIGO):
         m = re.search(r"^\s*working_dir:\s*(\S+)", blocos[nome], re.M)
-        assert m, f"{nome} esta sem working_dir"
+        assert m, f"{nome} esta sem working_dir em {compose}"
         assert m.group(1) == DESTINO_DO_CODIGO, (
-            f"{nome} tem working_dir={m.group(1)!r}, esperado {DESTINO_DO_CODIGO!r}"
+            f"em {compose}, {nome} tem working_dir={m.group(1)!r}, esperado {DESTINO_DO_CODIGO!r}"
         )
 
 
@@ -804,3 +813,127 @@ def test_a_imagem_do_compose_e_a_que_o_dockerfile_constroi():
             f"E o par chromium/chromium-driver do apt que garante as versoes casadas; "
             f"sem o driver volta-se ao webdriver_manager, que NAO publica build aarch64."
         )
+
+
+# --------------------------------------------------------------------------
+# 9. docker-compose.vps.yml -> as decisoes que so valem num host PUBLICO
+# --------------------------------------------------------------------------
+# A VPS tem IP publico e divide a maquina com 11 containers, entre eles um
+# sistema financeiro e o portao MQTT. As tres regras abaixo sao o que separa
+# "exposicao declarada no arquivo" de "exposicao herdada do host" -- e a
+# segunda e a forma EXATA do incidente da v1.41.3, em que uma configuracao
+# correta em LAN virou universal ao publicar.
+VPS = "docker-compose.vps.yml"
+
+
+def test_vps_nao_usa_network_mode_host():
+    """`host` poria a 4500 na interface publica, e a unica contencao seria a
+    security list da Oracle -- regra remota, invisivel de dentro da maquina e
+    que ninguem revisa. No ZimaOS `host` e inofensivo porque e LAN."""
+    # A CHAVE yaml, nao a palavra: o cabecalho deste compose explica longamente
+    # por que `network_mode` nao e usado, e procurar a palavra no arquivo
+    # inteiro falha contra o proprio comentario. Mutacao pegou -- e e a terceira
+    # vez nesta base que um teste meu afirma uma palavra que vive na prosa.
+    usos = re.findall(r"^\s*network_mode:\s*(\S+)", _ler(VPS), re.M)
+    assert not usos, (
+        f"o compose da VPS voltou a usar network_mode={usos}; num host com IP publico "
+        f"isso entrega a porta do painel a internet por heranca, nao por decisao"
+    )
+
+
+def test_vps_so_publica_porta_em_loopback():
+    """Quem expoe para o mundo e o Caddy/cloudflared que ja roda na maquina,
+    com TLS e com o hostname que a equipe usa. O app nao decide exposicao."""
+    publicadas = re.findall(r'^\s*-\s*"([^"]+:\d+:\d+)"', _ler(VPS), re.M)
+    assert publicadas, "nenhuma porta publicada no compose da VPS -- o painel ficaria inalcancavel"
+    for p in publicadas:
+        assert p.startswith("127.0.0.1:"), (
+            f"porta publicada fora do loopback no compose da VPS: {p!r}. "
+            f"Num host com IP publico isso e a internet inteira."
+        )
+
+
+def test_vps_nao_publica_a_api():
+    """A API alcanca o `.env`, onde mora a senha do OTRS. Na VPS ela nao tem
+    porta NENHUMA: existe so na rede interna do compose. E mais forte que o
+    127.0.0.1 do ZimaOS -- nao ha porta para alguem encostar nem por engano
+    de firewall."""
+    bloco = _blocos_de_servico(VPS)["otrs_api"]
+    assert not re.search(r"^\s*ports:", bloco, re.M), (
+        "a API passou a publicar porta na VPS; ela deve existir so na rede interna"
+    )
+
+
+def test_vps_nao_sobe_o_executor_por_padrao():
+    """A trava contra DOIS executores, e ela precisa ser declarada.
+
+    Durante a Fase 1 o executor do ZimaOS continua no ar. Dois executores vivos
+    sao dois historico.db que nao se enxergam: `reivindicar_agendamento()` e
+    `adquirir_lock_automacao()` protegem dentro de UM host e passam a valer
+    zero. O desfecho e chamado duplicado na fila que uma equipe de campo
+    atende -- e chamado duplicado nao tem desfazer.
+
+    `profiles` transforma "lembre-se de nao subir o executor" em algo que o
+    `docker compose up -d` respeita sozinho.
+    """
+    bloco = _blocos_de_servico(VPS)["otrs_executor"]
+    assert re.search(r"^\s*profiles:", bloco, re.M), (
+        "o executor da VPS perdeu o `profiles`: um `docker compose up -d` passaria "
+        "a subir DOIS executores contra o mesmo OTRS, cada um com seu banco"
+    )
+
+
+def test_o_front_da_vps_sabe_achar_a_api_sem_host_network():
+    """Sem `network_mode: host`, `127.0.0.1:4600` vira o PROPRIO container do
+    front. `OTRS_API_INTERNA` existe para isso (web_server.py:43) -- e por
+    isso a migracao nao muda uma linha de codigo."""
+    bloco = _blocos_de_servico(VPS)["otrs_web"]
+    m = re.search(r"OTRS_API_INTERNA:\s*\"?([^\"\s]+)", bloco)
+    assert m, "o front da VPS nao define OTRS_API_INTERNA e tentaria 127.0.0.1:4600"
+    assert "127.0.0.1" not in m.group(1), (
+        f"OTRS_API_INTERNA={m.group(1)!r} aponta para loopback; sem host network "
+        f"isso e o proprio container do front, nao a API"
+    )
+    assert "otrs_api" in m.group(1), f"esperava o nome do servico da API, veio {m.group(1)!r}"
+
+
+def test_o_backup_da_vps_nao_aponta_para_o_disco_do_zimaos():
+    """`/media/HDD-Storage` nao existe na VPS. Com bind mount para caminho
+    inexistente o Docker CRIA o diretorio vazio e o backup passa a gravar ali,
+    calado -- o pior desfecho: parece configurado e nao protege nada."""
+    bloco = _blocos_de_servico(VPS)["otrs_backup"]
+    assert "/media/HDD-Storage" not in bloco, (
+        "o compose da VPS aponta o backup para o disco do ZimaOS, que nao existe la"
+    )
+    assert ":/backups" in bloco, "o servico de backup da VPS ficou sem destino montado"
+
+
+def test_os_dois_composes_usam_a_MESMA_imagem():
+    """O ganho inteiro da Fase 0 depende disto.
+
+    A v1.52.0 trocou a imagem para eliminar o navegador como VARIAVEL da
+    migracao: ZimaOS e VPS rodam Chromium 154.0.8037.92 com chromedriver
+    pareado, medido nos dois. Se os composes divergirem na tag, a migracao
+    volta a trocar arquitetura E navegador na mesma mudanca -- que e
+    exatamente o que a Fase 0 existiu para evitar, e ninguem perceberia,
+    porque cada host funcionaria sozinho.
+    """
+    # POR SERVICO, nao pelo conjunto de imagens do arquivo: trocar a imagem de
+    # UM servico deixa o conjunto com um elemento so e passava verde. Mutacao
+    # pegou -- e e o mesmo erro de olhar o agregado em vez de cada caso.
+    tags = {}
+    for compose in COMPOSES:
+        blocos = _blocos_de_servico(compose)
+        for nome in sorted(SERVICOS_COM_CODIGO):
+            m = re.search(r"^\s*image:\s*(\S+)", blocos[nome], re.M)
+            assert m, f"{nome} esta sem image em {compose}"
+            assert m.group(1).startswith("otrsbot/"), (
+                f"em {compose}, {nome} usa {m.group(1)!r} em vez da imagem propria"
+            )
+            tags[f"{compose}:{nome}"] = m.group(1)
+
+    assert len(set(tags.values())) == 1, (
+        f"os composes divergiram de imagem: {tags}. "
+        f"Os dois hosts precisam rodar o MESMO navegador, ou a migracao volta a "
+        f"trocar arquitetura e navegador de uma vez."
+    )

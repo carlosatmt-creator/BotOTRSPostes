@@ -1,0 +1,166 @@
+# O compose da VPS ARM (Oracle, São Paulo) — Fase 1 de `docs/migracao-vps.md`.
+#
+# Arquivo SEPARADO em vez de variáveis no de produção, e isso é decisão, não
+# preguiça: os dois hosts diferem em coisas que não são parametrizáveis sem
+# virar sopa de `${VAR:-padrão}` — rede (LAN × IP público), caminho do código,
+# destino do backup e, principalmente, QUEM PODE EXECUTAR. Um arquivo que
+# descreve o que roda em cada lugar se lê inteiro; um arquivo com doze
+# interpolações se lê três vezes e ainda se erra.
+#
+# Enquanto os dois existirem, o `tests/test_coerencia_config.py` exige que os
+# invariantes valham nos DOIS (destino `/app`, `working_dir`, imagem própria).
+# Divergir ali não é opção: o banco guarda caminho absoluto.
+#
+# O QUE MUDA EM RELAÇÃO AO ZimaOS, e por quê:
+#
+# 1. SEM `network_mode: host`. No ZimaOS, host network é inofensivo porque a
+#    máquina está em LAN. Aqui a máquina tem IP PÚBLICO e divide o host com 11
+#    containers, entre eles um sistema financeiro e o portão MQTT. `host` poria
+#    a 4500 na interface pública, e a única contenção seria a security list da
+#    Oracle — regra remota, invisível de dentro, e que ninguém revisa. É a
+#    forma exata do incidente da v1.41.3: configuração correta em LAN que vira
+#    universal ao publicar. Aqui a exposição é DECLARADA no arquivo.
+#
+# 2. A API não publica porta NENHUMA. Ela fica só na rede interna do compose,
+#    alcançável pelo nome `otrs_api`. No ZimaOS ela escuta em 127.0.0.1 do
+#    host; aqui nem isso é preciso, e é mais forte: não existe porta para
+#    alguém encostar.
+#
+# 3. O front publica em `127.0.0.1:4500`, não em `0.0.0.0`. Quem expõe para o
+#    mundo é o Caddy/cloudflared que JÁ roda nesta máquina, com TLS e com o
+#    hostname que a equipe já usa. O app não termina TLS nem decide exposição.
+#
+# 4. O EXECUTOR NÃO SOBE POR PADRÃO (`profiles`). Ver o comentário dele.
+#
+# 5. O backup vai para disco local + é PUXADO pelo ZimaOS depois. O
+#    `/media/HDD-Storage` não existe aqui, e o `/dev/sda` desta máquina é um
+#    OCI Block Volume, não um disco físico — a regra "outro disco" do ZimaOS
+#    não tem contraparte. Ver `docs/migracao-vps.md`.
+name: otrsbot
+
+services:
+    # ======================================================================
+    # O EXECUTOR NÃO SOBE COM `docker compose up -d`.
+    # ======================================================================
+    # É o único serviço que abre chamado, e durante a Fase 1 o executor do
+    # ZimaOS continua no ar. Dois executores vivos = dois `historico.db` que
+    # não se enxergam = `reivindicar_agendamento()` e `adquirir_lock_automacao()`
+    # valendo ZERO, porque as duas protegem dentro de UM host. O resultado é
+    # chamado duplicado na fila que uma equipe de campo atende, e chamado
+    # duplicado não tem desfazer.
+    #
+    # `profiles` faz disso uma trava DECLARADA em vez de um "lembre-se de não
+    # subir o executor": `docker compose up -d` aqui sobe api, web e backup e
+    # ignora este serviço. Para subir no cutover, e só depois de o executor do
+    # ZimaOS estar comprovadamente parado:
+    #
+    #     docker compose -f docker-compose.vps.yml --profile cutover up -d executor
+    #
+    # Ver os três riscos de cutover em `docs/migracao-vps.md`.
+    executor:
+        image: otrsbot/py311-chromium:154
+        pull_policy: never
+        container_name: otrs_executor
+        profiles: ["cutover"]
+        user: root
+        working_dir: /app
+        networks: [interna]
+        volumes:
+            - /home/ubuntu/otrs-bot:/app
+        command:
+            - sh
+            - -c
+            - "pip install --no-cache-dir -r requirements-core.txt && python executor_main.py"
+        restart: unless-stopped
+
+    # API HTTP. SEM `ports:` de propósito — ela existe só para o front, pela
+    # rede interna do compose. No ZimaOS ela escuta em 127.0.0.1 do host
+    # porque lá tudo compartilha o netns; aqui não há porta publicada nenhuma,
+    # que é mais forte: não existe superfície para alguém encostar, nem por
+    # engano de firewall.
+    #
+    # O `--host 0.0.0.0` aqui é DENTRO do container, cuja única rede é a
+    # `interna` do compose. Não é exposição.
+    api:
+        image: otrsbot/py311-chromium:154
+        pull_policy: never
+        container_name: otrs_api
+        user: root
+        working_dir: /app
+        networks: [interna]
+        volumes:
+            - /home/ubuntu/otrs-bot:/app
+        command:
+            - sh
+            - -c
+            - "pip install --no-cache-dir -r requirements-api.txt && uvicorn api:app --host 0.0.0.0 --port 4600"
+        restart: unless-stopped
+
+    # O front, e o PORTÃO: sem sessão válida o proxy responde 401 e não injeta
+    # o token — a requisição nem chega à API.
+    #
+    # Publica em 127.0.0.1:4500, nunca em 0.0.0.0. Quem põe isso na internet é
+    # o cloudflared/Caddy que já roda nesta máquina, com TLS e com o hostname
+    # que a equipe já usa (`bototrs.mapfiber.com.br`). O app não termina TLS.
+    #
+    # `OTRS_API_INTERNA` existe exatamente para isto (`web_server.py:43`):
+    # sem host network, `127.0.0.1:4600` seria o próprio container do front.
+    # Nenhuma linha de código muda por causa da migração.
+    web:
+        image: otrsbot/py311-chromium:154
+        pull_policy: never
+        container_name: otrs_web
+        user: root
+        working_dir: /app
+        networks: [interna]
+        ports:
+            - "127.0.0.1:4500:4500"
+        environment:
+            OTRS_API_INTERNA: "http://otrs_api:4600"
+        volumes:
+            - /home/ubuntu/otrs-bot:/app
+        command:
+            - sh
+            - -c
+            - "pip install --no-cache-dir -r requirements-web.txt && uvicorn web_server:app --host 0.0.0.0 --port 4500"
+        restart: unless-stopped
+
+    # Backup do `historico.db`.
+    #
+    # O destino "OUTRO DISCO FÍSICO" do ZimaOS não tem contraparte aqui: esta
+    # máquina tem um volume só, e ele é um OCI Block Volume (`lsblk -o MODEL`
+    # → `BlockVolume`) — armazenamento gerenciado e replicado, não um prato
+    # girando. A regra original protegia contra "o disco morrer", cenário que
+    # muda de forma aqui.
+    #
+    # Por isso a cobertura é em DUAS camadas, e a segunda é que importa:
+    #   1. rotação local (este serviço), que cobre engano de operação e
+    #      corrupção — que é o que de fato acontece mais;
+    #   2. um PULL periódico pelo ZimaOS por SSH, levando a cópia já verificada
+    #      para os 884 GB do HDD-Storage. Puxar, e não empurrar, porque essa é
+    #      a direção medida como aberta entre os dois hosts.
+    # Sem a camada 2 isto é backup no mesmo lugar do dado, e a degradação
+    # precisa ser declarada, nunca silenciosa.
+    #
+    # `OTRS_BACKUP_DESTINO` já é variável no script — nada de código muda.
+    backup:
+        image: otrsbot/py311-chromium:154
+        pull_policy: never
+        container_name: otrs_backup
+        user: root
+        working_dir: /app
+        networks: [interna]
+        volumes:
+            - /home/ubuntu/otrs-bot:/app
+            - /home/ubuntu/otrs-bot-backups:/backups
+        command:
+            - sh
+            - -c
+            - "python scripts/backup_historico.py --laco"
+        restart: unless-stopped
+
+# Rede própria, não a `default` do projeto: deixa explícito que os quatro se
+# falam só entre si, e que nada aqui depende do netns do host.
+networks:
+    interna:
+        driver: bridge
