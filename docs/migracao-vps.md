@@ -1,6 +1,6 @@
 # Migração do bot para o VPS ARM — plano e medições
 
-> **Estado:** plano aprovado em 09/10/2026. **Fase 0 NO AR em produção (v1.52.1).** Chromium 154 rodando no ZimaOS. Fases 1 a 4 pendentes.
+> **Estado:** plano aprovado em 09/10/2026. **Fase 0 CONCLUÍDA e provada (v1.52.1).** Chamados reais nascendo no Chromium 154. Fases 1 a 4 pendentes.
 > Documento vivo: cada fase concluída vira registro do que foi feito, não some.
 
 ## Por que
@@ -250,6 +250,56 @@ estava perfeito o tempo todo — o VPS alcançava o túnel dele de São Paulo co
 0% de perda. **O que caiu foi o acesso do operador**, que é o terceiro tipo de
 queda e aquele em que a migração mais ajuda: com o painel atrás de um hostname
 público, bastaria o 4G do celular.
+
+#### Fase 0 fechada em 10/10/2026 — a prova
+
+O critério era "um chamado real criado com a imagem nova". Vieram **dois pares**,
+um deles sem ninguém olhando:
+
+| agendamento | quando | pai / filho | tentativas |
+|---|---|---|---|
+| #138 (agendado, rodou sozinho) | 10/10 07:01 | `2026101062000066` / `...075` | 1 |
+| #153 (teste manual) | 10/10 08:44 | `2026101062000119` / `...128` | 1 |
+
+Log das duas execuções: **zero `WARNING`, zero `ERROR`**, fluxo inteiro —
+login, pai, divisão do artigo, filho, "concluído de ponta a ponta". Primeira
+tentativa nas duas.
+
+**Metade do risco do ARM morreu aqui:** navegador e dependências já foram
+trocados e provados em produção, no x86. A migração passa a ter **uma**
+variável em vez de três.
+
+##### Duas correções que a medição impôs
+
+**Não ficou mais rápido.** Eu havia especulado que o fim do download do
+`webdriver_manager` a cada arranque encurtaria a execução. Não encurtou:
+
+```
+imagem ANTIGA (cimg)         n=41   min=64s  mediana=71s  max=83s
+imagem NOVA (Chromium 154)   n=2    min=64s  mediana=68s  max=68s
+```
+
+**O "2-4 min" que o `CLAUDE.md` afirmava nunca foi medido.** São ~70 s, e
+sempre foram. O número foi corrigido onde é documentação viva (`CLAUDE.md`,
+`api.py`, `core/banco.py`, `core/cidades.py`); no CHANGELOG fica como estava,
+porque lá é registro histórico.
+
+##### E isso enfraquece a Fase 4
+
+Na análise de 08/10 eu estimei que, dos "2-4 min" de uma execução, ~45-50 s
+seriam render do OTRS e **70 a 190 s** seriam sobrecarga do navegador — e usei
+isso para projetar um ganho de 2-3x ao trocar o Selenium por HTTP.
+
+Com o total real em ~70 s, essa decomposição não se sustenta: sobram ~20-25 s
+de sobrecarga de navegador, não 70-190 s. **O argumento de velocidade para
+largar o Selenium morreu nos dois caminhos** — na consulta de status (medido
+em 08/10) e agora também na criação.
+
+O que resta a favor da Fase 4 é **só estabilidade**: as 7 classes de falha que
+somem (acoplamento Chrome↔driver, iframe do CKEditor, corrida do alerta,
+sleeps fixos, Xvfb, sessão pendurada, timeouts de protocolo). É um argumento
+legítimo e continua de pé — mas é o único, e deve ser pesado sozinho, sem o
+ganho de tempo que eu havia somado a ele.
 
 ### Fase 1 — preparar a VPS, sem cortar nada
 

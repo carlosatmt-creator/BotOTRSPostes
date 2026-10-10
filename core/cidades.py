@@ -115,7 +115,7 @@ def recarregar_cidades_se_mudou():
 
     Comparar `mtime` é o suficiente e é barato (um `stat()`, chamado uma vez
     por execução): edição de cidade é rara, e um `stat()` a cada agendamento
-    não pesa perto dos 2-4 minutos que a automação já leva.
+    não pesa perto dos ~70s que a automação já leva.
     """
     global _MTIME_LIDO
     try:

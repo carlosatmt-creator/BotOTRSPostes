@@ -434,7 +434,7 @@ AG_STATUS_ABERTOS = (AG_PENDENTE, AG_REVISAO, AG_EXECUTANDO)
 # (como o de produção) manteria o schema antigo em silêncio e o app quebraria
 # no primeiro INSERT com a coluna nova.
 _COLUNAS_AGENDAMENTOS = {
-    # Última mensagem do robô, para uma tela acompanhar os 2-4 min de execução
+    # Última mensagem do robô, para uma tela acompanhar os ~70s de execução
     # sem manter conexão aberta. É sobrescrita a cada passo, não acumulada:
     # quem quer o histórico completo tem o arquivo de log.
     "progresso": "TEXT",

@@ -496,7 +496,7 @@ def agendar(novo: NovoAgendamento):
     """Cria um agendamento. Sem `executar_em`, sugere D-1 da obra.
 
     Não abre chamado na hora: quem dispara é o executor, quando chegar a data.
-    Criar imediatamente levaria 2-4 minutos de Selenium e não cabe numa
+    Criar imediatamente levaria ~70s de Selenium (medido) e não cabe numa
     requisição HTTP — por isso não existe rota para isso.
     """
     regiao = obter_regiao_cidade(novo.empresa, novo.cidade)
@@ -682,7 +682,7 @@ def iniciar_execucao(nova: NovaExecucao):
     """Enfileira a criação de um chamado e devolve o id para acompanhar.
 
     **202, não 201**: o chamado ainda não existe. A resposta diz que o pedido
-    foi aceito e entrou na fila — o robô leva 2-4 minutos e não caberia numa
+    foi aceito e entrou na fila — o robô leva ~70s (medido) e não caberia numa
     requisição HTTP. Acompanhe por `GET /execucoes/{id}`.
     """
     regiao = obter_regiao_cidade(nova.empresa, nova.cidade)

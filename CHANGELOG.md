@@ -5,6 +5,17 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.52.2] — 2026-10-10 — os "2-4 minutos" nunca foram medidos; são 70 segundos
+
+### Corrigido
+- **A duração de uma execução estava errada na documentação, e por um fator de 2 a 3.** O `CLAUDE.md` afirmava "2-4 min de Selenium" e o número aparecia em mais quatro lugares do código. Medido em 41 execuções reais do log de produção: **mediana 71 s, faixa 64-83 s**. Nunca chegou perto de 2 minutos. O número foi corrigido onde é documentação viva (`CLAUDE.md`, `api.py` ×2, `core/banco.py`, `core/cidades.py`); no CHANGELOG ele fica como está, porque lá é registro histórico e reescrever o passado é outra coisa.
+- A **conclusão** que o número sustentava continua valendo: 70 s presos numa requisição HTTP seguem sendo inaceitáveis, e a API continua sem acionar o robô. O que muda é a honestidade do dado — num projeto que exige medição, número documentado que ninguém mediu é o tipo de coisa que sustenta decisão errada depois.
+
+### Notas técnicas
+- **A Fase 0 da migração está provada** (ver `docs/migracao-vps.md`): dois pares de chamados reais nasceram no Chromium 154 em 10/10, um deles por agendamento que rodou sozinho, ambos na primeira tentativa, com **zero `WARNING` e zero `ERROR`** no log das duas execuções.
+- **A troca de imagem NÃO deixou a execução mais rápida**, ao contrário do que eu havia especulado: sem o download do `webdriver_manager` a cada arranque, esperava-se encurtar. Antiga n=41 mediana 71 s; nova n=2, 64 s e 68 s — indistinguíveis. Especulação registrada e desmentida pela própria medição.
+- **Isso enfraquece o caso de largar o Selenium.** A análise de 08/10 projetava 2-3x de ganho na criação, estimando 70-190 s de sobrecarga de navegador dentro dos supostos "2-4 min". Com o total real em ~70 s, sobram ~20-25 s de sobrecarga. O argumento de **velocidade** morreu nos dois caminhos — consulta de status (medido em 08/10) e criação. O que resta a favor é **só estabilidade**, que segue legítimo, mas agora precisa ser pesado sozinho.
+
 ## [1.52.1] — 2026-10-09 — o deploy anunciou pronto sem ter trocado a imagem
 
 ### Corrigido
