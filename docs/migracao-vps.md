@@ -423,7 +423,33 @@ pede — não defeitos.
 | passo | estado |
 |---|---|
 | 7. entrada pelo `cloudflared` | **precisa de você**: o token sai do painel da Cloudflare, e tem que ser token NOVO, não o do ZimaOS |
-| 9. Kuma próprio na VPS | pendente — lembrar do `KUMA_NOTIFICACAO_ID`, que na VPS o id 1 é outro alerta |
+| 9. Kuma próprio na VPS | **metade feita**: o script já recusa errar o alvo. Falta criar a notificação e o monitor, que precisam da senha do Kuma |
+
+##### Passo 9, o que mudou no código (10/10/2026)
+
+O `scripts/kuma_template.py` confiava num comentário: *"só existe uma
+notificação neste servidor"*. Verdade no ZimaOS, **falso na VPS** — lá há três
+notificações do Telegram, todas para o mesmo chat, e o **id 1 é o "Alerta
+Roteador PMS01"**. Rodar `aplicar` com o padrão sobrescreveria o template do
+alerta do roteador com o do OTRS.
+
+E a conferência que o script já fazia **não pegaria**: ela prova que o template
+foi gravado e que os segredos sobreviveram, nunca que o alvo era o certo. O
+estrago seria duplo e silencioso — o alerta do roteador passaria a explicar
+causas de 503 que não são dele, e o do OTRS continuaria sem template. Ninguém
+descobre até o dia em que um dos dois dispara.
+
+A premissa virou **pré-condição checada** (`conferir_alvo`): com
+`KUMA_NOTIFICACAO_NOME` o nome tem que bater; sem ele, só prossegue se houver
+**uma** notificação no servidor — exatamente a condição sob a qual o padrão
+`id=1` era seguro. O id continua selecionando; o nome só confirma, porque nome
+é editável na tela. `mostrar` e `diff` seguem livres: são somente leitura e são
+o que o operador usa para descobrir qual id é o certo.
+
+**Falta, e precisa de você:** criar na tela do Kuma da VPS uma quarta
+notificação (`Alerta OTRS Postes`, duplicando uma das três — as três
+compartilham bot token e chat) e o monitor apontando para a aplicação local.
+O script pede a senha por `getpass` e eu não a tenho.
 | 10. backup + pull pelo ZimaOS | **feito e provado** — ver abaixo |
 
 ##### Passo 10, em detalhe (10/10/2026)

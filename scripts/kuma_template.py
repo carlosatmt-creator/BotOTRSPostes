@@ -41,9 +41,13 @@ except ImportError:
              "(está em requirements-dev.txt)")
 
 URL_KUMA = os.getenv("KUMA_URL", "http://10.10.10.10:3001")
-# Id da notificação do Telegram. Só existe uma neste servidor; se um dia houver
-# mais, passe outro id por aqui em vez de adivinhar pelo nome, que é editável.
+# Id da notificação do Telegram. O id SELECIONA; o nome só CONFIRMA (ver
+# `conferir_alvo`): identificar pelo nome seria frágil, porque ele é editável
+# na tela — mas sobrescrever sem olhar o nome é pior.
 NOTIFICACAO_ID = int(os.getenv("KUMA_NOTIFICACAO_ID", "1"))
+# Nome que a notificação alvo PRECISA ter para o `aplicar` prosseguir.
+# Opcional, e existe para o servidor que tem mais de uma notificação.
+NOTIFICACAO_NOME = (os.getenv("KUMA_NOTIFICACAO_NOME") or "").strip()
 
 TEMPLATE_PATH = pathlib.Path(__file__).with_name("kuma-telegram-template.txt")
 # Campos que NÃO podem sumir no salvamento. Conferidos depois de gravar porque
@@ -116,6 +120,53 @@ class Kuma:
         return resposta
 
 
+def conferir_alvo(kuma, alvo):
+    """Recusa aplicar quando NÃO dá para saber que a notificação é a certa.
+
+    O comentário de `NOTIFICACAO_ID` dizia "só existe uma neste servidor". Isso
+    era uma SUPOSIÇÃO — verdadeira no ZimaOS e falsa em qualquer outro lugar.
+    No Kuma da VPS há três notificações do Telegram, todas para o mesmo chat, e
+    o id 1 lá é o "Alerta Roteador PMS01": rodar `aplicar` com o padrão
+    sobrescreveria o template do alerta do ROTEADOR com o do OTRS.
+
+    E a conferência pós-gravação não pegaria: ela prova que o template foi
+    gravado e que os segredos sobreviveram, não que o alvo era o certo. O
+    estrago seria duplo e silencioso — o alerta do roteador passaria a explicar
+    causas de 503 que não são dele, e o do OTRS continuaria sem template.
+    Ninguém descobre até o dia em que um dos dois dispara.
+
+    Então a premissa virou pré-condição CHECADA:
+
+    - com `KUMA_NOTIFICACAO_NOME` definido, o nome tem que bater;
+    - sem ele, só prossegue se houver UMA notificação no servidor — que é
+      exatamente a condição sob a qual o padrão `id=1` era seguro.
+
+    `mostrar` e `diff` NÃO passam por aqui, de propósito: são somente leitura e
+    são o que o operador usa para descobrir qual id é o certo.
+    """
+    nome = alvo.get("name") or "(sem nome)"
+    if NOTIFICACAO_NOME:
+        if nome != NOTIFICACAO_NOME:
+            raise SystemExit(
+                f"RECUSADO: a notificação {NOTIFICACAO_ID} chama-se {nome!r}, e o "
+                f"esperado era {NOTIFICACAO_NOME!r}. Nada foi gravado."
+            )
+        return
+
+    quantas = len(kuma.notificacoes)
+    if quantas > 1:
+        achadas = ", ".join(
+            f"{i}={(n.get('name') or '?')!r}" for i, n in sorted(kuma.notificacoes.items()))
+        raise SystemExit(
+            f"RECUSADO: este Kuma tem {quantas} notificações e nada prova que a "
+            f"{NOTIFICACAO_ID} ({nome!r}) é a do OTRS. Nada foi gravado.\n"
+            f"   Encontradas: {achadas}\n"
+            f"   Escolha explicitamente:\n"
+            f"     KUMA_NOTIFICACAO_ID=<id> KUMA_NOTIFICACAO_NOME=<nome> "
+            f"python scripts/kuma_template.py aplicar"
+        )
+
+
 def _credenciais():
     """Usuário e senha do Kuma. Senha NUNCA como argumento de linha de comando.
 
@@ -138,6 +189,10 @@ def main(argv):
     with Kuma(URL_KUMA, usuario, senha) as kuma:
         alvo, config = kuma.config(NOTIFICACAO_ID)
         atual = (config.get("telegramTemplate") or "").rstrip("\n")
+        # O alvo vai para a tela SEMPRE, inclusive no `mostrar`: quem lê um
+        # template sem saber de qual notificação ele veio não decide nada.
+        print(f"[alvo] notificação {alvo['id']}: {(alvo.get('name') or '(sem nome)')!r}",
+              file=sys.stderr)
 
         if acao == "mostrar":
             print(atual)
@@ -153,6 +208,10 @@ def main(argv):
                 atual.splitlines(), do_repo.splitlines(),
                 fromfile="no Kuma", tofile=str(TEMPLATE_PATH.name), lineterm="")))
             return 0
+
+        # Só a partir daqui se GRAVA. O guarda fica no último instante
+        # possível, depois de `mostrar` e `diff` terem rodado sem atrito.
+        conferir_alvo(kuma, alvo)
 
         # Guarda os segredos ANTES de mexer, para conferir depois.
         antes = {k: config.get(k) for k in SEGREDOS}
