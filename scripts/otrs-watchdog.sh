@@ -70,7 +70,7 @@ set -u
 # Primeiro na ordem porque o laco inicia um por vez e o `docker start` bloqueia:
 # subindo o monitor antes dos monitorados, a propria recuperacao fica visivel
 # no Kuma em vez de acontecer as cegas.
-ALVOS="uptime-kuma otrs_api otrs_web otrs_executor otrs_backup evolution-go-postgres evolution-go"
+ALVOS="uptime-kuma otrs_api otrs_web otrs_executor otrs_backup otrs_backup_vps evolution-go-postgres evolution-go"
 INTERVALO=60
 # O dockerd levou 5 minutos para assentar depois da queda de energia. Sem esta
 # carencia o primeiro `docker start` cairia justamente no laco de limpeza de

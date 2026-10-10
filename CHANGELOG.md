@@ -5,6 +5,26 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.53.0] — 2026-10-10 — o backup da VPS tem destino frio, e a chave que o puxa não faz mais nada
+
+Fase 1 da migração (`docs/migracao-vps.md`). Nada aqui muda o comportamento do bot no ZimaOS.
+
+### Adicionado
+- **`docker-compose.vps.yml`** — o compose da VPS ARM, com a exposição **declarada** em vez de herdada do host. Sem `network_mode: host` (em LAN é inofensivo; com IP público a única contenção seria a security list da Oracle, regra remota e invisível — a forma exata do incidente da v1.41.3); front em `127.0.0.1:4500`, com o Caddy/cloudflared que já roda lá fazendo o TLS; **a API sem porta nenhuma**, só na rede interna do compose — mais forte que o `127.0.0.1` do ZimaOS, porque não há porta para encostar nem por engano de firewall.
+- **O executor da VPS fica atrás de `profiles: ["cutover"]`.** É a trava contra dois executores vivos: dois `historico.db` que não se enxergam fazem `reivindicar_agendamento()` e `adquirir_lock_automacao()` valerem zero, e o desfecho é chamado duplicado na fila que uma equipe de campo atende. `profiles` transforma "lembre-se de não subir o executor" em algo que o próprio `docker compose up -d` respeita — verificado: ele subiu `api` e `web` e **não criou** o executor.
+- **`scripts/pull_backup_vps.sh` + serviço `backup_vps`** — o ZimaOS passa a ser o destino frio da VPS. Lá o backup grava no mesmo volume do banco (a máquina tem um volume só); aqui há 884 GB em outro disco físico. Sem isso, o backup da VPS seria backup no mesmo lugar do dado — e a instância é Always Free, com recuperação por ociosidade como política do fornecedor.
+
+### Notas técnicas
+- **A chave do pull é restrita, e isso foi provado, não suposto.** No `authorized_keys` da VPS ela entra com `command="/usr/bin/rrsync -ro /home/ubuntu/otrs-bot-backups",restrict`. Medido: puxar funciona (2 arquivos, 319.640 bytes, exit 0); abrir shell devolve `rrsync error: SSH_ORIGINAL_COMMAND does not run rsync`; e tentar ler o `.env` da VPS tem o caminho **aprisionado** dentro do diretório de backup. Mesmo com o ZimaOS comprometido, essa chave lê 14 arquivos de backup e nada mais.
+- **Copiar não é verificar**: o script roda `integrity_check` + contagem em cada `.db` que chegou, num container descartável com a imagem do projeto — o host do ZimaOS não tem python com sqlite3 garantido. Um arquivo truncado na rede chegaria com tamanho plausível e só falharia no dia da restauração, que é o pior dia para descobrir. Integridade ruim **não apaga nada**, mesma regra do `backup_historico.py`.
+- **Puxa, não recebe**: medido que ZimaOS → VPS:22 está aberto e o inverso não — este box não expõe porta TCP, publica por túnel de saída.
+- **Container e não cron**, pelo motivo de sempre: a raiz do ZimaOS é imutável e `/var` é tmpfs; crontab some num reboot sem avisar.
+- Os invariantes que **não** podem divergir entre os dois composes (destino `/app`, `working_dir`, a mesma imagem) passaram a ser exigidos nos dois por teste. Mais quatro testes das decisões que só valem num host público. Oito mutações no compose da VPS, todas vermelhas — duas delas derrubaram testes meus: afirmar `"network_mode"` no arquivo inteiro (a palavra vive no comentário que explica por que ela não é usada) e afirmar que existe "uma imagem própria por compose" (trocar a de **um** serviço deixava o conjunto com um elemento). Os dois passaram a olhar caso a caso em vez do agregado.
+- **`OTRS_BOT_SEM_EXECUTOR` é variável morta desde a v1.34.0** e foi removida da cópia da VPS. Num host novo ela *parece* um interruptor de segurança — alguém leria `SEM_EXECUTOR=1` e concluiria que o executor está desligado por configuração. Está desligado pelo `profiles`. No ZimaOS ela segue inócua, mas vale limpar.
+
+### Atenção ao deploy
+- O `otrs_backup_vps` entrou nos `ALVOS` do watchdog, e o teste de coerência exige compose e watchdog andarem juntos (mutação confirma que ele acusa nos **dois** sentidos). Mas `scripts/otrs-watchdog.sh` **não sobe pelo `deploy.sh`**: vai por `scp`, conforme as instruções no topo do próprio arquivo. Deployar sem isso deixa o container novo sem vigia.
+
 ## [1.52.2] — 2026-10-10 — os "2-4 minutos" nunca foram medidos; são 70 segundos
 
 ### Corrigido

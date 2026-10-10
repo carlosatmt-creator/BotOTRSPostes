@@ -113,6 +113,38 @@ services:
             - "python scripts/backup_historico.py --laco"
         restart: unless-stopped
 
+    # Puxa para CA os backups que a VPS ARM produz, e confere o que chegou.
+    #
+    # O ZimaOS vira o destino frio da VPS: la o backup grava no mesmo volume do
+    # banco (a maquina tem um volume so), e aqui ha 884 GB em OUTRO disco
+    # fisico. Sem esta copia, o backup da VPS seria backup no mesmo lugar do
+    # dado — e a instancia e Always Free, com recuperacao por ociosidade como
+    # politica do fornecedor. Ver `scripts/pull_backup_vps.sh`.
+    #
+    # PUXA, nao recebe: medido que ZimaOS -> VPS:22 esta aberto e o inverso
+    # nao (este box nao expoe porta TCP; publica por tunel de saida).
+    #
+    # `docker.sock` porque a conferencia de integridade roda num container
+    # descartavel com a imagem do projeto — o host nao tem python com sqlite3
+    # garantido. E `alpine` com `apk add` no arranque segue o mesmo padrao do
+    # `pip install` dos outros servicos: a imagem e generica, a cadeia entra na
+    # subida.
+    backup_vps:
+        image: alpine:3.20
+        container_name: otrs_backup_vps
+        user: root
+        network_mode: host
+        volumes:
+            - /DATA/AppData/otrs-bot/scripts:/scripts:ro
+            - /DATA/.ssh:/chaves:ro
+            - /media/HDD-Storage/backups/otrs-bot-vps:/backups-vps
+            - /var/run/docker.sock:/var/run/docker.sock
+        command:
+            - sh
+            - -c
+            - "apk add --no-cache openssh-client rsync docker-cli >/dev/null && sh /scripts/pull_backup_vps.sh --laco"
+        restart: unless-stopped
+
     # A rede de segurança ABAIXO do `restart: unless-stopped`, porque ele não
     # bastou: em 16/08/2026 uma queda de energia de 33s reiniciou o ZimaOS, o
     # dockerd estourou o timeout do systemd no primeiro arranque e passou cinco

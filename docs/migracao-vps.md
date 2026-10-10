@@ -424,7 +424,45 @@ pede — não defeitos.
 |---|---|
 | 7. entrada pelo `cloudflared` | **precisa de você**: o token sai do painel da Cloudflare, e tem que ser token NOVO, não o do ZimaOS |
 | 9. Kuma próprio na VPS | pendente — lembrar do `KUMA_NOTIFICACAO_ID`, que na VPS o id 1 é outro alerta |
-| 10. backup + pull pelo ZimaOS | pendente |
+| 10. backup + pull pelo ZimaOS | **feito e provado** — ver abaixo |
+
+##### Passo 10, em detalhe (10/10/2026)
+
+**Camada 1 — rotação local na VPS.** Serviço `backup` no ar; primeira rodada:
+`historico-20261010-091647.db · 205 chamados · 312 KB · 0 antigos removidos`.
+
+**Camada 2 — pull pelo ZimaOS.** `scripts/pull_backup_vps.sh`, rodando pelo
+serviço `backup_vps` do compose do ZimaOS. Container e não cron, pelo motivo
+de sempre: raiz imutável e `/var` em tmpfs — crontab some num reboot.
+
+Puxa, não recebe: medido que **ZimaOS → VPS:22 está aberto** e o inverso não
+(este box não expõe porta TCP; publica por túnel de saída).
+
+**A chave é restrita, e isso foi provado, não suposto.** No `authorized_keys`
+da VPS ela entra com
+`command="/usr/bin/rrsync -ro /home/ubuntu/otrs-bot-backups",restrict`:
+
+| tentativa | resultado |
+|---|---|
+| puxar os backups | **2 arquivos, 319.640 bytes, exit 0** |
+| abrir shell com a chave | `rrsync error: SSH_ORIGINAL_COMMAND does not run rsync` |
+| ler o `.env` da VPS com ela | caminho **aprisionado** dentro do diretório de backup |
+
+Mesmo que o ZimaOS seja comprometido, essa chave lê 14 arquivos de backup e
+nada mais.
+
+**Copiar não é verificar**, então o script confere: `integrity_check` + contagem
+em cada `.db` que chegou, num container descartável com a imagem do projeto (o
+host não tem python com sqlite3 garantido). Primeira verificação real:
+`historico-20261010-091647.db → integrity=ok, chamados 205, agendamentos 151,
+usuarios 3` — idêntico à origem. Integridade ruim **não apaga nada**: backup
+suspeito vale mais que nenhum, mesma regra do `backup_historico.py`.
+
+> **Falta deployar.** O serviço `backup_vps` está declarado no compose e o
+> `otrs_backup_vps` entrou nos `ALVOS` do watchdog (o teste de coerência exige
+> os dois juntos, e a mutação confirma que ele acusa nos dois sentidos). Mas o
+> `scripts/otrs-watchdog.sh` **não sobe pelo `deploy.sh`** — vai por `scp`,
+> conforme as instruções no topo do próprio arquivo.
 
 **Decisão de cutover ainda em aberto:** `EVOLUTION_API_URL` continua
 `http://127.0.0.1:4100` na cópia da VPS, e lá isso não existe. Inerte enquanto
