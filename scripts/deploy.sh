@@ -248,6 +248,23 @@ else
       aviso "fila NÃO estava vazia — executor preservado. Reinicie depois: docker restart otrs_executor"
     fi
   fi
+  # SERVICO NOVO NO COMPOSE NAO NASCE DE `docker restart`.
+  # O restart age sobre containers que JA EXISTEM, pelos nomes fixos acima.
+  # Declarar um servico novo no docker-compose.yml e rodar o deploy copiava o
+  # arquivo e nao criava nada -- o compose ficava certo no disco e errado na
+  # maquina, calado. E a mesma familia do defeito da v1.52.1 (restart nao troca
+  # imagem): o script dizia "Pronto" sobre algo que nao aconteceu.
+  DECLARADOS="$(grep -oE '^\s+container_name:\s*\S+' "$RAIZ/docker-compose.yml" | awk '{print $2}')"
+  FALTANDO=""
+  for c in $DECLARADOS; do
+    remoto "docker inspect -f '{{.State.Status}}' $c >/dev/null 2>&1" || FALTANDO="$FALTANDO $c"
+  done
+  if [ -n "$FALTANDO" ]; then
+    aviso "container(s) declarado(s) no compose que ainda nao existem:$FALTANDO"
+    raiz_remota "export DOCKER_CONFIG=/tmp/dockercfg-otrsbot && mkdir -p \$DOCKER_CONFIG && cd $REMOTO && /usr/lib/docker/cli-plugins/docker-compose up -d"
+    ok "criados pelo compose"
+  fi
+
   printf '   aguardando os containers subirem'
   for _ in $(seq 1 12); do printf '.'; sleep 5; done; echo
 fi
@@ -287,6 +304,20 @@ if [ -n "$IMAGEM_ALVO" ]; then
   fi
   ok "os quatro containers rodam $IMAGEM_ALVO"
 fi
+
+# Todo container declarado no compose precisa EXISTIR e estar de pe. Sem isto,
+# um servico novo (ou um que morreu no arranque) passa despercebido e o script
+# anuncia sucesso -- e o watchdog, que vigia por nome, registra "NAO EXISTE" e
+# segue em frente sem alarmar ninguem.
+AUSENTES=""
+for c in $(grep -oE '^\s+container_name:\s*\S+' "$RAIZ/docker-compose.yml" | awk '{print $2}'); do
+  EST="$(remoto "docker inspect -f '{{.State.Status}}' $c 2>/dev/null")"
+  [ "$EST" = "running" ] || AUSENTES="$AUSENTES $c(${EST:-inexistente})"
+done
+if [ -n "$AUSENTES" ]; then
+  morrer "container(s) declarado(s) no compose fora do ar:$AUSENTES"
+fi
+ok "todos os containers do compose estao de pe"
 
 SAUDE="$(remoto "curl -s -o /dev/null -w '%{http_code}' localhost:4500/api/saude")"
 [ "$SAUDE" = "200" ] || aviso "/api/saude respondeu $SAUDE — veja os problemas em /api/saude"

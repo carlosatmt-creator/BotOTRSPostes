@@ -136,7 +136,11 @@ services:
         network_mode: host
         volumes:
             - /DATA/AppData/otrs-bot/scripts:/scripts:ro
-            - /DATA/.ssh:/chaves:ro
+            # O ARQUIVO da chave, nao o diretorio: /DATA/.ssh guarda tambem
+            # authorized_keys e known_hosts, e nada disso interessa ao pull.
+            # Mesma regra de menor privilegio aplicada do outro lado, onde a
+            # chave so consegue rodar `rrsync -ro` num diretorio.
+            - /DATA/.ssh/vps_backup_pull:/chaves/vps_backup_pull:ro
             - /media/HDD-Storage/backups/otrs-bot-vps:/backups-vps
             - /var/run/docker.sock:/var/run/docker.sock
         command:
