@@ -64,16 +64,24 @@ def _alvo(id_, nome):
 # Sem KUMA_NOTIFICACAO_NOME: a premissa "só existe uma" vira pré-condição
 # --------------------------------------------------------------------------
 def test_uma_notificacao_so_segue_em_frente(monkeypatch):
-    """É o caso do ZimaOS, e o comportamento não pode ter mudado para ele."""
-    mod = _carregar(monkeypatch)
+    """O atalho do "só há uma" continua existindo, mas só com o nome ESVAZIADO.
+
+    Desde 11/10/2026 `KUMA_NOTIFICACAO_NOME` tem padrão, então este ramo deixou
+    de ser alcançável sem intenção — e por isso o teste esvazia a variável em
+    vez de omiti-la. A mudança não é de gosto: o atalho vale "uma notificação
+    significa que não há ambiguidade", o que só é verdade dentro do servidor
+    certo. Depois do corte, o Kuma do ZimaOS (que não vigia mais o OTRS e ainda
+    serve Evolution GO e FiberCheck) passou a ter exatamente uma.
+    """
+    mod = _carregar(monkeypatch, KUMA_NOTIFICACAO_NOME="")
     kuma = KumaFalso({1: _alvo(1, "Alerta Servidor Carlos PMS01")})
 
     mod.conferir_alvo(kuma, _alvo(1, "Alerta Servidor Carlos PMS01"))  # não levanta
 
 
 def test_varias_notificacoes_sem_nome_esperado_RECUSA(monkeypatch):
-    """O caso da VPS. Sem saber qual é a do OTRS, não grava."""
-    mod = _carregar(monkeypatch)
+    """Sem saber qual é a do OTRS, não grava. Com o nome esvaziado de propósito."""
+    mod = _carregar(monkeypatch, KUMA_NOTIFICACAO_NOME="")
     kuma = KumaFalso({
         1: _alvo(1, "Alerta Roteador PMS01"),
         2: _alvo(2, "Alerta Servidor Carlos PMS01"),
@@ -136,7 +144,7 @@ def test_nome_esperado_vale_mesmo_havendo_uma_so(monkeypatch):
 
 def test_notificacao_sem_nome_nao_quebra_o_guarda(monkeypatch):
     """Campo ausente nao pode virar TypeError no meio da checagem de seguranca."""
-    mod = _carregar(monkeypatch)
+    mod = _carregar(monkeypatch, KUMA_NOTIFICACAO_NOME="")
     kuma = KumaFalso({1: {"id": 1}, 2: {"id": 2}})
 
     with pytest.raises(SystemExit) as e:
@@ -190,3 +198,34 @@ def test_mostrar_e_diff_nao_passam_pelo_guarda():
     assert pos_mostrar < pos_guarda and pos_diff < pos_guarda, (
         "o guarda subiu acima do `mostrar`/`diff` e passou a barrar leitura"
     )
+
+
+# --------------------------------------------------------------------------
+# Para onde o script aponta quando ninguem diz nada
+# --------------------------------------------------------------------------
+def test_o_padrao_nao_aponta_para_o_kuma_do_zimaos(monkeypatch):
+    """Rodar `aplicar` sem variavel nenhuma nao pode alcancar o servidor errado.
+
+    O Kuma do ZimaOS nao vigia mais o OTRS desde o corte de 11/10/2026, mas
+    continua vivo e servindo Evolution GO e FiberCheck pela sua UNICA
+    notificacao. "Unica" e exatamente a condicao que libera o atalho de
+    `conferir_alvo` — entao, com o endereco antigo no padrao, um `aplicar`
+    distraido sobrescreveria o template de alertas que nao tem nada a ver com
+    este projeto, e a conferencia pos-gravacao diria "tudo certo", porque ela
+    prova que gravou e que os segredos sobreviveram, nao que o alvo era o certo.
+    """
+    mod = _carregar(monkeypatch)
+    assert "10.10.10.10" not in mod.URL_KUMA, (
+        "o padrao de KUMA_URL ainda aponta para o Kuma do ZimaOS: %s" % mod.URL_KUMA
+    )
+
+
+def test_o_nome_esperado_tem_padrao(monkeypatch):
+    """Sem padrao de nome, o atalho do "so ha uma" volta a ser alcancavel sozinho.
+
+    E esse atalho nao protege contra servidor errado, que e o engano que a
+    migracao tornou possivel. Com nome padrao, apontar para o Kuma errado vira
+    uma RECUSA com mensagem em vez de uma gravacao silenciosa no lugar errado.
+    """
+    mod = _carregar(monkeypatch)
+    assert mod.NOTIFICACAO_NOME, "KUMA_NOTIFICACAO_NOME precisa de um padrao"

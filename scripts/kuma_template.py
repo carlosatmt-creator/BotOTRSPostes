@@ -40,14 +40,37 @@ except ImportError:
     sys.exit("Falta a dependência: pip install 'python-socketio[client]' "
              "(está em requirements-dev.txt)")
 
-URL_KUMA = os.getenv("KUMA_URL", "http://10.10.10.10:3001")
+# O Kuma que vigia o OTRS é o da VPS, desde o corte de 11/10/2026. O padrão
+# aqui é LOOPBACK e não o IP público por dois motivos medidos: a 3001 da VPS
+# está publicada em 0.0.0.0 mas NÃO responde de fora (security list da Oracle,
+# regra que não é legível sem o console), e o hostname do Kuma está atrás de
+# `forward_auth` no Caddy, que devolve 401 inclusive em `/socket.io/`.
+#
+# Então rode este script DE DENTRO da VPS, ou abra um encaminhamento:
+#
+#     ssh -i <chave> -L 3001:127.0.0.1:3001 -N ubuntu@<vps>
+#
+# O padrão NUNCA mais pode ser o ZimaOS. Lá ainda há monitores vivos (Evolution
+# GO, FiberCheck) servidos pela única notificação daquele servidor — e é
+# justamente "só existe uma" que fazia o atalho de `conferir_alvo` liberar a
+# gravação. Com o endereço errado no padrão, um `aplicar` distraído
+# sobrescreveria o template de alertas que não têm nada a ver com o OTRS.
+URL_KUMA = os.getenv("KUMA_URL", "http://127.0.0.1:3001")
 # Id da notificação do Telegram. O id SELECIONA; o nome só CONFIRMA (ver
 # `conferir_alvo`): identificar pelo nome seria frágil, porque ele é editável
 # na tela — mas sobrescrever sem olhar o nome é pior.
-NOTIFICACAO_ID = int(os.getenv("KUMA_NOTIFICACAO_ID", "1"))
+NOTIFICACAO_ID = int(os.getenv("KUMA_NOTIFICACAO_ID", "4"))
 # Nome que a notificação alvo PRECISA ter para o `aplicar` prosseguir.
-# Opcional, e existe para o servidor que tem mais de uma notificação.
-NOTIFICACAO_NOME = (os.getenv("KUMA_NOTIFICACAO_NOME") or "").strip()
+#
+# Tem PADRÃO, e isso é a correção que importa. Vazio, o guarda caía no atalho
+# "se só há uma notificação, deve ser a certa" — verdadeiro dentro do servidor
+# certo e inútil contra servidor errado, que é o engano que a migração tornou
+# possível. Com nome padrão o atalho fica inalcançável na prática: o nome é
+# conferido sempre, e apontar para o Kuma errado passa a ser uma RECUSA com
+# mensagem em vez de uma gravação silenciosa no lugar errado.
+NOTIFICACAO_NOME = (
+    os.getenv("KUMA_NOTIFICACAO_NOME", "Alerta OTRS Postes")
+).strip()
 
 TEMPLATE_PATH = pathlib.Path(__file__).with_name("kuma-telegram-template.txt")
 # Campos que NÃO podem sumir no salvamento. Conferidos depois de gravar porque
@@ -138,8 +161,14 @@ def conferir_alvo(kuma, alvo):
     Então a premissa virou pré-condição CHECADA:
 
     - com `KUMA_NOTIFICACAO_NOME` definido, o nome tem que bater;
-    - sem ele, só prossegue se houver UMA notificação no servidor — que é
-      exatamente a condição sob a qual o padrão `id=1` era seguro.
+    - sem ele, só prossegue se houver UMA notificação no servidor.
+
+    O segundo ramo só se alcança esvaziando a variável de propósito, porque
+    desde 11/10/2026 ela tem PADRÃO. A razão é que aquele ramo envelheceu mal:
+    ele valia "uma notificação significa que não há ambiguidade", o que só é
+    verdade DENTRO do servidor certo. Depois do corte, o Kuma do ZimaOS — que
+    não vigia mais o OTRS e ainda serve Evolution GO e FiberCheck — passou a ter
+    exatamente uma, então o atalho liberaria a gravação no lugar errado.
 
     `mostrar` e `diff` NÃO passam por aqui, de propósito: são somente leitura e
     são o que o operador usa para descobrir qual id é o certo.
