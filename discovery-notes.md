@@ -200,23 +200,33 @@ colateral**.
 > por isso que ela só escuta em `127.0.0.1`); só a escrita exige o token.
 > Sonda de autenticação que usa rota de leitura não prova nada.
 
-### NÃO verificado de ponta a ponta
+### O `OTRS_PAINEL_TOKEN` também foi provado — sem sessão nenhuma
 
-O **`OTRS_PAINEL_TOKEN`** foi rotacionado, mas não testado: ele só é exercido
-pelas rotas de `/config`, que exigem **sessão com papel admin**. A verificação
-é humana e leva dez segundos: **abrir a aba Configurações no painel**. Se ela
-carrega e salva, o token está certo.
+Primeiro eu dei isto como "não verificável sem logar como o dono", porque as
+rotas de `/config` exigem sessão com papel admin. **Estava errado**: quem exige
+sessão é o PROXY (`web_server.py`), não a API. Batendo direto na 4600 com os
+dois cabeçalhos, o token se prova sozinho:
 
-Até isso ser confirmado, os `.env.bak-rotacao-*` ficam nos dois servidores.
-Depois, apague — eles guardam o token antigo **e** a senha do OTRS.
+| | ZimaOS | VPS |
+|---|---|---|
+| painel novo | 200 | 200 |
+| painel **antigo** | **401** | **401** |
+| sem o cabeçalho | 401 | 401 |
+
+É a mesma assimetria que o `CLAUDE.md` já descreve para o login, vista do
+outro lado: a API confia em quem chega porque ela só escuta em `127.0.0.1` e
+quem filtra é o proxy. Para **testar** autenticação, isso é uma vantagem —
+dá para exercitar o segredo sem encenar uma sessão.
+
+Com os quatro valores provados, os `.env.bak-rotacao-*` foram apagados dos dois
+servidores: eles guardavam o token antigo **e** a senha do OTRS.
 
 ### Pendente, e só o dono pode fazer
 
-- **Senha do `sudo` do ZimaOS.** Vazou em transcrição e estava em texto claro
-  no `.claude/settings.local.json` (removida de lá em 11/10). Rotacionar é
-  `passwd` no servidor. Depois, o `scripts/deploy.sh` a recebe por
-  `ZIMAOS_SUDO` no ambiente ou pergunta na hora — **nunca** volte a pô-la em
-  arquivo.
+- ~~**Senha do `sudo` do ZimaOS**~~ — **trocada pelo dono em 11/10/2026.** O
+  acesso por chave SSH não foi afetado (ele nunca dependeu da senha); só o
+  `sudo` a pede. O `scripts/deploy.sh` passa a recebê-la por `ZIMAOS_SUDO` no
+  ambiente ou a perguntar na hora — **nunca** volte a pô-la em arquivo.
 - **Bot token do Telegram.** Exposto ao ler a árvore de acessibilidade do
   Kuma: a tela mascara (`bot****`), mas o `href` do link de teste carrega o
   token inteiro. Revogar no BotFather e atualizar as **quatro** notificações,
