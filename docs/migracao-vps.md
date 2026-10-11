@@ -638,6 +638,94 @@ passo 3b (copiar o código, preservando o `docker-compose.yml` da VPS) e, no
 passo 6, a conferência de que a versão na VPS é a do repositório — a mesma que
 o `deploy.sh` já fazia, e que existe justamente porque esse esquecimento é fácil.
 
+#### O primeiro deploy pela VPS, em 11/10/2026 às 13:55
+
+Até aqui a VPS tinha recebido código por cópia manual e pelo
+`cutover-vps.sh`. Este foi o primeiro `scripts/deploy.sh` de verdade apontado
+para ela, e passou nos nove checks do passo 7 com `EXIT=0`.
+
+O script ganhou um **perfil de alvo** para isso: um `case "$ALVO"` no topo com
+tudo que depende de máquina, `--alvo vps` por padrão e `--alvo zimaos` para o
+rollback. UM script e não dois, pelo contrário do que o `docker-compose.vps.yml`
+decidiu para si — e a diferença é o que cada arquivo descreve: o compose
+descreve *o que roda*, então lê-lo inteiro é ler a verdade; o `deploy.sh`
+descreve *passos*, e passo duplicado é passo que divergem. As correções da
+v1.52.1 (`docker restart` não troca imagem) e da v1.52.2 (serviço novo não
+nasce de restart) teriam que ser descobertas duas vezes.
+
+Três coisas que a VPS impõe e que **não eram parâmetro, eram descoberta**:
+
+| | VPS | ZimaOS |
+|---|---|---|
+| API no host | **nenhuma porta** (`curl localhost:4600` → `000`) | `localhost:4600` |
+| `sudo` | não existe (arquivos são do `ubuntu`) | obrigatório, senha por stdin |
+| executor | atrás de `profiles: ["cutover"]` | sobe com o `up` |
+
+A primeira é a mais perigosa porque falha **calado**: sem tratar, o passo 1 e o
+passo 7 mediriam vazio nos DOIS lados e a comparação "bateria". O endereço lá é
+o IP do bridge (`docker inspect`), resolvido no remoto **a cada chamada** —
+calcular uma vez e guardar estaria errado, porque o recreate do passo 6 troca
+esse IP.
+
+##### O que o deploy expôs, e já está corrigido
+
+O script morria **sem imprimir nada** quando o destino estava fora do ar:
+`set -o pipefail` mais um `grep` sem match matavam a medição antes do `morrer`
+que existe exatamente para dizer que a API não respondeu. Medido com
+`--alvo zimaos` e os containers parados: saída com código 1 e nenhuma linha,
+nem no stderr. É o pior lugar possível para ficar mudo — no passo 1 é o
+rollback, onde o destino está fora do ar por definição; nas medições da 4500 é
+*depois* de os arquivos já terem sido copiados e os containers reiniciados.
+
+De passagem, o guarda do portão acusava **"O LOGIN NÃO ESTÁ PROTEGENDO"**
+quando o `curl` devolvia `000`. Essa é a frase mais grave do script, e com
+razão — até a v1.41.3 o sistema esteve publicado sem autenticação nenhuma. Mas
+front fora do ar e front que recusa são coisas diferentes: falta de resposta é
+falta de prova, não prova de falha.
+
+E o passo 7 mandava abrir `http://10.10.10.10:4500`, o que na VPS significa
+mandar o operador verificar a máquina errada — justamente o passo que existe
+porque o 200 não prova que a tela renderiza.
+
+#### Desempenho na VPS ARM — primeiras medições sob uso real (11/10/2026)
+
+Com o sistema em produção e o operador usando as cinco abas. **O ARM não é
+mais lento no caminho do Selenium**, que era a suspeita que motivou a Fase 4:
+
+```
+consulta de status (manual, "Atualizar agora")
+  17:01:41  [status] atendendo pedido manual
+  17:02:21  5/5 consultados, 5 registros atualizados
+            → 40s para 5 chamados, ~8s cada
+
+baseline medido no ZimaOS (CLAUDE.md): 45-63s
+```
+
+A espera que o operador percebe tem **duas fases** e soma até ~55s: até 15s
+para o executor reivindicar o pedido (o ciclo dele é de 15s) mais os 40s da
+consulta. É o comportamento projetado, e o botão fica desabilitado nas duas —
+expor só a primeira foi bug real, com seis cliques em 25 minutos nos logs,
+cada um custando uma sessão inteira do OTRS. Neste pedido o log mostra **um**
+`atendendo pedido manual`: o botão segurou.
+
+```
+arranque do executor após o restart do deploy
+  16:56:54.8  container iniciado
+  16:56:55.9  "Executor de agendamentos subindo como PROCESSO PRÓPRIO"
+              → 1,1s
+```
+
+O `pip install` do `command:` é **no-op** — todas as linhas saem como
+"Requirement already satisfied", porque a imagem própria já traz as
+dependências. Era a suspeita inicial para a demora percebida, e estava errada.
+
+**O que isso não prova, e importa:** a consulta é **serial**. São ~8s por
+chamado e hoje há 5 abertos. Com 20 abertos o "Atualizar agora" passaria de 40s
+para ~2min30, e aí a espera deixa de ser razoável para um clique. Não é
+problema hoje; é o número a reconferir quando a fila de abertos crescer. A
+criação de chamado (~70s, 41 execuções medidas em 10/10) **não** foi
+remedida na VPS — nenhum agendamento executou desde o corte.
+
 ### Fase 3 — WhatsApp
 
 > **Desenhada e medida em 11/10/2026. É MUITO mais barata do que este plano
@@ -764,6 +852,12 @@ alarme que mente na estreia é o jeito mais rápido de ninguém mais ler o Kuma.
 Só aqui, e pelos motivos medidos em 08/10 (estabilidade: 7 classes de falha
 eliminadas), **não** para viabilizar ARM. Depende de haver fila de teste no
 OTRS, ou do GenericInterface.
+
+**Confirmado sob uso real em 11/10**: a consulta de status na VPS ARM levou 40s
+para 5 chamados, abaixo do baseline de 45-63s do ZimaOS x86. O argumento de
+desempenho para tirar o Selenium continua não existindo — nesta e nas duas
+vezes anteriores em que a medição o matou. O que sustenta a Fase 4 é
+estabilidade, e só.
 
 ## O que NÃO está verificado
 
