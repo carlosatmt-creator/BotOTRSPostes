@@ -564,6 +564,28 @@ o executor não roda; no cutover precisa de resposta, que é a Fase 3.
 
 ### Fase 2 — o corte
 
+> **Virou script: `scripts/cutover-vps.sh`.** Os passos abaixo continuam
+> valendo como explicação do PORQUÊ de cada um, mas não são para digitar — o
+> projeto já aprendeu que passo digitado é passo esquecido, e foi por isso que
+> o `deploy.sh` deixou de ser runbook no `CLAUDE.md`.
+>
+> ```bash
+> scripts/cutover-vps.sh --dry-run     # mostra o plano, não muda nada
+> scripts/cutover-vps.sh --confirmar   # executa
+> ```
+>
+> Exige `--confirmar` explícito, diferente do `deploy.sh`: um deploy repete
+> algo feito dezenas de vezes; isto acontece uma vez e para a operação por
+> alguns minutos.
+>
+> **Dry-run validado em 11/10/2026** contra os dois servidores: as seis
+> pré-condições passaram e o estado ANTES saiu correto (chamados 205,
+> agendamentos 151, usuarios 3, sessoes 5, notificacoes_enviadas 142).
+>
+> O script **não apaga nada no ZimaOS** — containers parados e banco intacto —
+> e **não mexe na entrada pública**: o `bototrs` segue no ZimaOS até alguém
+> repontar no painel da Cloudflare, que é o rollback mais barato que existe.
+
 11. `docker stop otrs-watchdog` **primeiro**. Conferir
     `.State.Running` → false, e conferir de novo **depois de 60 s** — "parou"
     não é evidência; "continuou parado depois de uma volta do laço" é.
