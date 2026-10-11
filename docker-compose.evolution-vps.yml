@@ -1,0 +1,137 @@
+# A Evolution GO na VPS ARM — o canal de aviso por WhatsApp.
+#
+# POR QUE ELA ESTÁ AQUI, num repositório que é do bot do OTRS: porque é o único
+# consumidor dela. Varri os containers do ZimaOS em 11/10/2026 e nenhum outro
+# cita a 4100. Versioná-la junto é o que impede o arranjo de voltar a ser
+# "configuração que só existe numa máquina" — que foi exatamente o estado
+# anterior, e que custou um ajuste de banco invisível (ver `idle_session_timeout`
+# mais abaixo).
+#
+# POR QUE MIGRAR: até 11/10/2026 a cadeia de aviso era
+# `VPS → WireGuard → ZimaOS → evolution-go`. A internet de Patos de Minas caindo
+# foi O MOTIVO da migração do sistema, e o aviso continuava dependendo dela. O
+# chamado abria (o WhatsApp é best-effort por desenho), mas o supervisor não
+# era avisado — e em agosto isso já aconteceu por 27h.
+#
+# O QUE MUDA EM RELAÇÃO AO ZimaOS, e cada item é medição, não gosto:
+#
+# 1. TAG FIXADA, não `:latest`. No ZimaOS era `:latest`, que naquele momento
+#    apontava para a 0.7.2 (mesma data de publicação no Hub). `:latest` num
+#    canal de aviso significa que uma publicação do upstream pode trocar o
+#    binário no próximo restart, sem ninguém pedir. Mesma disciplina da
+#    `otrsbot/py311-chromium:154`.
+#
+# 2. O `idle_session_timeout` É DECLARADO AQUI. A Evolution vaza conexão de
+#    Postgres a cada reconexão (bug upstream sem correção mergeada) e entope o
+#    `max_connections` em ~9 dias, derrubando TODO envio com `ReadTimeout`. No
+#    ZimaOS a mitigação existia como `ALTER SYSTEM`, gravada no
+#    `postgresql.auto.conf` DENTRO do diretório de dados: invisível para quem
+#    lesse o compose, e perdida em qualquer reinicialização do banco — que é
+#    exatamente o que a migração faz, porque os dados vêm por `pg_dump` lógico.
+#    Como flag do `command` ela passa a ser legível, versionada e idempotente.
+#
+# 3. NENHUM DADO DE SEGREDO NESTE ARQUIVO. A senha do Postgres e a
+#    `GLOBAL_API_KEY` vêm de `/home/ubuntu/evolution-go.env`, fora do git, com
+#    permissão 600 — mesmo padrão do `cloudflared-otrs.env`. No ZimaOS a senha
+#    estava em texto puro no compose, inclusive repetida dentro das URLs de
+#    conexão, que é um lugar onde máscara de leitura não pega.
+#
+# 4. A Evolution ENTRA na rede do compose do OTRS (`otrsbot_interna`, externa
+#    aqui). Assim o executor a alcança por `http://evolution-go:4000`, sem
+#    porta publicada e sem túnel — mesmo raciocínio do `OTRS_API_INTERNA`. O
+#    Postgres dela fica numa rede PRÓPRIA, onde o OTRS não entra: ele não tem
+#    nada que fazer no banco da Evolution.
+#
+# 5. A 4100 é publicada SÓ em 127.0.0.1, para depuração e para o pareamento. A
+#    API da Evolution é como se conecta e se lê o QR; sem nenhum acesso, um
+#    pareamento futuro viraria arqueologia. Quem expõe algo ao mundo nesta
+#    máquina é o cloudflared, e a Evolution não está lá.
+#
+# COMO OS DADOS CHEGAM AQUI: por `pg_dump`/`pg_restore`, nunca por cópia do
+# diretório. O PostgreSQL não promete compatibilidade binária do data dir entre
+# arquiteturas, e a origem é x86_64 enquanto esta máquina é aarch64. São 74 MB:
+# o dump lógico é barato e é independente de arquitetura por construção.
+#
+# A SESSÃO DO WHATSAPP VIAJA JUNTO. Ela não está em arquivo — o `/app/dbdata`
+# do ZimaOS está vazio. Mora no Postgres, nas tabelas `whatsmeow_*` do
+# `evogo_auth` (medido: 1 aparelho pareado). Por isso o dump preserva o
+# pareamento e NÃO é preciso ler QR com o celular na mão.
+#
+# O RISCO DO CORTE é gêmeo do dos dois executores: duas instâncias vivas com a
+# MESMA sessão fazem o WhatsApp derrubar uma. A velha para antes de a nova
+# conectar — e `CONNECT_ON_STARTUP: "false"` existe para que subir o container
+# não seja o mesmo que conectar.
+name: evolution
+
+services:
+    # O banco. Guarda a sessão do WhatsApp, então ele é o dado que importa.
+    postgres:
+        image: postgres:15-alpine
+        container_name: evolution-go-postgres
+        restart: unless-stopped
+        networks: [evolution_interna]
+        environment:
+            POSTGRES_USER: evogo
+            POSTGRES_DB: postgres
+        env_file:
+            - /home/ubuntu/evolution-go.env
+        # A mitigação do vazamento de conexões, visível. Ver o item 2 acima.
+        command: postgres -c idle_session_timeout=10min
+        volumes:
+            - /home/ubuntu/evolution-go/postgres_data:/var/lib/postgresql/data
+            # Só roda na PRIMEIRA inicialização, e é o que cria os dois bancos
+            # antes de o dump ser restaurado dentro deles.
+            - /home/ubuntu/evolution-go/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
+
+    evolution-go:
+        image: evoapicloud/evolution-go:0.7.2
+        container_name: evolution-go
+        restart: unless-stopped
+        # Duas redes: a própria (para falar com o banco) e a do OTRS (para o
+        # executor falar com ela). O banco NÃO fica alcançável pelo OTRS.
+        networks: [evolution_interna, otrs]
+        ports:
+            - "127.0.0.1:4100:4000"
+        # Herdado do ZimaOS e mantido de propósito: lá havia AdGuard no caminho
+        # e o DNS do host não era de confiança para a conexão do WhatsApp.
+        # Aqui não há AdGuard, mas DNS público explícito não custa nada e tira
+        # uma variável do canal que menos se quer depurar.
+        dns:
+            - 1.1.1.1
+            - 8.8.8.8
+        env_file:
+            - /home/ubuntu/evolution-go.env
+        environment:
+            SERVER_PORT: "4000"
+            CLIENT_NAME: "evolution"
+            DATABASE_SAVE_MESSAGES: "false"
+            WADEBUG: "INFO"
+            LOGTYPE: "console"
+            LOG_DIRECTORY: "/app/logs"
+            LOG_MAX_SIZE: "100"
+            LOG_MAX_BACKUPS: "5"
+            LOG_MAX_AGE: "30"
+            LOG_COMPRESS: "true"
+            # Subir o container NÃO conecta. É o que torna o corte controlável.
+            CONNECT_ON_STARTUP: "false"
+            WEBHOOK_FILES: "true"
+            OS_NAME: "Linux"
+            EVENT_IGNORE_GROUP: "false"
+            EVENT_IGNORE_STATUS: "true"
+            QRCODE_MAX_COUNT: "5"
+            MINIO_ENABLED: "false"
+        volumes:
+            - /home/ubuntu/evolution-go/dbdata:/app/dbdata
+            - /home/ubuntu/evolution-go/logs:/app/logs
+        depends_on:
+            - postgres
+
+networks:
+    # Rede só da Evolution e do banco dela.
+    evolution_interna:
+        driver: bridge
+    # A rede do compose do OTRS, criada por ELE. `external` porque quem a
+    # define é `docker-compose.vps.yml`; aqui só se entra nela.
+    otrs:
+        external: true
+        name: otrsbot_interna
