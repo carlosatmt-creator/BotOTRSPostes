@@ -607,7 +607,90 @@ o executor não roda; no cutover precisa de resposta, que é a Fase 3.
 **Rollback**: o ZimaOS continua de pé com os containers parados e o banco
 intacto. Voltar é religar lá e parar aqui — na mesma ordem, watchdog por último.
 
-### Fase 3 — WhatsApp (mudança própria, com janela própria)
+### Fase 3 — WhatsApp
+
+> **Desenhada e medida em 11/10/2026. É MUITO mais barata do que este plano
+> dizia** — a conclusão anterior ("o túnel não alcança o host, trate como peça
+> a projetar") estava certa sobre o sintoma e errada sobre o custo.
+
+#### O que foi medido
+
+O `wg-easy` do ZimaOS **já faz `MASQUERADE` de `10.8.0.0/24`**:
+
+```
+-A POSTROUTING -s 10.8.0.0/24 -o eth0 -j MASQUERADE
+```
+
+Então não falta encaminhamento — faltava apenas o lado da VPS **rotear** o
+destino para dentro do túnel. O peer dela listava só
+`10.8.0.0/24, 192.168.88.251/32`.
+
+Acrescentando **um `/32`** (teste temporário, já revertido):
+
+```
+wg set wg0 peer <chave> allowed-ips 10.8.0.0/24,192.168.88.251/32,10.10.10.10/32
+ip route replace 10.10.10.10/32 dev wg0
+```
+
+| do host da VPS | de dentro de um container em `otrsbot_interna` |
+|---|---|
+| Evolution `:4100` → **404** | Evolution → **404** |
+| painel `:4500` → **200** | painel → **200** |
+| ping → 0% perda, **16 ms** | — |
+
+O `404` é a própria Evolution respondendo: a raiz dela não serve nada. E o
+teste de dentro do container é o que importa — o executor da VPS roda em
+`otrsbot_interna`, não em host network.
+
+> Por que a leitura anterior errou: ela mediu `10.8.0.1`, que é o endereço
+> **dentro do container do wg-easy**, e concluiu que o túnel não alcançava o
+> host. Alcança — pelo IP do host, não pelo do gateway do túnel.
+
+#### O desenho
+
+**Opção escolhida: estender o túnel. Uma linha de config, zero código.**
+
+1. Tornar o `/32` **persistente** no `wg0` da VPS (o `wg set` não sobrevive a
+   reboot; precisa entrar no arquivo de configuração do peer).
+2. Apontar `EVOLUTION_API_URL` para `http://10.10.10.10:4100` no `.env` da
+   VPS. **Esta linha muda de qualquer jeito**: no ZimaOS ela é
+   `127.0.0.1:4100` porque lá tudo compartilha o netns do host; na VPS, com
+   rede bridge, `127.0.0.1` seria o próprio container.
+3. Conferir por mutação, do jeito que o projeto exige: com o `/32` no lugar,
+   o container alcança; sem ele, não (os dois lados já foram medidos acima).
+
+**O que isso NÃO resolve, e precisa estar escrito:** o aviso de WhatsApp passa
+a depender da internet de Patos de Minas — exatamente o link que motivou a
+migração. O **chamado** deixa de depender (é o ganho da Fase 2); o **aviso**
+não. Se o link cair, o chamado nasce e o supervisor não é avisado, que é a
+sexta causa de 503 e vai acender o Kuma.
+
+Isso é **degradação declarada, não resolvida** — e é aceitável como passo
+intermediário justamente porque o chamado, que é o caminho crítico, já estará
+fora de lá.
+
+#### A alternativa de fundo, para depois
+
+**Migrar a Evolution para a VPS.** Agora se sabe que é possível:
+`evoapicloud/evolution-go` **tem arm64** no registry (a imagem instalada hoje
+é `linux/amd64` porque o host é x86, não porque falte a outra).
+
+Continua sendo mudança própria, com janela própria, e carrega o que a §9 e a
+§10 já listam: **repareamento do número** (duas instâncias com o mesmo `jid`
+em paralelo deslogam o aparelho), a **licença** valendo noutro host, migração
+dos dois Postgres por `pg_dump` (cópia binária do data dir não atravessa
+arquitetura), e **reaplicar o `idle_session_timeout`** — melhor ainda,
+declarando-o no compose (`command: postgres -c idle_session_timeout=10min`),
+que tira a correção do volume e a põe em arquivo versionado.
+
+#### Ordem recomendada
+
+Fazer o `/32` **antes do cutover**. Custa uma linha e evita que a primeira
+semana na VPS tenha o Kuma gritando a sexta causa a cada chamado criado —
+alarme que mente na estreia é o jeito mais rápido de ninguém mais ler o Kuma.
+
+#### Passos originais (mantidos pelo porquê)
+
 
 17. Estender o túnel WireGuard (`AllowedIPs += 10.10.10.10/32`) e apontar
     `EVOLUTION_API_URL` para o ZimaOS. Mantém o número pareado e tira o caminho
