@@ -135,39 +135,56 @@ O `pyflakes` sai com código 1 em **qualquer** aviso e **não interpreta `# noqa
 
 ## Deploy (produção)
 
-Servidor **ZimaOS** (CasaOS) em `10.10.10.10`, pasta `/DATA/AppData/otrs-bot/`. Desde a v1.20.0 são **três containers**, todos da imagem `otrsbot/py311-chromium:154` (construída a partir do `Dockerfile` da raiz) e compartilhando o mesmo bind mount:
+**Produção é a VPS ARM (Oracle, São Paulo) desde o cutover de 11/10/2026**, em `/home/ubuntu/otrs-bot`, servindo `https://bototrs.mapfiber.com.br` por túnel Cloudflare. O **ZimaOS** (`10.10.10.10`, `/DATA/AppData/otrs-bot/`) continua instalado e com o banco intacto **de propósito**: é o caminho de rollback. Os containers lá estão parados. A migração inteira, com o que foi medido e o que não foi, está em `docs/migracao-vps.md`.
 
-| Container | O que roda | Porta |
-|---|---|---|
-| `otrs_web` | **a interface** — React + proxy (`web_server.py`) | **4500** (publicada) |
-| `otrs_executor` | `executor_main.py` — dispara os agendamentos | — |
-| `otrs_api` | `uvicorn api:app` | **4600**, só em `127.0.0.1` |
+Os dois hosts rodam a mesma imagem `otrsbot/py311-chromium:154` (construída a partir do `Dockerfile` da raiz) e o mesmo código por bind mount, mas **composes diferentes** — `docker-compose.vps.yml` e `docker-compose.yml`, e o topo do primeiro explica cada divergência. O resumo:
 
-Os três leem o mesmo `logs/historico.db` e só um deles executa. Mesmo assim, toda execução passa por `reivindicar_agendamento()`: é o `UPDATE` condicional que impede chamado duplicado se algum dia houver um segundo executor no ar.
+| Container | O que roda | Porta na VPS | Porta no ZimaOS |
+|---|---|---|---|
+| `otrs_web` | **a interface** — React + proxy (`web_server.py`) | `127.0.0.1:4500` | **4500** (publicada) |
+| `otrs_api` | `uvicorn api:app` | **nenhuma** — só a rede interna | **4600**, só em `127.0.0.1` |
+| `otrs_executor` | `executor_main.py` — dispara os agendamentos | atrás de `profiles: ["cutover"]` | — |
+| `otrs_backup` | `scripts/backup_historico.py --laco` | — | — |
+| `otrs_cloudflared` | o túnel, só na VPS | — | (não existe) |
+
+Três consequências práticas, todas já medidas, e nenhuma delas é parâmetro:
+
+- **A API da VPS não publica porta nenhuma.** `curl localhost:4600` lá devolve `000`. Ela existe só na rede interna do compose, o que é mais forte do que escutar em `127.0.0.1`. Quem precisa falar com ela de fora do compose usa o IP do bridge (`docker inspect`), e esse IP **muda a cada recreate**.
+- **Não há `sudo` na VPS**: os arquivos são do `ubuntu`, que é quem entra pelo SSH, e o `docker` responde sem elevação. No ZimaOS é o contrário, e é de lá que vêm o `sudo -S` e o caminho absoluto do plugin do compose.
+- **O executor da VPS está atrás de `profiles`**, trava deliberada contra dois executores vivos — dois `historico.db` que não se enxergam fazem `reivindicar_agendamento()` e `adquirir_lock_automacao()` valerem zero, e chamado duplicado não tem desfazer. Sem `--profile cutover` no `up`, o serviço é ignorado **em silêncio**.
+
+Os containers de um host leem o mesmo `logs/historico.db` e só um deles executa. Mesmo assim, toda execução passa por `reivindicar_agendamento()`: é o `UPDATE` condicional que impede chamado duplicado se algum dia houver um segundo executor no ar.
 
 **O DEPLOY não tem build, mas a IMAGEM é construída.** Os dois convivem e a distinção importa: o compose não tem `build:` — usa `image:` com `pull_policy: never` — e o código vem do bind mount, e é por isso que deploy continua sendo cópia de arquivo + restart. A imagem em si é construída **à parte, uma vez**, a partir do `Dockerfile` da raiz, e fica fixada pela tag.
 
 O `Dockerfile` havia sido removido na v1.26.0 porque descrevia uma imagem (`python:3.11-slim`, porta 4000) que **ninguém usava** — era drift, não infraestrutura. O que voltou na v1.52.0 é o oposto: é a imagem que produção usa de fato, e ela existe porque a `cimg/python:3.11-browsers` não servia mais (não tinha chromedriver, e é amd64-only). Ver `docs/migracao-vps.md`.
 
-**Construir a imagem é pré-requisito do deploy, não parte dele.** Com `pull_policy: never`, reiniciar sem a imagem presente não cai para o Docker Hub: os quatro containers morrem juntos, inclusive a API que daria o diagnóstico. Por isso o `scripts/deploy.sh` **aborta** se a imagem não estiver no servidor, com a instrução de construção na mensagem — e ela não é óbvia: o `docker build` do ZimaOS não acha o plugin buildx e o config padrão `/DATA/.docker` não é gravável pelo usuário.
+**Construir a imagem é pré-requisito do deploy, não parte dele.** Com `pull_policy: never`, reiniciar sem a imagem presente não cai para o Docker Hub: os quatro containers morrem juntos, inclusive a API que daria o diagnóstico. Por isso o `scripts/deploy.sh` **aborta** se a imagem não estiver no servidor, com a instrução de construção na mensagem — e ela sai do perfil do alvo, porque difere por máquina: na VPS o `docker build` responde normalmente, no ZimaOS ele não acha o plugin buildx e o config padrão `/DATA/.docker` não é gravável pelo usuário. Dar a instrução do host errado seria mandar construir onde o comando nem existe, no momento em que produção está parada esperando a imagem.
 
-O diretório `/DATA/AppData/otrs-bot` é **bind mount** de `/app` no container (confirmado nos dois sentidos): copiar para o host já basta, o `docker cp` é redundante.
+O diretório da aplicação é **bind mount** de `/app` no container nos dois hosts — `/home/ubuntu/otrs-bot` na VPS, `/DATA/AppData/otrs-bot` no ZimaOS (confirmado nos dois sentidos): copiar para o host já basta, o `docker cp` é redundante. O destino `/app` é invariante e há teste exigindo isso dos **dois** composes (`tests/test_coerencia_config.py`), porque o banco guarda caminho absoluto.
 
 **O deploy é um script versionado: `scripts/deploy.sh`.** Roda na máquina de desenvolvimento, não no servidor:
 
 ```bash
-scripts/deploy.sh --dry-run   # mostra o plano inteiro sem mudar nada
-scripts/deploy.sh             # sobe
+scripts/deploy.sh --dry-run             # plano para a VPS, sem mudar nada
+scripts/deploy.sh                       # sobe na VPS (produção)
+scripts/deploy.sh --alvo zimaos         # sobe no ZimaOS (rollback)
 ```
 
-Ele aborta se houver mudança não commitada, se o `web/dist` não carregar a versão do `VERSION`, se o md5 do que chegou diferir do que saiu, se a API não subir na versão esperada ou **se a contagem do histórico mudar** — nesse último caso a mensagem manda restaurar o backup, que ele fez no passo 3. A senha do `sudo` vem de `ZIMAOS_SUDO` ou é perguntada; nunca fica no arquivo. Ao instalar, grava o commit em `.commit-instalado`.
+**O padrão é a VPS**, e o ZimaOS segue alcançável por `--alvo zimaos`: um script que só sabe falar com a máquina nova deixaria o caminho de volta sem ferramenta justamente na hora em que ele é preciso.
+
+É **um** script com perfil declarado, não dois scripts. O `docker-compose.vps.yml` argumenta o contrário para si e está certo: ele descreve *o que roda* em cada lugar, e ler o arquivo inteiro é ler a verdade. O `deploy.sh` descreve *passos*, e passo duplicado é passo que divergem — as correções da v1.52.1 (`docker restart` não troca imagem) e da v1.52.2 (serviço novo não nasce de restart) teriam que ser descobertas duas vezes. Então tudo que depende de máquina mora num `case "$ALVO"` no topo (host, chave, diretório, disco, se há `sudo`, qual compose instalar, como invocar o compose, o endereço da API e a URL que o operador abre) e o corpo não sabe onde está rodando. Há teste exigindo que os dois perfis definam **exatamente** as mesmas variáveis: o script roda com `set -u`, e uma que falte num ramo não vira valor vazio — vira `unbound variable` no meio do deploy.
+
+Ele aborta se houver mudança não commitada, se o `web/dist` não carregar a versão do `VERSION`, se o md5 do que chegou diferir do que saiu, se a API não subir na versão esperada ou **se a contagem do histórico mudar** — nesse último caso a mensagem manda restaurar o backup, que ele fez no passo 3. A senha do `sudo` só é pedida no ZimaOS (de `ZIMAOS_SUDO` ou perguntada); nunca fica no arquivo. Ao instalar, grava o commit em `.commit-instalado`.
+
+**Toda medição pela API termina em `|| true`, e isso não é desleixo.** O script roda com `set -o pipefail`, e um `grep` sem match devolve 1 — então com a API fora do ar o próprio ato de medir matava o script, **antes** do `morrer` que existe para dizer que a API não respondeu. Media-se exit 1 e nenhuma linha, nem no stderr. O pior lugar possível para ficar mudo: no passo 1 é o rollback (onde o destino está fora do ar por definição) e nas medições da 4500 é depois de os arquivos já terem ido. O `|| true` troca o **status**, não a saída — o `wc -l` já escreveu o `0` —, e é esse `0` que faz o guarda explícito disparar com mensagem. Acrescentar medição nova sem ele reabre o buraco, e há teste estrutural recusando.
 
 O que o script faz, e é o mesmo runbook que era remontado à mão:
-1. `df -h /DATA` — o disco já encheu por causa de log verboso.
+1. `df -h` no disco do alvo (`/` na VPS, `/DATA` no ZimaOS) — o disco já encheu por causa de log verboso.
 2. **Registrar o estado ANTES**: contagem do histórico, agendamentos abertos, versão. É o que transforma "parece que subiu" em verificação.
 3. Backup do banco **e** dos arquivos que serão trocados (`.bak-<motivo>-<carimbo>`), conferindo o md5 da cópia do `.db`.
 4. Comparar o md5 dos arquivos remotos com o commit anterior — se diferir, alguém editou direto no servidor e sobrescrever apagaria isso.
-5. Enviar por SFTP para `/tmp/<staging>` (como usuário comum) e instalar com **um** `sudo sh <script>`. O `web/dist` inteiro vai junto quando o front mudar; o `CHANGELOG.md` também, que é o que a aba Changelog lê.
+5. Enviar por SFTP para `/tmp/<staging>` (como usuário comum) e instalar de lá — com **um** `sudo sh <script>` no ZimaOS, direto na VPS, onde os arquivos já são do usuário que entrou. O compose é o único arquivo que troca de nome no caminho (`docker-compose.vps.yml` → `docker-compose.yml`), por isso sai do lote genérico e vai com md5 próprio: o loop de conferência compara caminhos iguais e não alcançaria um arquivo renomeado, e instalar o compose do host errado troca rede, portas e **quem executa**. O `web/dist` inteiro vai junto quando o front mudar; o `CHANGELOG.md` também, que é o que a aba Changelog lê.
 6. `docker restart otrs_web otrs_api` — e `otrs_executor` só com a fila vazia (`GET /api/execucoes`), senão o restart mata um Selenium em voo.
 7. **Abrir a página** (não só `curl`) — ver convenção 15: o 200 sozinho não prova que a API respondeu nem que o executor subiu.
 8. Verificar: **contagem do histórico igual à do passo 2**, as 5 abas sem exceção, versão em `/api/openapi.json`, logs sem `traceback`/`ModuleNotFound`/`no space`.
@@ -176,6 +193,7 @@ O passo 7 é o único que o script **não** faz por você — ele imprime o lemb
 
 ### Armadilhas de shell no deploy (custaram uma queda)
 
+As quatro vêm do caminho do **ZimaOS** e seguem valendo lá, que é o rollback. Na VPS nenhuma se aplica: não há `sudo`, o `$HOME` é gravável e o `docker compose` está no PATH — mas é por isso mesmo que elas ficam registradas, porque quem for usar `--alvo zimaos` vai usá-lo no pior dia.
 - **`sudo cmd1 && cmd2` roda só o `cmd1` como root.** O `cmd2` executa como o usuário comum e falha calado em pasta de root. Foi assim que o `mkdir` de `core/` não aconteceu e a produção ficou com código novo sem o núcleo. Use sempre `sudo sh -c 'cmd1 && cmd2'`.
 - **SFTP entra como o usuário comum.** Uma pasta de staging criada com `sudo` fica de root e o upload falha com *Permission denied*. Crie o staging sem `sudo` (o `/tmp` é world-writable; `$HOME` neste servidor é `/DATA`, que **não** é gravável).
 - **`docker exec ... ls /app/core/*.py` não expande o glob** — não há shell dentro do `exec`. Use `docker exec ... sh -c "..."`.
