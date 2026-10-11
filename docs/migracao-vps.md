@@ -968,7 +968,72 @@ conexão, que embutem a mesma senha (`postgresql://evogo:<senha>@postgres...`).
 O `tests/test_compose_evolution.py` passou a cobrir as duas formas, porque
 máscara que esquece uma das formas é máscara que dá falsa confiança.
 
-#### Fase 2 — o corte
+#### Fase 2 — o corte, em 11/10/2026 às 20:22
+
+Janela de WhatsApp fora: **~6 minutos**. Domingo à noite, fila do OTRS vazia,
+nada executando, próximo agendamento só na terça às 08:00.
+
+```
+20:19  para a Evolution da VPS (libera conexões do banco)
+20:19  para a Evolution do ZimaOS  -> WhatsApp fora do ar
+20:19  bancos recriados limpos na VPS; dump final restaurado
+20:22  sobe a nova e POST /instance/connect
+20:22  "Already logged in with JID" / "Successfully authenticated"
+       Connected: true, LoggedIn: true
+20:25  .env repontado, otrs_executor reiniciado, envio de teste OK
+```
+
+Contagens do dump FINAL conferidas contra a origem, todas iguais: device 1,
+identity_keys 47, sessions 47, pre_keys 834, contacts 1037. A instância
+`Bot_Whats` veio com o **token** preservado — e isso importa mais do que
+parece: o OTRS autentica na Evolution com o TOKEN DA INSTÂNCIA, não com a
+`GLOBAL_API_KEY` (medido comparando os três valores). Como o token viaja no
+dump, **só a URL mudou no `.env`**:
+`EVOLUTION_API_URL=http://evolution-go:4000`.
+
+O teste de aceitação foi um envio real **pelo código do projeto**, de dentro do
+`otrs_executor` — `ConfigManager` + `resolver_destinos_whatsapp` +
+`EvolutionWhatsApp.enviar_texto` —, não um `curl` na API. Um `curl` provaria a
+Evolution; isto prova a fiação inteira, que é o que quebra.
+
+Um detalhe do protocolo que custou uma tentativa: `POST /instance/connect` com
+corpo vazio responde `{"error":"EOF"}` — é o decoder JSON do Go reclamando.
+Com `-d '{}'` funciona.
+
+##### O watchdog religou a instância velha, 60 segundos depois
+
+Está no log dele: `23:19:12 [watchdog] evolution-go parado (exited exit=0) -
+iniciando`. A Evolution havia entrado no `ALVOS` poucas horas antes, quando
+ainda era o canal de aviso naquele box; o corte a tirou de lá e a lista não
+acompanhou.
+
+**Foi inofensivo, e o motivo é a defesa que já estava no lugar**: o
+`CONNECT_ON_STARTUP: "false"` faz subir o container deixar de ser o mesmo que
+conectar, então a instância velha subiu ociosa e a nova seguiu com
+`Connected: true` — verificado nos dois lados. Sem isso, duas instâncias com o
+mesmo `jid` teriam derrubado a que acabara de virar produção, e o estrago
+apareceria só no primeiro chamado que não avisasse ninguém.
+
+A lição é sobre a FORMA do erro, não sobre o watchdog: toda lista que nomeia
+containers é uma cópia da topologia, e topologia que muda deixa a cópia
+mentindo. O `ALVOS` virou `uptime-kuma otrs_backup_vps`, e o teste que exigia
+a Evolution ali agora exige que ela NÃO esteja.
+
+##### Quem vigia o canal agora
+
+O monitor #10 do Kuma do ZimaOS (porta da Evolution) foi apagado junto com o
+corte. Na VPS a Evolution ainda não tem monitor próprio — e o detector que
+resta é melhor do que um check de porta: **"chamado criado sem avisar
+ninguém"** é uma das seis causas de 503 em `core/saude.py`, e ela mede se o
+aviso SAIU, não se a porta está aberta. Um monitor de porta seria complemento,
+não substituto.
+
+##### O que a Fase 2 deixou para trás, de propósito
+
+Os containers da Evolution no ZimaOS ficam **parados com os dados intactos**
+em `/DATA/AppData/evolution-go`, exatamente como os quatro do OTRS: é o
+rollback. Voltar é subir os dois lá e repontar o `EVOLUTION_API_URL` — mas a
+sessão terá divergido, porque quem está conectado agora é a instância da VPS.
 
 ### Fase 4 — tirar o Selenium
 
