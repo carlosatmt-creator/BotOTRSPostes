@@ -98,7 +98,18 @@ set -u
 #
 # SE O ROLLBACK ACONTECER, os quatro voltam para ca na MESMA mudanca em que o
 # ZimaOS voltar a ser producao -- e o executor da VPS tem que parar antes.
-ALVOS="uptime-kuma otrs_backup_vps evolution-go-postgres evolution-go"
+# A Evolution saiu daqui em 11/10/2026: o canal de aviso mudou para a VPS
+# (Fase 5 de `docs/migracao-vps.md`). Mante-la na lista fez o watchdog
+# RELIGAR, 60s depois, a instancia velha que o corte acabara de parar --
+# registrado no log as 23:19:12. Foi inofensivo so porque o
+# `CONNECT_ON_STARTUP: "false"` do compose dela impede que subir o
+# container seja o mesmo que conectar; sem isso, duas instancias com o
+# mesmo jid teriam derrubado a que acabara de virar producao.
+#
+# Quem vigia a Evolution agora e o proprio OTRS: "chamado criado sem
+# avisar ninguem" e uma das causas de 503 em `core/saude.py`, e ela mede
+# o que importa (o aviso saiu?) em vez de uma porta aberta.
+ALVOS="uptime-kuma otrs_backup_vps"
 INTERVALO=60
 # O dockerd levou 5 minutos para assentar depois da queda de energia. Sem esta
 # carencia o primeiro `docker start` cairia justamente no laco de limpeza de

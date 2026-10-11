@@ -418,7 +418,10 @@ def test_o_tipo_de_cada_chave_editavel_casa_com_o_do_modelo():
 # os quatro do OTRS, o silêncio deixaria de significar "nada quebrou" e passaria
 # a significar "ninguém mais avisa" — a única falha deste box que se esconde
 # sozinha.
-ALVOS_DE_FORA_DO_COMPOSE = {"evolution-go", "evolution-go-postgres", "uptime-kuma"}
+# A Evolution e o Postgres dela saíram daqui em 11/10/2026 junto com o ALVOS:
+# o canal de aviso mudou para a VPS e o watchdog do ZimaOS não pode religar a
+# instância velha (ver `tests/test_watchdog_alvos.py`).
+ALVOS_DE_FORA_DO_COMPOSE = {"uptime-kuma"}
 
 # O watchdog não pode se vigiar: ele é quem estaria parado. Quem o levanta é o
 # `restart: unless-stopped` dele — que funciona, porque foi o que trouxe de

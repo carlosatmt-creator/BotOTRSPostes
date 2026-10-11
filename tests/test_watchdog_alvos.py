@@ -51,20 +51,36 @@ def test_o_watchdog_nao_ressuscita_o_otrs_do_zimaos(container):
     )
 
 
-def test_o_canal_de_aviso_continua_vigiado():
-    """Tirar demais é o erro simétrico, e custou 27h em agosto.
+def test_o_monitor_continua_vigiado():
+    """O `uptime-kuma` é quem CONTA que algo caiu — a falha que se esconde.
 
-    Com a Evolution sem vigia, às 06:02 de 17/08 o executor criou o chamado
-    2026081762000291 (Patos de Minas) e o WhatsApp não saiu: dois supervisores
-    não souberam de uma troca de poste. A Evolution ficou no ZimaOS depois do
-    corte, então esta é a razão principal de o watchdog seguir existindo.
+    Ele não faz parte do sistema; se uma queda o deixasse para trás como deixou
+    os quatro do OTRS em 16/08, o silêncio deixaria de significar "nada
+    quebrou" e passaria a significar "ninguém mais avisa".
 
-    O `uptime-kuma` entra pelo mesmo raciocínio levado ao limite: é quem CONTA
-    que algo caiu, e é a única falha deste box que se esconde sozinha.
+    A EVOLUTION SAIU desta lista em 11/10/2026, e não por descuido: o canal de
+    aviso mudou para a VPS (Fase 5 de `docs/migracao-vps.md`). Mantê-la aqui
+    fez o watchdog RELIGAR, 60s depois, a instância velha que o corte acabara
+    de parar — está no log dele às 23:19:12. Foi inofensivo só porque o
+    `CONNECT_ON_STARTUP: "false"` impede que subir o container seja o mesmo que
+    conectar; sem isso, duas instâncias com o mesmo `jid` teriam derrubado a
+    que acabara de virar produção.
+
+    Quem vigia a Evolution agora é o próprio OTRS: "chamado criado sem avisar
+    ninguém" é uma das causas de 503 em `core/saude.py`, e ela mede o que
+    importa — se o aviso saiu — em vez de uma porta aberta.
     """
     alvos = _alvos()
-    for obrigatorio in ("evolution-go", "evolution-go-postgres", "uptime-kuma"):
-        assert obrigatorio in alvos, "%s saiu de ALVOS" % obrigatorio
+    assert "uptime-kuma" in alvos, "o monitor saiu de ALVOS"
+    assert "otrs_backup_vps" in alvos, (
+        "o puxador de backup da VPS saiu de ALVOS: sem ele a cópia fora do "
+        "site para de ser feita e nada acusa"
+    )
+    for mudou_de_casa in ("evolution-go", "evolution-go-postgres"):
+        assert mudou_de_casa not in alvos, (
+            "%s voltou para ALVOS: o watchdog religaria a instância velha, e "
+            "duas com o mesmo jid derrubam a de produção" % mudou_de_casa
+        )
 
 
 def test_o_kuma_vem_antes_dos_que_ele_vigia():
