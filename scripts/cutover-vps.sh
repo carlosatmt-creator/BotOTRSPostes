@@ -275,11 +275,14 @@ cat <<'FIM'
    FALTA, e NÃO é automático:
      1. Repontar `bototrs.mapfiber.com.br` para o túnel da VPS, no painel da
         Cloudflare. Até fazer isso, a equipe continua vendo o ZimaOS (parado).
-     2. Retomar o monitor #5 no Kuma da VPS — ele estava vermelho de propósito
-        enquanto o executor não subia.
-     3. WhatsApp: `EVOLUTION_API_URL` ainda aponta para 127.0.0.1:4100, que na
-        VPS não existe. O chamado continua sendo criado (convenção 12), mas o
-        aviso falha e o /saude acende pela sexta causa. É a Fase 3.
+        É também o rollback mais barato: uma edição no painel desfaz.
+     2. Conferir que o monitor #5 do Kuma da VPS ficou VERDE. Ele estava
+        vermelho com razão — /api/saude devolvia 503 porque o executor não
+        rodava. Se seguir vermelho depois do corte, é problema de verdade.
+     3. O aviso de WhatsApp passa a depender da internet de Patos: a Evolution
+        continua no ZimaOS e é alcançada pelo túnel (Fase 3, já aplicada). O
+        CHAMADO deixa de depender, que é o ganho deste corte. Se o link de lá
+        cair, o chamado nasce e o supervisor não é avisado — sexta causa de 503.
 
    ROLLBACK (nada foi apagado no ZimaOS):
      ssh ZimaOS "docker start otrs_api otrs_web otrs_backup otrs_executor"
