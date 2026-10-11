@@ -197,19 +197,31 @@ azul "1. Estado ANTES (é o que transforma 'parece que subiu' em verificação)"
 
 remoto "df -h $DISCO | tail -1"
 
+# TODA medicao aqui termina em `|| true`, e isso NAO e desleixo: o script roda
+# com `set -o pipefail`, e um `grep` sem match devolve 1. Com a API fora do ar o
+# curl volta vazio, o grep falha, e o `set -e` matava o script AQUI -- antes do
+# `morrer` logo abaixo, que existe exatamente para dizer que a API nao
+# respondeu. Resultado medido: `--alvo zimaos` (containers parados) saia com
+# codigo 1 e NENHUMA linha de diagnostico, nem no stderr. Isso e o pior momento
+# possivel para ficar mudo, porque e o rollback: o destino esta fora do ar por
+# definicao. O `|| true` troca o STATUS e nao a saida -- o `wc -l` ja escreveu
+# o "0" --, e e o "0" que faz o guarda explicito disparar com mensagem.
+#
 # As medicoes vao na API DIRETA (4600), nao na 4500: desde a v1.42.0 o proxy
 # exige sessao e um curl sem cookie leva 401 -- o histórico viria com 0
 # registros e o script abortaria dizendo que "a API não respondeu direito".
 # Foi exatamente o que aconteceu no primeiro deploy da v1.43.0. A API em si
 # nao mudou: leitura e livre, e isto roda no proprio servidor. A 4500 segue
 # sendo usada onde o objetivo E testar front+proxy juntos (saude e bundle).
-VERSAO_ANTES="$(remoto "curl -s \"$URL_API/openapi.json\"" | grep -o '"version":"[0-9.]*"' | head -1 | cut -d'"' -f4)"
-HISTORICO_ANTES="$(remoto "curl -s \"$URL_API/historico?limite=500\"" | grep -o chamado_pai | wc -l | tr -d ' ')"
-AGENDAMENTOS_ANTES="$(remoto "curl -s \"$URL_API/agendamentos\"" | grep -o '"id":' | wc -l | tr -d ' ')"
-FILA="$(remoto "curl -s \"$URL_API/execucoes\"")"
-ok "versão $VERSAO_ANTES · histórico $HISTORICO_ANTES · agendamentos $AGENDAMENTOS_ANTES · fila $FILA"
+VERSAO_ANTES="$(remoto "curl -s \"$URL_API/openapi.json\"" | grep -o '"version":"[0-9.]*"' | head -1 | cut -d'"' -f4 || true)"
+HISTORICO_ANTES="$(remoto "curl -s \"$URL_API/historico?limite=500\"" | grep -o chamado_pai | wc -l | tr -d ' ' || true)"
+AGENDAMENTOS_ANTES="$(remoto "curl -s \"$URL_API/agendamentos\"" | grep -o '"id":' | wc -l | tr -d ' ' || true)"
+FILA="$(remoto "curl -s \"$URL_API/execucoes\"" || true)"
+[ -n "$VERSAO_ANTES" ] || morrer "a API em $SERVIDOR não respondeu em $URL_API.
+   Se o alvo está parado, suba antes: $COMPOSE_BIN -f $REMOTO/docker-compose.yml up -d"
+[ "$HISTORICO_ANTES" -gt 0 ] || morrer "o histórico veio com 0 registros — a API em $SERVIDOR não respondeu direito"
 
-[ "$HISTORICO_ANTES" -gt 0 ] || morrer "o histórico veio com 0 registros — a API não respondeu direito"
+ok "versão $VERSAO_ANTES · histórico $HISTORICO_ANTES · agendamentos $AGENDAMENTOS_ANTES · fila $FILA"
 
 # A IMAGEM PRECISA JA EXISTIR NO SERVIDOR. Este script nao constroi nada, e o
 # compose usa `pull_policy: never` -- entao um restart com a imagem ausente nao
@@ -405,7 +417,7 @@ if [ "$DRY_RUN" = "1" ]; then
   exit 0
 fi
 
-VERSAO_DEPOIS="$(remoto "curl -s \"$URL_API/openapi.json\"" | grep -o '"version":"[0-9.]*"' | head -1 | cut -d'"' -f4)"
+VERSAO_DEPOIS="$(remoto "curl -s \"$URL_API/openapi.json\"" | grep -o '"version":"[0-9.]*"' | head -1 | cut -d'"' -f4 || true)"
 [ "$VERSAO_DEPOIS" = "$VERSAO" ] || morrer "a API responde v$VERSAO_DEPOIS, esperado v$VERSAO"
 ok "versão $VERSAO_DEPOIS"
 
@@ -446,23 +458,31 @@ if [ -n "$AUSENTES" ]; then
 fi
 ok "todos os containers do compose estao de pe"
 
-SAUDE="$(remoto "curl -s -o /dev/null -w '%{http_code}' localhost:4500/api/saude")"
-[ "$SAUDE" = "200" ] || aviso "/api/saude respondeu $SAUDE — veja os problemas em /api/saude"
+SAUDE="$(remoto "curl -s -o /dev/null -w '%{http_code}' localhost:4500/api/saude" || true)"
+[ -n "$SAUDE" ] || SAUDE="(sem resposta)"
+[ "$SAUDE" = "200" ] || aviso "/api/saude respondeu $SAUDE — veja os problemas em $URL_PAINEL/api/saude"
 [ "$SAUDE" = "200" ] && ok "/api/saude 200"
 
 # O portão do login, pela porta PUBLICADA. Sem isto, um deploy que quebrasse a
 # autenticação subiria calado — e foi assim que o sistema ficou meses na
 # internet aceitando POST /api/agendamentos de qualquer visitante. É `morrer`,
 # não `aviso`: publicar o sistema aberto é pior que não publicar.
-PORTAO="$(remoto "curl -s -o /dev/null -w '%{http_code}' 'localhost:4500/api/historico?limite=1'")"
+PORTAO="$(remoto "curl -s -o /dev/null -w '%{http_code}' 'localhost:4500/api/historico?limite=1'" || true)"
+# Front fora do ar e front que recusa sao coisas diferentes, e a mensagem tem de
+# distinguir: "O LOGIN NAO ESTA PROTEGENDO" e a frase mais grave deste script, e
+# dispara-la por falta de resposta seria alarme falso no pior tom possivel --
+# alguem correria atras de um furo de autenticacao que nao existe.
+if [ -z "$PORTAO" ] || [ "$PORTAO" = "000" ]; then
+  morrer "o front em localhost:4500 não respondeu — não foi possível verificar o portão do login"
+fi
 [ "$PORTAO" = "401" ] || morrer "/api/historico sem sessão respondeu $PORTAO, esperado 401 — O LOGIN NÃO ESTÁ PROTEGENDO"
 ok "portão do login: 401 sem sessão"
 
-HISTORICO_DEPOIS="$(remoto "curl -s \"$URL_API/historico?limite=500\"" | grep -o chamado_pai | wc -l | tr -d ' ')"
+HISTORICO_DEPOIS="$(remoto "curl -s \"$URL_API/historico?limite=500\"" | grep -o chamado_pai | wc -l | tr -d ' ' || true)"
 [ "$HISTORICO_DEPOIS" = "$HISTORICO_ANTES" ] || morrer "histórico foi de $HISTORICO_ANTES para $HISTORICO_DEPOIS — RESTAURE o backup logs/historico.db.bak-v$VERSAO-$CARIMBO"
 ok "histórico intacto: $HISTORICO_DEPOIS registros"
 
-AGENDAMENTOS_DEPOIS="$(remoto "curl -s \"$URL_API/agendamentos\"" | grep -o '"id":' | wc -l | tr -d ' ')"
+AGENDAMENTOS_DEPOIS="$(remoto "curl -s \"$URL_API/agendamentos\"" | grep -o '"id":' | wc -l | tr -d ' ' || true)"
 [ "$AGENDAMENTOS_DEPOIS" = "$AGENDAMENTOS_ANTES" ] || aviso "agendamentos abertos: $AGENDAMENTOS_ANTES → $AGENDAMENTOS_DEPOIS"
 ok "agendamentos abertos: $AGENDAMENTOS_DEPOIS"
 
@@ -470,12 +490,12 @@ ok "agendamentos abertos: $AGENDAMENTOS_DEPOIS"
 # de caracteres, um bundle como `index-sU_hWmFl.js` não batia com a regex e o
 # script abortava um deploy que, na verdade, tinha subido certo (aconteceu de
 # verdade na v1.41.3: instalação e restart corretos, só a verificação falhou).
-JS_SERVIDO="$(remoto "curl -s localhost:4500/ | grep -o 'assets/[a-zA-Z0-9._-]*\.js' | head -1")"
+JS_SERVIDO="$(remoto "curl -s localhost:4500/ | grep -o 'assets/[a-zA-Z0-9._-]*\.js' | head -1" || true)"
 # `grep -c` sai com código 1 quando a contagem é 0 — mesmo IMPRIMINDO "0". Sem
 # o `head -1`, o `|| echo 0` duplicava a linha ("0\n0", duas linhas), e o teste
 # numérico logo abaixo quebrava com "integer expression expected" em vez de
 # simplesmente abortar com contagem zero.
-BUNDLE_SERVIDO="$(remoto "curl -s localhost:4500/$JS_SERVIDO | grep -c $VERSAO" 2>/dev/null | head -1)"
+BUNDLE_SERVIDO="$(remoto "curl -s localhost:4500/$JS_SERVIDO | grep -c $VERSAO" 2>/dev/null | head -1 || true)"
 BUNDLE_SERVIDO="${BUNDLE_SERVIDO:-0}"
 [ "$BUNDLE_SERVIDO" -ge 1 ] || morrer "o bundle servido ($JS_SERVIDO) não carrega a v$VERSAO — a tela vai acusar 'bundle desatualizado'"
 ok "bundle servido é o da v$VERSAO"

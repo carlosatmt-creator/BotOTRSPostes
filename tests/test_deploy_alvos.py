@@ -176,3 +176,71 @@ def test_a_senha_do_sudo_so_e_pedida_onde_existe():
     assert re.search(
         r'if \[ "\$PRECISA_SUDO" = "0" \]', FONTE
     ), "raiz_remota() nao tem o caminho sem sudo"
+
+
+# ---------------------------------------------------------------------------
+# O abort mudo. Descoberto com `--alvo zimaos`, que e o caminho de rollback.
+# ---------------------------------------------------------------------------
+def _medicoes():
+    """As linhas que medem estado pela API remota."""
+    return [
+        l for l in FONTE.split("\n")
+        if re.match(r'^[A-Z_]+="\$\(remoto "curl', l)
+    ]
+
+
+def test_toda_medicao_pela_api_tolera_nao_haver_resposta():
+    """`set -o pipefail` + `grep` sem match = morte sem mensagem.
+
+    O script roda com `set -euo pipefail`. Com a API fora do ar o `curl` volta
+    vazio, o `grep` devolve 1, e o `set -e` matava o script NA MEDICAO -- antes
+    do `morrer` que existe justamente para dizer que a API nao respondeu.
+    Medido: `--alvo zimaos` com os containers parados saia com codigo 1 e
+    nenhuma linha, nem no stderr.
+
+    E o pior momento possivel para ficar mudo, porque e o rollback: ali o
+    destino esta fora do ar por definicao.
+
+    O `|| true` troca o STATUS, nao a saida -- o `wc -l` ja escreveu o "0" --,
+    e e esse "0" que faz o guarda explicito disparar com mensagem.
+    """
+    medicoes = _medicoes()
+    assert len(medicoes) >= 7, "esperava as medicoes de antes e depois, achei %d" % len(
+        medicoes
+    )
+    sem_guarda = [l.strip() for l in medicoes if not l.rstrip().endswith('|| true)"')]
+    assert not sem_guarda, "medicao que mata o script calado:\n  " + "\n  ".join(
+        sem_guarda
+    )
+
+
+def test_o_estado_antes_tem_guarda_explicito_com_o_host():
+    """Tolerar a falha sem denunciar seria trocar morte muda por deploy cego.
+
+    O `|| true` so e correto porque existe um guarda logo abaixo que recusa
+    seguir com medicao vazia -- e ele nomeia o host, porque com dois alvos
+    "a API nao respondeu" nao diz em qual.
+    """
+    assert re.search(
+        r'\[ -n "\$VERSAO_ANTES" \] \|\| morrer "a API em \$SERVIDOR', FONTE
+    ), "falta o guarda da versao, ou ele nao nomeia o host"
+    assert re.search(
+        r'\[ "\$HISTORICO_ANTES" -gt 0 \] \|\| morrer [^\n]*\$SERVIDOR', FONTE
+    ), "o guarda do historico nao nomeia o host"
+
+
+def test_front_fora_do_ar_nao_e_acusado_de_furo_de_autenticacao():
+    """"O LOGIN NAO ESTA PROTEGENDO" e a frase mais grave deste script.
+
+    Ela existe porque ate a v1.41.3 o sistema esteve publicado SEM autenticacao
+    nenhuma. Mas o `curl` devolve 000 quando nao conecta, e sem distinguir isso
+    a mensagem dispararia por front fora do ar -- mandando alguem caçar um furo
+    de autenticacao que nao existe, no meio de um deploy. Falta de resposta e
+    falta de prova, nao prova de falha.
+    """
+    i = FONTE.index('PORTAO="$(remoto')
+    j = FONTE.index("O LOGIN NÃO ESTÁ PROTEGENDO", i)
+    entre = FONTE[i:j]
+    assert '"000"' in entre and "-z \"$PORTAO\"" in entre, (
+        "entre medir o portao e acusar o furo nao ha ramo para 'nao respondeu'"
+    )
