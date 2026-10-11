@@ -1,10 +1,26 @@
 #!/usr/bin/env bash
 #
-# Deploy do BotOTRSPostes para o servidor ZimaOS. Roda na MÁQUINA DE
-# DESENVOLVIMENTO (Git Bash no Windows serve), não no servidor.
+# Deploy do BotOTRSPostes. Roda na MÁQUINA DE DESENVOLVIMENTO (Git Bash no
+# Windows serve), não no servidor.
 #
-#     scripts/deploy.sh --dry-run     # mostra o plano e não muda nada
-#     scripts/deploy.sh               # sobe de verdade
+#     scripts/deploy.sh --dry-run             # plano para a VPS, sem mudar nada
+#     scripts/deploy.sh                       # sobe na VPS (produção)
+#     scripts/deploy.sh --alvo zimaos         # sobe no ZimaOS (rollback)
+#
+# O PADRÃO É A VPS porque é ela que serve `bototrs.mapfiber.com.br` desde o
+# cutover de 11/10/2026. O ZimaOS segue alcançável de propósito: é para onde o
+# rollback volta, e um script que só sabe falar com a máquina nova deixa o
+# caminho de volta sem ferramenta justamente na hora em que ele é preciso.
+#
+# UM script com perfil declarado, e não dois scripts nem `${VAR:-padrão}`
+# espalhado pelo corpo. O raciocínio é o mesmo registrado no topo do
+# `docker-compose.vps.yml`, com UMA diferença que inverte a conclusão: o compose
+# descreve o que roda em cada lugar, então ler o arquivo inteiro é ler a
+# verdade; este script descreve PASSOS, e passo duplicado é passo que divergem.
+# A correção da v1.52.1 (`docker restart` não troca imagem) e a da v1.52.2
+# (serviço novo não nasce de restart) teriam que ser descobertas duas vezes.
+# Então o que varia fica preso no bloco de perfil abaixo, e o corpo não sabe
+# em que máquina está.
 #
 # Por que existe: o runbook estava no CLAUDE.md e era remontado à mão a cada
 # subida. Passo que se digita é passo que se esquece — e os dois que mais
@@ -14,8 +30,9 @@
 # O que ele NÃO faz, de propósito:
 #
 # - não faz build no servidor (não existe build lá; o `web/dist` vai pronto);
-# - não guarda senha nenhuma. A do `sudo` vem de `ZIMAOS_SUDO` no ambiente ou
-#   é perguntada na hora;
+# - não guarda senha nenhuma. No ZimaOS a do `sudo` vem de `ZIMAOS_SUDO` no
+#   ambiente ou é perguntada na hora; na VPS não há sudo nenhum, porque lá os
+#   arquivos são do próprio `ubuntu` que entra pelo SSH;
 # - não reinicia o `otrs_executor` com fila ocupada: mataria um Selenium em
 #   voo, e chamado pela metade é o pior estrago possível aqui.
 #
@@ -23,13 +40,88 @@
 # resultado em vez de confiar no código de saída do `cp`.
 set -euo pipefail
 
-SERVIDOR="${ZIMAOS_HOST:-carlos@10.10.10.10}"
-CHAVE="${ZIMAOS_CHAVE:-$HOME/.ssh/zimaos_actual}"
-REMOTO="/DATA/AppData/otrs-bot"
 RAIZ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 DRY_RUN=0
-[ "${1:-}" = "--dry-run" ] && DRY_RUN=1
+ALVO="vps"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY_RUN=1 ;;
+    --alvo)    ALVO="${2:-}"; shift ;;
+    --alvo=*)  ALVO="${1#--alvo=}" ;;
+    *) printf 'uso: %s [--dry-run] [--alvo vps|zimaos]\n' "$0" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+# ---------------------------------------------------------- perfil do alvo
+#
+# TUDO que depende de máquina mora aqui. O corpo do script lê estas variáveis e
+# não sabe onde está rodando — é o que permite uma correção de passo valer para
+# os dois hosts de uma vez.
+case "$ALVO" in
+  vps)
+    # Produção desde 11/10/2026. Os arquivos são do `ubuntu`, que é quem entra
+    # pelo SSH, e o `docker` responde sem sudo (medido) -- então não há senha
+    # nenhuma neste caminho.
+    SERVIDOR="${VPS_HOST:-ubuntu@64.181.186.81}"
+    CHAVE="${VPS_CHAVE:-/c/Users/Carlos/Desktop/CARLOS_VPS_SP01/ssh-key-2026-04-09.key}"
+    REMOTO="/home/ubuntu/otrs-bot"
+    COMPOSE_FONTE="docker-compose.vps.yml"
+    DISCO="/"
+    PRECISA_SUDO=0
+    COMPOSE_ENV=""
+    COMPOSE_BIN="docker compose"
+    # O executor está atrás de `profiles: ["cutover"]` no compose da VPS, e
+    # isso é trava deliberada contra dois executores vivos. O `up` precisa
+    # declarar o perfil, senão o serviço é ignorado em silêncio.
+    PERFIL="--profile cutover"
+    # A API da VPS NÃO PUBLICA PORTA (medido: `curl localhost:4600` devolve
+    # 000). Ela existe só na rede interna do compose, que é mais forte do que
+    # escutar em 127.0.0.1 -- e é por isso que aqui o endereço é o IP do
+    # bridge, resolvido NO REMOTO a cada chamada. Calcular de novo toda vez
+    # não é desperdício: o recreate do passo 6 TROCA esse IP, e um valor
+    # guardado faria a verificação do passo 7 medir um container que não
+    # existe mais.
+    URL_API='$(docker inspect -f "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}" otrs_api):4600'
+    # Aqui o CLI e normal: `docker build` e o buildx respondem, e o
+    # `~/.docker` do `ubuntu` e gravavel (medido).
+    # A VPS entra pelo tunel Cloudflare: o 127.0.0.1:4500 dela NAO e
+    # alcancavel de fora, e o passo 7 e justamente o do humano abrindo a
+    # tela. Mandar o endereco interno seria mandar verificar nada.
+    URL_PAINEL="https://bototrs.mapfiber.com.br"
+    BUILD_DICA="     cd $REMOTO && docker build -t IMAGEM ."
+    ;;
+  zimaos)
+    # Máquina antiga, mantida para rollback. Aqui os arquivos são de root e o
+    # CLI do Docker não acha `docker compose` -- as duas razões do sudo e do
+    # caminho absoluto do plugin.
+    SERVIDOR="${ZIMAOS_HOST:-carlos@10.10.10.10}"
+    CHAVE="${ZIMAOS_CHAVE:-$HOME/.ssh/zimaos_actual}"
+    REMOTO="/DATA/AppData/otrs-bot"
+    COMPOSE_FONTE="docker-compose.yml"
+    DISCO="/DATA"
+    PRECISA_SUDO=1
+    # `/DATA/.docker` é de root e o plugin não está no PATH do CLI.
+    COMPOSE_ENV="export DOCKER_CONFIG=/tmp/dockercfg-otrsbot && mkdir -p \$DOCKER_CONFIG &&"
+    COMPOSE_BIN="/usr/lib/docker/cli-plugins/docker-compose"
+    PERFIL=""
+    # Lá tudo compartilha o netns do host (`network_mode: host`), então a API
+    # está no loopback mesmo.
+    URL_API="localhost:4600"
+    URL_PAINEL="http://10.10.10.10:4500"
+    # O `docker build` do ZimaOS nao acha o plugin buildx, e o config padrao
+    # /DATA/.docker nao e gravavel pelo usuario -- dai as duas linhas.
+    BUILD_DICA="     export DOCKER_CONFIG=/tmp/dockercfg && mkdir -p \$DOCKER_CONFIG
+     /usr/lib/docker/cli-plugins/docker-buildx build --load -t IMAGEM <dir-com-Dockerfile>"
+    ;;
+  *)
+    # `morrer` ainda nao existe aqui: o perfil tem que valer antes dos
+    # helpers, porque eles nao dependem dele e ele depende do que o perfil
+    # escolhe.
+    printf '\n\033[0;31mABORTADO: alvo desconhecido: %s (use vps ou zimaos)\033[0m\n' "$ALVO" >&2
+    exit 1 ;;
+esac
 
 VERSAO="$(tr -d ' \r\n' < "$RAIZ/VERSION")"
 CARIMBO="$(date +%Y%m%d-%H%M%S)"
@@ -54,6 +146,12 @@ remoto()  { ssh -i "$CHAVE" -o BatchMode=yes "$SERVIDOR" "$@"; }
 # o erro aqui é pior do que não ter script nenhum, porque o "ok" mente.
 raiz_remota() {
   local saida
+  # Na VPS não há sudo: os arquivos são do usuário que entra. Chamar `sudo` ali
+  # pediria senha que não existe e prenderia o deploy num prompt invisível.
+  if [ "$PRECISA_SUDO" = "0" ]; then
+    remoto "sh -c '$1'"
+    return
+  fi
   if saida="$(remoto "sudo -S sh -c '$1'" <<< "$SENHA_SUDO" 2>&1)"; then
     printf '%s\n' "$saida" | sed -e 's/^Password: //' -e '/^\[sudo\]/d' | grep -v '^$' || true
   else
@@ -63,7 +161,7 @@ raiz_remota() {
 }
 
 # ---------------------------------------------------------------- 0. checagens
-azul "0. Antes de tocar em qualquer coisa"
+azul "0. Antes de tocar em qualquer coisa ($ALVO: $SERVIDOR)"
 
 [ -f "$RAIZ/VERSION" ] || morrer "não achei o arquivo VERSION"
 [ -f "$RAIZ/web/dist/index.html" ] || morrer "web/dist não existe — rode: npm run build --prefix web"
@@ -81,20 +179,23 @@ if ! grep -qF "$VERSAO" "$RAIZ"/web/dist/assets/*.js; then
 fi
 ok "web/dist carimbado com a v$VERSAO"
 
-if [ "$DRY_RUN" = "0" ]; then
+# A senha so e pedida onde ela EXISTE. Perguntar na VPS seria prompt para um
+# sudo que o script nem chama -- e prompt que ninguem entende e prompt que se
+# responde errado.
+if [ "$DRY_RUN" = "0" ] && [ "$PRECISA_SUDO" = "1" ]; then
   if [ -n "${ZIMAOS_SUDO:-}" ]; then
     SENHA_SUDO="$ZIMAOS_SUDO"
   else
     read -r -s -p "   senha do sudo em $SERVIDOR: " SENHA_SUDO && echo
   fi
 else
-  SENHA_SUDO="(dry-run)"
+  SENHA_SUDO="(nao se aplica)"
 fi
 
 # ---------------------------------------------------------------- 1. estado antes
 azul "1. Estado ANTES (é o que transforma 'parece que subiu' em verificação)"
 
-remoto "df -h /DATA | tail -1"
+remoto "df -h $DISCO | tail -1"
 
 # As medicoes vao na API DIRETA (4600), nao na 4500: desde a v1.42.0 o proxy
 # exige sessao e um curl sem cookie leva 401 -- o histórico viria com 0
@@ -102,10 +203,10 @@ remoto "df -h /DATA | tail -1"
 # Foi exatamente o que aconteceu no primeiro deploy da v1.43.0. A API em si
 # nao mudou: leitura e livre, e isto roda no proprio servidor. A 4500 segue
 # sendo usada onde o objetivo E testar front+proxy juntos (saude e bundle).
-VERSAO_ANTES="$(remoto "curl -s localhost:4600/openapi.json" | grep -o '"version":"[0-9.]*"' | head -1 | cut -d'"' -f4)"
-HISTORICO_ANTES="$(remoto "curl -s 'localhost:4600/historico?limite=500'" | grep -o chamado_pai | wc -l | tr -d ' ')"
-AGENDAMENTOS_ANTES="$(remoto "curl -s localhost:4600/agendamentos" | grep -o '"id":' | wc -l | tr -d ' ')"
-FILA="$(remoto "curl -s localhost:4600/execucoes")"
+VERSAO_ANTES="$(remoto "curl -s \"$URL_API/openapi.json\"" | grep -o '"version":"[0-9.]*"' | head -1 | cut -d'"' -f4)"
+HISTORICO_ANTES="$(remoto "curl -s \"$URL_API/historico?limite=500\"" | grep -o chamado_pai | wc -l | tr -d ' ')"
+AGENDAMENTOS_ANTES="$(remoto "curl -s \"$URL_API/agendamentos\"" | grep -o '"id":' | wc -l | tr -d ' ')"
+FILA="$(remoto "curl -s \"$URL_API/execucoes\"")"
 ok "versão $VERSAO_ANTES · histórico $HISTORICO_ANTES · agendamentos $AGENDAMENTOS_ANTES · fila $FILA"
 
 [ "$HISTORICO_ANTES" -gt 0 ] || morrer "o histórico veio com 0 registros — a API não respondeu direito"
@@ -119,17 +220,17 @@ ok "versão $VERSAO_ANTES · histórico $HISTORICO_ANTES · agendamentos $AGENDA
 # (`cimg/python:3.11-browsers`) e ja estava la desde sempre. Com a imagem
 # propria, construida a parte pelo `Dockerfile` da raiz, passou a ser um jeito
 # novo de derrubar producao inteira -- e silencioso, porque o restart "funciona".
-IMAGEM="$(grep -m1 -oE 'image: (otrsbot/[^[:space:]]+)' "$RAIZ/docker-compose.yml" | cut -d' ' -f2)"
+IMAGEM="$(grep -m1 -oE 'image: (otrsbot/[^[:space:]]+)' "$RAIZ/$COMPOSE_FONTE" | cut -d' ' -f2)"
 if [ -n "$IMAGEM" ]; then
   if remoto "docker image inspect '$IMAGEM' >/dev/null 2>&1"; then
     ok "imagem $IMAGEM presente no servidor"
   else
-    morrer "a imagem $IMAGEM NAO existe no servidor e o compose nao faz pull (pull_policy: never).
+    # A instrucao de construcao sai do PERFIL: ela difere por maquina e dar a
+    # do host errado aqui e mandar alguem construir onde o comando nem existe,
+    # justamente no momento em que producao esta parada esperando a imagem.
+    morrer "a imagem $IMAGEM NAO existe em $SERVIDOR e o compose nao faz pull (pull_policy: never).
    Construa antes, no servidor:
-     export DOCKER_CONFIG=/tmp/dockercfg && mkdir -p \$DOCKER_CONFIG
-     /usr/lib/docker/cli-plugins/docker-buildx build --load -t $IMAGEM <dir-com-Dockerfile>
-   (o \`docker build\` do ZimaOS nao acha o plugin buildx, e o config padrao
-    /DATA/.docker nao e gravavel pelo usuario -- dai as duas linhas acima)"
+${BUILD_DICA//IMAGEM/$IMAGEM}"
   fi
 fi
 
@@ -162,15 +263,24 @@ fi
 # ---------------------------------------------------------------- 4. envio
 azul "4. Envio para $STAGING"
 
+# A lista e de DESTINOS: e o que o passo 5 copia para o $REMOTO.
 ARQUIVOS_RAIZ="VERSION api.py web_server.py executor_main.py CHANGELOG.md CLAUDE.md README.md tasks.md spec.md discovery-notes.md docker-compose.yml env.example pytest.ini .gitignore requirements-api.txt requirements-core.txt requirements-dev.txt requirements-web.txt"
 
+# O compose e o UNICO arquivo que troca de nome no caminho: a VPS recebe o
+# `docker-compose.vps.yml` COMO `docker-compose.yml`, para que um
+# `docker compose` solto no diretorio remoto pegue o arquivo certo. Por isso
+# ele sai da remessa generica e vai numa linha propria, com md5 conferido --
+# instalar o compose do host errado trocaria a rede, as portas e QUEM EXECUTA.
+ENVIAR_RAIZ="$(printf '%s\n' $ARQUIVOS_RAIZ | grep -v '^docker-compose.yml$' | tr '\n' ' ')"
+
 if [ "$DRY_RUN" = "1" ]; then
-  aviso "dry-run: enviaria $(echo "$ARQUIVOS_RAIZ" | wc -w) arquivos da raiz + core/ + scripts/ + web/dist/"
+  aviso "dry-run: enviaria $(echo "$ARQUIVOS_RAIZ" | wc -w) arquivos da raiz (o compose sai de $COMPOSE_FONTE) + core/ + scripts/ + web/dist/"
 else
   # O staging é criado SEM sudo: SFTP entra como usuário comum e não escreve
   # em pasta de root. Custou uma queda descobrir isso.
   remoto "rm -rf $STAGING && mkdir -p $STAGING/core $STAGING/scripts $STAGING/web"
-  ( cd "$RAIZ" && scp -q -i "$CHAVE" $ARQUIVOS_RAIZ "$SERVIDOR:$STAGING/" )
+  ( cd "$RAIZ" && scp -q -i "$CHAVE" $ENVIAR_RAIZ "$SERVIDOR:$STAGING/" )
+  scp -q -i "$CHAVE" "$RAIZ/$COMPOSE_FONTE" "$SERVIDOR:$STAGING/docker-compose.yml"
   ( cd "$RAIZ" && scp -q -i "$CHAVE" core/*.py "$SERVIDOR:$STAGING/core/" )
   # `scripts/*` pegaria o `__pycache__` junto e o scp para em diretório.
   ( cd "$RAIZ" && scp -q -i "$CHAVE" scripts/*.py scripts/*.sh "$SERVIDOR:$STAGING/scripts/" )
@@ -181,7 +291,12 @@ else
     ENVIADO_MD5="$(remoto "md5sum $STAGING/$f" | cut -d' ' -f1)"
     [ "$LOCAL_MD5" = "$ENVIADO_MD5" ] || morrer "$f chegou diferente do que saiu"
   done
-  ok "arquivos no staging, md5 conferido"
+  # O compose vai conferido pelo nome de ORIGEM contra o de DESTINO -- o loop
+  # acima compara caminhos iguais e nao alcancaria um arquivo renomeado.
+  COMPOSE_MD5="$(remoto "md5sum $STAGING/docker-compose.yml" | cut -d' ' -f1)"
+  [ "$COMPOSE_MD5" = "$(md5sum "$RAIZ/$COMPOSE_FONTE" | cut -d' ' -f1)" ] \
+    || morrer "$COMPOSE_FONTE chegou diferente do que saiu"
+  ok "arquivos no staging, md5 conferido ($COMPOSE_FONTE -> docker-compose.yml)"
 fi
 
 # ---------------------------------------------------------------- 5. instalação
@@ -219,7 +334,7 @@ else
   # recriar quando diferirem. Recriar e mais invasivo que reiniciar (descarta a
   # camada gravavel, entao o `pip install` do arranque roda do zero), e por isso
   # so acontece quando e necessario.
-  IMAGEM_ALVO="$(grep -m1 -oE 'image: (otrsbot/[^[:space:]]+)' "$RAIZ/docker-compose.yml" | cut -d' ' -f2)"
+  IMAGEM_ALVO="$(grep -m1 -oE 'image: (otrsbot/[^[:space:]]+)' "$RAIZ/$COMPOSE_FONTE" | cut -d' ' -f2)"
   PRECISA_RECRIAR=""
   if [ -n "$IMAGEM_ALVO" ]; then
     for c in otrs_web otrs_api otrs_executor otrs_backup; do
@@ -231,9 +346,11 @@ else
   if [ -n "$PRECISA_RECRIAR" ]; then
     aviso "a imagem mudou para $IMAGEM_ALVO — recriando (restart nao trocaria)"
     if [ "$FILA" = "[]" ]; then
-      # O plugin pelo caminho absoluto e DOCKER_CONFIG gravavel: o CLI do ZimaOS
-      # nao acha `docker compose` nem `docker build`, e /DATA/.docker e de root.
-      raiz_remota "export DOCKER_CONFIG=/tmp/dockercfg-otrsbot && mkdir -p \$DOCKER_CONFIG && /usr/lib/docker/cli-plugins/docker-compose -f $REMOTO/docker-compose.yml up -d --force-recreate executor api web backup"
+      # Como se invoca o compose e DE QUEM sao os arquivos sai do perfil: no
+      # ZimaOS o CLI nao acha `docker compose` e o /DATA/.docker e de root; na
+      # VPS e o binario normal. O `$PERFIL` carrega o `--profile cutover`, sem
+      # o qual o executor da VPS seria ignorado em silencio.
+      raiz_remota "$COMPOSE_ENV $COMPOSE_BIN -f $REMOTO/docker-compose.yml $PERFIL up -d --force-recreate executor api web backup"
       ok "quatro containers recriados na imagem $IMAGEM_ALVO"
     else
       morrer "a imagem mudou mas a fila NAO esta vazia ($FILA). Recriar agora mataria um Selenium em voo.
@@ -257,7 +374,7 @@ else
   # Pares "servico container_name": o `up` precisa do nome do SERVICO, e a
   # checagem de existencia precisa do nome do CONTAINER. Sao coisas diferentes
   # neste compose e confundi-las foi o primeiro erro desta correcao.
-  PARES="$(awk '/^ {4}[a-z_]+:[[:space:]]*$/ {svc=$1; sub(":","",svc)} /container_name:/ {print svc "=" $2}' "$RAIZ/docker-compose.yml")"
+  PARES="$(awk '/^ {4}[a-z_]+:[[:space:]]*$/ {svc=$1; sub(":","",svc)} /container_name:/ {print svc "=" $2}' "$RAIZ/$COMPOSE_FONTE")"
   FALTANDO_SVC=""
   FALTANDO_NOME=""
   for par in $PARES; do
@@ -271,7 +388,7 @@ else
     # por `docker run`, fora do compose: o compose nao o reconhece como seu e
     # aborta com conflito de nome, deixando o deploy pela metade. Aconteceu no
     # primeiro deploy da v1.53.0.
-    raiz_remota "export DOCKER_CONFIG=/tmp/dockercfg-otrsbot && mkdir -p \$DOCKER_CONFIG && cd $REMOTO && /usr/lib/docker/cli-plugins/docker-compose up -d --no-deps$FALTANDO_SVC"
+    raiz_remota "$COMPOSE_ENV cd $REMOTO && $COMPOSE_BIN $PERFIL up -d --no-deps$FALTANDO_SVC"
     ok "criado(s):$FALTANDO_NOME"
   fi
 
@@ -288,7 +405,7 @@ if [ "$DRY_RUN" = "1" ]; then
   exit 0
 fi
 
-VERSAO_DEPOIS="$(remoto "curl -s localhost:4600/openapi.json" | grep -o '"version":"[0-9.]*"' | head -1 | cut -d'"' -f4)"
+VERSAO_DEPOIS="$(remoto "curl -s \"$URL_API/openapi.json\"" | grep -o '"version":"[0-9.]*"' | head -1 | cut -d'"' -f4)"
 [ "$VERSAO_DEPOIS" = "$VERSAO" ] || morrer "a API responde v$VERSAO_DEPOIS, esperado v$VERSAO"
 ok "versão $VERSAO_DEPOIS"
 
@@ -310,7 +427,7 @@ if [ -n "$IMAGEM_ALVO" ]; then
     morrer "containers rodando imagem DIFERENTE da do compose ($IMAGEM_ALVO):$DIVERGENTES
    Recrie (restart nao basta):
      export DOCKER_CONFIG=/tmp/dockercfg-otrsbot && mkdir -p \$DOCKER_CONFIG
-     /usr/lib/docker/cli-plugins/docker-compose -f $REMOTO/docker-compose.yml up -d --force-recreate executor api web backup"
+     $COMPOSE_BIN -f $REMOTO/docker-compose.yml $PERFIL up -d --force-recreate executor api web backup"
   fi
   ok "os quatro containers rodam $IMAGEM_ALVO"
 fi
@@ -320,7 +437,7 @@ fi
 # anuncia sucesso -- e o watchdog, que vigia por nome, registra "NAO EXISTE" e
 # segue em frente sem alarmar ninguem.
 AUSENTES=""
-for c in $(grep -oE '^\s+container_name:\s*\S+' "$RAIZ/docker-compose.yml" | awk '{print $2}'); do
+for c in $(grep -oE '^\s+container_name:\s*\S+' "$RAIZ/$COMPOSE_FONTE" | awk '{print $2}'); do
   EST="$(remoto "docker inspect -f '{{.State.Status}}' $c 2>/dev/null")"
   [ "$EST" = "running" ] || AUSENTES="$AUSENTES $c(${EST:-inexistente})"
 done
@@ -341,11 +458,11 @@ PORTAO="$(remoto "curl -s -o /dev/null -w '%{http_code}' 'localhost:4500/api/his
 [ "$PORTAO" = "401" ] || morrer "/api/historico sem sessão respondeu $PORTAO, esperado 401 — O LOGIN NÃO ESTÁ PROTEGENDO"
 ok "portão do login: 401 sem sessão"
 
-HISTORICO_DEPOIS="$(remoto "curl -s 'localhost:4600/historico?limite=500'" | grep -o chamado_pai | wc -l | tr -d ' ')"
+HISTORICO_DEPOIS="$(remoto "curl -s \"$URL_API/historico?limite=500\"" | grep -o chamado_pai | wc -l | tr -d ' ')"
 [ "$HISTORICO_DEPOIS" = "$HISTORICO_ANTES" ] || morrer "histórico foi de $HISTORICO_ANTES para $HISTORICO_DEPOIS — RESTAURE o backup logs/historico.db.bak-v$VERSAO-$CARIMBO"
 ok "histórico intacto: $HISTORICO_DEPOIS registros"
 
-AGENDAMENTOS_DEPOIS="$(remoto "curl -s localhost:4600/agendamentos" | grep -o '"id":' | wc -l | tr -d ' ')"
+AGENDAMENTOS_DEPOIS="$(remoto "curl -s \"$URL_API/agendamentos\"" | grep -o '"id":' | wc -l | tr -d ' ')"
 [ "$AGENDAMENTOS_DEPOIS" = "$AGENDAMENTOS_ANTES" ] || aviso "agendamentos abertos: $AGENDAMENTOS_ANTES → $AGENDAMENTOS_DEPOIS"
 ok "agendamentos abertos: $AGENDAMENTOS_DEPOIS"
 
@@ -371,5 +488,5 @@ else
 fi
 
 azul "Pronto — v$VERSAO no ar (de v$VERSAO_ANTES)"
-echo "   Abra http://10.10.10.10:4500 e confira as 5 abas: o 200 não prova que a tela renderiza."
+echo "   Abra $URL_PAINEL e confira as 5 abas: o 200 não prova que a tela renderiza."
 echo "   Rollback: os arquivos .bak-v$VERSAO-$CARIMBO estão em $REMOTO"
