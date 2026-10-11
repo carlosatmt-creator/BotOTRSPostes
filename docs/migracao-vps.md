@@ -683,6 +683,30 @@ arquitetura), e **reaplicar o `idle_session_timeout`** — melhor ainda,
 declarando-o no compose (`command: postgres -c idle_session_timeout=10min`),
 que tira a correção do volume e a põe em arquivo versionado.
 
+#### Aplicado em 11/10/2026
+
+```
+/etc/wireguard/wg0.conf   AllowedIPs = 10.8.0.0/24, 192.168.88.251/32, 10.10.10.10/32
+wg syncconf               aplicado SEM derrubar a interface (handshake seguiu vivo)
+ip route                  10.10.10.10 scope link dev wg0  (as outras duas intactas)
+.env da VPS               EVOLUTION_API_URL=http://10.10.10.10:4100
+```
+
+**Achado que mudou o que "persistente" significa aqui:** o `wg-quick@wg0`
+estava **`disabled`** e nada mais subia a interface — ela tinha sido levantada
+à mão. Com a VPS de pé há 12 dias, isso nunca tinha aparecido, mas o túnel
+**não sobreviveria a um reboot**, e o `/32` num arquivo que ninguém carrega
+seria persistência de mentira. Agora `systemctl is-enabled wg-quick@wg0` →
+`enabled`.
+
+**E o cutover desfazia tudo isso.** O `scripts/cutover-vps.sh` copia o `.env`
+do ZimaOS por cima do da VPS, e lá a linha é `127.0.0.1:4100` — correta
+naquele host, errada aqui. Sem tratar, o corte reverteria a Fase 3 **sem
+avisar**, e a regressão só apareceria no primeiro chamado criado depois. O
+script passou a reescrever a linha na cópia, conferir o resultado, e — depois
+que o executor sobe — **testar o alcance real da Evolution pelo túnel**, porque
+o WhatsApp é best-effort e falharia calado.
+
 #### Ordem recomendada
 
 Fazer o `/32` **antes do cutover**. Custa uma linha e evita que a primeira

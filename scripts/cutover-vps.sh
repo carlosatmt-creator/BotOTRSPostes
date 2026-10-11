@@ -190,7 +190,28 @@ print('integrity_check ok')
   # O `.env` vai por último e com aviso: ele carrega a senha do OTRS, e uma
   # linha dele (EVOLUTION_API_URL) só faz sentido no ZimaOS.
   scp -q -i "$VPS_CHAVE" "$LOCAL/.env" "$VPS:$VPS_DIR/.env"
-  vps "sed -i '/^OTRS_BOT_SEM_EXECUTOR/d' $VPS_DIR/.env; chmod 600 $VPS_DIR/.env"
+  # DUAS LINHAS DO .env SÓ FAZEM SENTIDO NO ZimaOS, e vêm junto na cópia:
+  #
+  # - OTRS_BOT_SEM_EXECUTOR: variável MORTA desde a v1.34.0. Num host novo ela
+  #   PARECE um interruptor de segurança — alguém leria "SEM_EXECUTOR=1" e
+  #   concluiria que o executor está desligado por configuração. Está desligado
+  #   pelo `profiles` do compose, não por ela.
+  #
+  # - EVOLUTION_API_URL: no ZimaOS é 127.0.0.1:4100 porque lá tudo compartilha
+  #   o netns do host. Aqui, com rede bridge, 127.0.0.1 seria o PRÓPRIO
+  #   container do executor — e o WhatsApp falharia calado a cada chamado,
+  #   acendendo a sexta causa de 503. Vai para o IP do ZimaOS pelo túnel
+  #   WireGuard (ver `docs/migracao-vps.md`, Fase 3).
+  #
+  # Sem este `sed`, o cutover DESFAZ a Fase 3 sem avisar: é o tipo de regressão
+  # que só aparece no primeiro chamado criado depois do corte.
+  vps "sed -i -e '/^OTRS_BOT_SEM_EXECUTOR/d'                 -e 's|^EVOLUTION_API_URL=.*|EVOLUTION_API_URL=http://10.10.10.10:4100|'                 $VPS_DIR/.env; chmod 600 $VPS_DIR/.env"
+  EVO="$(vps "grep '^EVOLUTION_API_URL=' $VPS_DIR/.env")"
+  case "$EVO" in
+    *127.0.0.1*) morrer "o .env da VPS ficou com EVOLUTION_API_URL em loopback: $EVO" ;;
+    *10.10.10.10:4100*) ok ".env ajustado para a VPS ($EVO)" ;;
+    *) aviso "EVOLUTION_API_URL inesperado: $EVO" ;;
+  esac
   ok ".env e notificacoes.json no lugar (os dois são gitignored e o deploy nunca os leva)"
 fi
 
@@ -221,6 +242,20 @@ if ! faria "subiria api, web, backup e o executor (--profile cutover)"; then
   done; echo
   [ -n "${SINAL:-}" ] || morrer "o executor da VPS não deu sinal de vida"
   ok "executor vivo (último sinal há ${SINAL}s)"
+
+  # O WhatsApp é best-effort e NUNCA derruba a criação de chamado (convenção
+  # 12) — por isso ele falharia CALADO. Conferir aqui é a diferença entre
+  # descobrir agora e descobrir no primeiro chamado que nasce sem aviso.
+  ALCANCE="$(vps "docker run --rm --network otrsbot_interna otrsbot/py311-chromium:154 python -c \"
+import urllib.request as u
+try: print(u.urlopen('http://10.10.10.10:4100/', timeout=8).getcode())
+except Exception as e: print(getattr(e, 'code', type(e).__name__))
+\"" 2>/dev/null)"
+  if [ "$ALCANCE" = "404" ]; then
+    ok "o executor alcança a Evolution pelo túnel (404 é a raiz dela respondendo)"
+  else
+    aviso "o executor NÃO alcançou a Evolution (devolveu '$ALCANCE'). O chamado será criado mesmo assim, mas o aviso de WhatsApp vai falhar e acender a sexta causa de 503."
+  fi
 fi
 
 # ---------------------------------------------------------------- 6. verificar
