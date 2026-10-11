@@ -1,0 +1,251 @@
+#!/usr/bin/env bash
+#
+# O CORTE: move a operação do ZimaOS para a VPS ARM. Fase 2 de
+# `docs/migracao-vps.md`. Roda na MÁQUINA DE DESENVOLVIMENTO.
+#
+#     scripts/cutover-vps.sh --dry-run    # mostra o plano e não muda nada
+#     scripts/cutover-vps.sh --confirmar  # executa
+#
+# Exige `--confirmar` explícito, diferente do `deploy.sh`. Um deploy repete
+# algo feito dezenas de vezes; isto acontece uma vez e PARA a operação por
+# alguns minutos. Um argumento a mais é barato perto de rodar sem querer.
+#
+# POR QUE EXISTE
+# A Fase 2 estava escrita em prosa no plano, e o projeto já aprendeu que passo
+# que se digita é passo que se esquece — foi exatamente por isso que o
+# `deploy.sh` deixou de ser um runbook no CLAUDE.md. Aqui o custo do
+# esquecimento é maior: os três riscos abaixo não avisam quando acontecem.
+#
+# OS TRÊS RISCOS, E ONDE CADA UM É TRATADO
+#
+# 1. O WATCHDOG RESSUSCITA O EXECUTOR (passo 2). `otrs-watchdog` vigia
+#    `otrs_executor` com laço de 60s e só pergunta `.State.Running` — não
+#    distingue "caiu" de "desliguei para migrar". Parar o executor sem parar o
+#    watchdog antes devolve um segundo executor em até um minuto. Por isso ele
+#    é o PRIMEIRO a parar, e a conferência espera uma volta inteira do laço:
+#    "parou" não é evidência; "continuou parado depois de 70s" é.
+#
+# 2. DOIS EXECUTORES = CHAMADO DUPLICADO (passos 0 e 2).
+#    `reivindicar_agendamento()` é um UPDATE condicional dentro de UM arquivo
+#    SQLite e `adquirir_lock_automacao()` é um O_EXCL em UM diretório. Dois
+#    hosts têm dois bancos e dois diretórios: as duas proteções valem zero.
+#    Pior, `destravar_execucoes_interrompidas()` roda na subida do executor e
+#    devolve todo `executando` para `pendente` — um agendamento em execução no
+#    instante da cópia RESSUSCITA do outro lado. Daí as pré-condições: fila
+#    vazia, nada em `executando`, nada vencido.
+#
+# 3. OS CAMINHOS `/app` ESTÃO DENTRO DO BANCO (coberto por teste). 61 registros
+#    guardam `/app/agendamentos_anexos/...` em `arquivos_json`, e o executor
+#    filtra por `os.path.isfile()` sobre a string literal. Montar em outro
+#    lugar faz o anexo sumir do chamado SEM erro nenhum. O
+#    `test_todo_servico_com_codigo_monta_em_app` trava isso nos dois composes.
+#
+# O QUE ELE NÃO FAZ, DE PROPÓSITO
+# - não mexe na entrada pública (o `bototrs` segue apontando para o ZimaOS até
+#   você repontar no painel da Cloudflare — é o rollback mais barato que existe);
+# - não resolve o WhatsApp: `EVOLUTION_API_URL` continua apontando para
+#   `127.0.0.1:4100`, que na VPS não existe. É a Fase 3, e o aviso sai no fim;
+# - não apaga NADA no ZimaOS. Os containers ficam parados e o banco intacto,
+#   que é o que torna o rollback possível.
+set -euo pipefail
+
+ZIMA="${ZIMAOS_HOST:-carlos@10.10.10.10}"
+ZIMA_CHAVE="${ZIMAOS_CHAVE:-$HOME/.ssh/zimaos_actual}"
+ZIMA_DIR="/DATA/AppData/otrs-bot"
+
+VPS="${VPS_HOST:-ubuntu@64.181.186.81}"
+VPS_CHAVE="${VPS_CHAVE:-/c/Users/Carlos/Desktop/CARLOS_VPS_SP01/ssh-key-2026-04-09.key}"
+VPS_DIR="/home/ubuntu/otrs-bot"
+
+RAIZ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CARIMBO="$(date +%Y%m%d-%H%M%S)"
+LOCAL="/tmp/cutover-$CARIMBO"
+
+MODO="${1:-}"
+case "$MODO" in
+  --dry-run)   DRY_RUN=1 ;;
+  --confirmar) DRY_RUN=0 ;;
+  *) echo "uso: $0 --dry-run | --confirmar" >&2; exit 2 ;;
+esac
+
+azul()   { printf '\n\033[1;34m== %s\033[0m\n' "$*"; }
+ok()     { printf '   \033[0;32mok\033[0m %s\n' "$*"; }
+aviso()  { printf '   \033[0;33m!!\033[0m %s\n' "$*"; }
+morrer() { printf '\n\033[0;31mABORTADO: %s\033[0m\n' "$*" >&2; exit 1; }
+faria()  { [ "$DRY_RUN" = "1" ] && { aviso "dry-run: $*"; return 0; }; return 1; }
+
+zima() { ssh -i "$ZIMA_CHAVE" -o BatchMode=yes -o ConnectTimeout=20 "$ZIMA" "$@"; }
+vps()  { ssh -i "$VPS_CHAVE"  -o BatchMode=yes -o ConnectTimeout=20 "$VPS"  "$@"; }
+
+# As cinco contagens, não uma. O `deploy.sh` confere só `chamados`, e está
+# certo para um deploy — lá o banco não se move. Numa MIGRAÇÃO isso é cego:
+# perder `usuarios` passaria batido e ninguém entraria no painel; perder
+# `agendamentos` perderia chamados que ainda nem foram abertos.
+TABELAS="chamados agendamentos usuarios sessoes notificacoes_enviadas"
+
+contagens_de() {  # $1 = host (zima|vps), $2 = caminho do .db DENTRO do container
+  local exec_em="$1" caminho="$2" sql="" t
+  for t in $TABELAS; do sql="$sql SELECT '$t', COUNT(*) FROM $t;"; done
+  $exec_em "docker exec -i -w /app otrs_api python -c \"
+import sqlite3
+c = sqlite3.connect('file:$caminho?mode=ro', uri=True)
+for t in '$TABELAS'.split():
+    print(t, c.execute('SELECT COUNT(*) FROM ' + t).fetchone()[0])
+\""
+}
+
+# ---------------------------------------------------------------- 0. portões
+azul "0. Pré-condições (qualquer uma falha = nada acontece)"
+
+[ -n "$(git -C "$RAIZ" status --porcelain -- . ':!.claude')" ] \
+  && morrer "há mudanças não commitadas; o cutover tem que sair de um commit conhecido"
+COMMIT="$(git -C "$RAIZ" rev-parse --short HEAD)"
+ok "commit $COMMIT"
+
+zima "echo ok" >/dev/null 2>&1 || morrer "não alcanço o ZimaOS ($ZIMA)"
+vps  "echo ok" >/dev/null 2>&1 || morrer "não alcanço a VPS ($VPS)"
+ok "os dois hosts respondem"
+
+# Risco 2: nada pode estar em voo quando o banco for copiado.
+FILA="$(zima "curl -s localhost:4600/execucoes")"
+[ "$FILA" = "[]" ] || morrer "a fila do ZimaOS NÃO está vazia ($FILA). Espere esvaziar."
+ok "fila vazia"
+
+EXECUTANDO="$(zima "docker exec -i -w /app otrs_api python -c \"
+import sqlite3
+c = sqlite3.connect('file:/app/logs/historico.db?mode=ro', uri=True)
+print(c.execute(\\\"SELECT COUNT(*) FROM agendamentos WHERE status='executando'\\\").fetchone()[0])
+\"")"
+[ "$EXECUTANDO" = "0" ] || morrer "há $EXECUTANDO agendamento(s) em 'executando'. Copiar agora ressuscitaria a execução na VPS."
+ok "nenhum agendamento em 'executando'"
+
+VENCIDOS="$(zima "curl -s localhost:4500/api/saude" | grep -o '"agendamentos_vencidos":[0-9]*' | cut -d: -f2)"
+[ "${VENCIDOS:-1}" = "0" ] || morrer "há $VENCIDOS agendamento(s) vencido(s); resolva antes de cortar"
+ok "nenhum agendamento vencido"
+
+vps "docker image inspect otrsbot/py311-chromium:154 >/dev/null 2>&1" \
+  || morrer "a imagem otrsbot/py311-chromium:154 não existe na VPS"
+ok "imagem presente na VPS"
+
+# ---------------------------------------------------------------- 1. estado ANTES
+azul "1. Estado ANTES (é o que transforma 'parece que foi' em verificação)"
+ANTES="$(contagens_de zima /app/logs/historico.db)"
+printf '%s\n' "$ANTES" | sed 's/^/   /'
+echo "$ANTES" > "$LOCAL.antes" 2>/dev/null || { mkdir -p "$(dirname "$LOCAL")"; echo "$ANTES" > "$LOCAL.antes"; }
+
+# ---------------------------------------------------------------- 2. parar o ZimaOS
+azul "2. Parar o ZimaOS — o GUARDA antes dos GUARDADOS"
+
+if ! faria "pararia otrs-watchdog e depois os quatro containers"; then
+  zima "docker stop otrs-watchdog" >/dev/null
+  [ "$(zima "docker inspect -f '{{.State.Running}}' otrs-watchdog")" = "false" ] \
+    || morrer "o watchdog não parou"
+  ok "watchdog parado"
+
+  # Uma volta INTEIRA do laço (INTERVALO=60). Sem esta espera, "parou" seria a
+  # única evidência -- e a pergunta não é se ele parou, é se CONTINUA parado
+  # depois de o laço ter tido a chance de agir.
+  printf '   aguardando uma volta do laço do watchdog (70s)'
+  for _ in $(seq 1 14); do printf '.'; sleep 5; done; echo
+  [ "$(zima "docker inspect -f '{{.State.Running}}' otrs-watchdog")" = "false" ] \
+    || morrer "o watchdog voltou sozinho — há outro vigia que não conhecemos"
+  ok "watchdog continua parado depois de uma volta do laço"
+
+  zima "docker stop otrs_executor otrs_web otrs_api otrs_backup" >/dev/null
+  ok "os quatro containers do ZimaOS parados"
+fi
+
+# ---------------------------------------------------------------- 3. copiar o banco
+azul "3. Copiar o banco — por sqlite3.backup(), nunca cp"
+
+if ! faria "copiaria o banco e os arquivos gitignored para a VPS"; then
+  # O `otrs_api` está parado; sobe um container descartável só para a cópia.
+  zima "docker run --rm -v $ZIMA_DIR:/app otrsbot/py311-chromium:154 python -c \"
+import sqlite3
+o = sqlite3.connect('file:/app/logs/historico.db?mode=ro', uri=True)
+d = sqlite3.connect('/app/logs/.cutover.db')
+o.backup(d); d.close(); o.close()
+c = sqlite3.connect('file:/app/logs/.cutover.db?mode=ro', uri=True)
+assert c.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
+print('integrity_check ok')
+\"" | sed 's/^/   /'
+
+  mkdir -p "$LOCAL"
+  scp -q -i "$ZIMA_CHAVE" "$ZIMA:$ZIMA_DIR/logs/.cutover.db" "$LOCAL/historico.db"
+  scp -q -i "$ZIMA_CHAVE" "$ZIMA:$ZIMA_DIR/.env" "$ZIMA:$ZIMA_DIR/notificacoes.json" \
+      "$ZIMA:$ZIMA_DIR/cidades.json" "$LOCAL/"
+  scp -q -r -i "$ZIMA_CHAVE" "$ZIMA:$ZIMA_DIR/agendamentos_anexos" "$LOCAL/anexos"
+
+  MD5_ORIGEM="$(md5sum "$LOCAL/historico.db" | cut -d' ' -f1)"
+  scp -q -i "$VPS_CHAVE" "$LOCAL/historico.db" "$VPS:$VPS_DIR/logs/historico.db"
+  scp -q -i "$VPS_CHAVE" "$LOCAL/notificacoes.json" "$LOCAL/cidades.json" "$VPS:$VPS_DIR/"
+  scp -q -i "$VPS_CHAVE" "$LOCAL"/anexos/* "$VPS:$VPS_DIR/agendamentos_anexos/" 2>/dev/null || true
+  MD5_DESTINO="$(vps "md5sum $VPS_DIR/logs/historico.db" | cut -d' ' -f1)"
+  [ "$MD5_ORIGEM" = "$MD5_DESTINO" ] || morrer "md5 do banco diferente: $MD5_ORIGEM != $MD5_DESTINO"
+  ok "banco copiado, md5 confere ($MD5_ORIGEM)"
+
+  # O `.env` vai por último e com aviso: ele carrega a senha do OTRS, e uma
+  # linha dele (EVOLUTION_API_URL) só faz sentido no ZimaOS.
+  scp -q -i "$VPS_CHAVE" "$LOCAL/.env" "$VPS:$VPS_DIR/.env"
+  vps "sed -i '/^OTRS_BOT_SEM_EXECUTOR/d' $VPS_DIR/.env; chmod 600 $VPS_DIR/.env"
+  ok ".env e notificacoes.json no lugar (os dois são gitignored e o deploy nunca os leva)"
+fi
+
+# ---------------------------------------------------------------- 4. conferir
+azul "4. Conferir as CINCO contagens (o deploy.sh confere uma; migração é outra coisa)"
+
+if ! faria "compararia as cinco contagens entre os dois hosts"; then
+  DEPOIS="$(contagens_de vps /app/logs/historico.db)"
+  printf '%s\n' "$DEPOIS" | sed 's/^/   /'
+  if [ "$ANTES" != "$DEPOIS" ]; then
+    printf '\n   ANTES:\n%s\n   DEPOIS:\n%s\n' "$ANTES" "$DEPOIS" >&2
+    morrer "as contagens divergem. NADA foi iniciado na VPS; o ZimaOS está parado e intacto."
+  fi
+  ok "as cinco contagens batem"
+fi
+
+# ---------------------------------------------------------------- 5. subir
+azul "5. Subir o executor na VPS (e só agora)"
+
+if ! faria "subiria api, web, backup e o executor (--profile cutover)"; then
+  vps "cd $VPS_DIR && docker compose up -d api web backup && docker compose --profile cutover up -d executor" \
+    | sed 's/^/   /'
+  printf '   aguardando o executor dar o primeiro sinal'
+  for _ in $(seq 1 24); do
+    SINAL="$(vps "curl -s localhost:4500/api/saude" | grep -o '"ha_segundos":[0-9]*' | cut -d: -f2 || true)"
+    [ -n "${SINAL:-}" ] && break
+    printf '.'; sleep 5
+  done; echo
+  [ -n "${SINAL:-}" ] || morrer "o executor da VPS não deu sinal de vida"
+  ok "executor vivo (último sinal há ${SINAL}s)"
+fi
+
+# ---------------------------------------------------------------- 6. verificar
+azul "6. Verificação"
+
+if ! faria "conferiria saúde, portão e contagens pela VPS"; then
+  SAUDE="$(vps "curl -s -o /dev/null -w '%{http_code}' localhost:4500/api/saude")"
+  [ "$SAUDE" = "200" ] && ok "/api/saude 200" || aviso "/api/saude respondeu $SAUDE — leia os problemas"
+
+  PORTAO="$(vps "curl -s -o /dev/null -w '%{http_code}' 'localhost:4500/api/historico?limite=1'")"
+  [ "$PORTAO" = "401" ] || morrer "o portão do login respondeu $PORTAO, esperado 401"
+  ok "portão do login: 401 sem sessão"
+fi
+
+azul "Pronto — a operação está na VPS"
+cat <<'FIM'
+   FALTA, e NÃO é automático:
+     1. Repontar `bototrs.mapfiber.com.br` para o túnel da VPS, no painel da
+        Cloudflare. Até fazer isso, a equipe continua vendo o ZimaOS (parado).
+     2. Retomar o monitor #5 no Kuma da VPS — ele estava vermelho de propósito
+        enquanto o executor não subia.
+     3. WhatsApp: `EVOLUTION_API_URL` ainda aponta para 127.0.0.1:4100, que na
+        VPS não existe. O chamado continua sendo criado (convenção 12), mas o
+        aviso falha e o /saude acende pela sexta causa. É a Fase 3.
+
+   ROLLBACK (nada foi apagado no ZimaOS):
+     ssh ZimaOS "docker start otrs_api otrs_web otrs_backup otrs_executor"
+     ssh VPS    "cd ~/otrs-bot && docker compose stop executor"
+     e só então: docker start otrs-watchdog
+   O watchdog volta por ÚLTIMO, pelo mesmo motivo que parou primeiro.
+FIM
