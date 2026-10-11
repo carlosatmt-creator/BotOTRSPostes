@@ -168,3 +168,62 @@ acima e no `CLAUDE.md`:
 Sobre a §9: a viabilidade ARM continua valendo e **o Selenium não é o bloqueio**.
 O que quebra no ARM é a imagem base, que é amd64-only — problema de empacotamento,
 não de automação.
+
+## 12. Rotação de segredos (11/10/2026)
+
+Três segredos foram expostos em transcrições de sessões assistidas. Isto
+registra o que foi rotacionado, como foi provado, e o que **ainda não foi**.
+
+### Rotacionado e provado
+
+`OTRS_API_TOKEN` e `OTRS_PAINEL_TOKEN`, nos **dois** hosts. Os valores novos
+nasceram **dentro de cada servidor** (`secrets.token_urlsafe(32)`) e nunca
+trafegaram pela máquina de quem disparou — mesma regra do `getpass` nos
+scripts do projeto.
+
+A prova não é "o sistema continuou de pé", é **o token antigo passou a ser
+recusado**:
+
+| | ZimaOS | VPS |
+|---|---|---|
+| token novo | 404 (aceito) | 404 |
+| token **antigo** | **401** | **401** |
+| token errado | 401 | 401 |
+| `/api/saude` · portão do login | 200 · 401 | 200 · 401 |
+
+O `404` é o sinal de "token aceito": a sonda é um `DELETE` num id
+inexistente — rota de **escrita**, que exige o token, e **sem efeito
+colateral**.
+
+> **Armadilha medida aqui:** a primeira sonda usou `GET /agendamentos` e
+> devolveu **200 com token errado**. Leitura na API é livre de propósito (é
+> por isso que ela só escuta em `127.0.0.1`); só a escrita exige o token.
+> Sonda de autenticação que usa rota de leitura não prova nada.
+
+### NÃO verificado de ponta a ponta
+
+O **`OTRS_PAINEL_TOKEN`** foi rotacionado, mas não testado: ele só é exercido
+pelas rotas de `/config`, que exigem **sessão com papel admin**. A verificação
+é humana e leva dez segundos: **abrir a aba Configurações no painel**. Se ela
+carrega e salva, o token está certo.
+
+Até isso ser confirmado, os `.env.bak-rotacao-*` ficam nos dois servidores.
+Depois, apague — eles guardam o token antigo **e** a senha do OTRS.
+
+### Pendente, e só o dono pode fazer
+
+- **Senha do `sudo` do ZimaOS.** Vazou em transcrição e estava em texto claro
+  no `.claude/settings.local.json` (removida de lá em 11/10). Rotacionar é
+  `passwd` no servidor. Depois, o `scripts/deploy.sh` a recebe por
+  `ZIMAOS_SUDO` no ambiente ou pergunta na hora — **nunca** volte a pô-la em
+  arquivo.
+- **Bot token do Telegram.** Exposto ao ler a árvore de acessibilidade do
+  Kuma: a tela mascara (`bot****`), mas o `href` do link de teste carrega o
+  token inteiro. Revogar no BotFather e atualizar as **quatro** notificações,
+  que compartilham o mesmo token.
+
+### O que não precisou de rotação
+
+`SENHA_PAINEL_ADMIN` em texto puro já estava **vazio** no `.env` de produção —
+só o `SENHA_PAINEL_ADMIN_HASH` (PBKDF2) existe, que é o desenho correto desde
+a v1.42.0.
