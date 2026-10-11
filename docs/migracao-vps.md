@@ -996,6 +996,13 @@ O teste de aceitação foi um envio real **pelo código do projeto**, de dentro 
 `EvolutionWhatsApp.enviar_texto` —, não um `curl` na API. Um `curl` provaria a
 Evolution; isto prova a fiação inteira, que é o que quebra.
 
+E a prova foi de ENTREGA, não de envio: a mensagem chegou no aparelho,
+confirmada pelo destinatário às 20:25. A distinção não é preciosismo neste
+canal — o modo de falha dele é justamente sumir sem erro, e um `enviar_texto`
+que retorna sem exceção não prova que alguém recebeu. Foi o que aconteceu em
+agosto: o chamado abriu, a chamada não falhou de forma visível, e dois
+supervisores não souberam de uma troca de poste.
+
 Um detalhe do protocolo que custou uma tentativa: `POST /instance/connect` com
 corpo vazio responde `{"error":"EOF"}` — é o decoder JSON do Go reclamando.
 Com `-d '{}'` funciona.
