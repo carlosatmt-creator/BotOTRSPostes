@@ -722,9 +722,48 @@ dependências. Era a suspeita inicial para a demora percebida, e estava errada.
 **O que isso não prova, e importa:** a consulta é **serial**. São ~8s por
 chamado e hoje há 5 abertos. Com 20 abertos o "Atualizar agora" passaria de 40s
 para ~2min30, e aí a espera deixa de ser razoável para um clique. Não é
-problema hoje; é o número a reconferir quando a fila de abertos crescer. A
-criação de chamado (~70s, 41 execuções medidas em 10/10) **não** foi
-remedida na VPS — nenhum agendamento executou desde o corte.
+problema hoje; é o número a reconferir quando a fila de abertos crescer.
+
+##### A criação de chamado, medida às 14:17 (chamado de teste)
+
+O caminho crítico — o único que abre chamado de verdade — rodou na VPS pela
+primeira vez desde o corte. **70,2s**, contra mediana de 71s e faixa de 64-83s
+das 41 execuções medidas no ZimaOS x86 em 10/10. Mesmo número, outra
+arquitetura.
+
+```
+17:17:52.17  Chrome headless abrindo          ]
+17:17:52.85  acessando o OTRS                 ]  0,7s  o driver subiu
+17:18:02.09  login efetuado                      9,2s
+17:18:27.93  pai 2026101162000242 criado        25,8s
+17:18:34.12  TicketID do pai: 318888             6,2s
+17:19:00.98  filho 2026101162000251 criado      26,9s
+17:19:01.00  TicketID do filho: 318889
+17:19:01.45  logout explicito                    0,5s
+17:19:02.32  WhatsApp enviado                    0,9s
+             total 70,2s | atraso 0min | resultado OK
+```
+
+Os três pontos que a migração ainda não havia exercitado, todos verdes:
+
+- **O logout no `finally`** rodou. É o que trava o PRÓXIMO login quando falha,
+  e nenhuma execução tinha passado por ele aqui.
+- **O WhatsApp pelo túnel WireGuard** saiu em 0,78s — primeiro envio real da
+  VPS. No corte a Evolution respondia 404, o que provava rota e não envio.
+- **O `ticket_id`** foi colhido na criação (2 registros preenchidos), que é o
+  que faz o link abrir o assistente de IA em vez do modo genérico.
+
+E uma confirmação que vale mais do que parece: **zero** linhas de
+`webdriver_manager` no log, e o Chrome subiu em 0,7s. O par `chromium` +
+`chromium-driver` do apt, que a imagem própria instala desde a v1.52.0, está
+sendo achado pelo ramo do "driver do sistema". Era o ponto que tornava a imagem
+obrigatória em ARM: o `webdriver_manager` **não publica build aarch64**, então
+o fallback que produção usava em TODO arranque no ZimaOS simplesmente não
+existiria aqui. Até esta execução isso era inferência de leitura; agora é
+medição.
+
+Histórico 205 -> 206, `/api/saude` seguiu com `ok: true` e lista de problemas
+vazia, e nenhum traceback, erro ou warning no ciclo inteiro.
 
 ### Fase 3 — WhatsApp
 
