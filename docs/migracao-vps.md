@@ -886,6 +886,90 @@ alarme que mente na estreia é o jeito mais rápido de ninguém mais ler o Kuma.
     há um dispositivo pareado, e duas instâncias com o mesmo jid é conflito
     multi-device, cujo desfecho é o número pedir QR de novo.
 
+### Fase 5 — a Evolution na VPS
+
+> Executada a partir de 11/10/2026. Substitui a "alternativa de fundo" descrita
+> na Fase 3: o túnel resolveu o alcance por uma linha e isso foi certo para o
+> dia do corte, mas deixou a cadeia de aviso em
+> `VPS → WireGuard → ZimaOS → evolution-go`. A internet de Patos de Minas
+> caindo foi O MOTIVO de migrar o sistema, e o aviso continuava dependendo
+> dela. O chamado abre do mesmo jeito — o WhatsApp é best-effort por desenho —
+> e o supervisor não sabe. Em agosto isso já custou 27h.
+
+#### Três previsões da Fase 3, e uma estava errada
+
+A §"alternativa de fundo" listou o que a migração carregaria. Confrontando com
+o que foi medido em 11/10:
+
+| Previsão | Resultado |
+|---|---|
+| `evoapicloud/evolution-go` tem arm64 | **Certa.** E agora provada rodando: 0.7.2 de pé em aarch64. |
+| Reaplicar o `idle_session_timeout`, melhor declarando no compose | **Certa, e feita exatamente assim.** Sai como `source: command line` no `pg_settings`. |
+| **Repareamento do número** seria necessário | **ERRADA, e é a que mais importa.** |
+
+A sessão do WhatsApp **não está em arquivo**: o `/app/dbdata` do ZimaOS está
+vazio. Ela mora no Postgres, nas tabelas `whatsmeow_*` do `evogo_auth`. O dump
+lógico a leva junto, então **não há QR para ler nem celular para ter em mãos**.
+Isso derruba o custo da fase inteira: o que parecia exigir presença física
+virou transferência de dados.
+
+O que continua valendo da previsão: duas instâncias com o mesmo `jid` em
+paralelo deslogam o aparelho. É o risco gêmeo ao dos dois executores, e a
+mitigação é a mesma forma — `CONNECT_ON_STARTUP: "false"` faz subir o
+container deixar de ser o mesmo que conectar, então o corte é um passo
+explícito em vez de uma corrida.
+
+#### Por que `pg_dump` e não cópia do diretório
+
+O PostgreSQL não promete compatibilidade binária do data dir entre
+arquiteturas. A origem é x86_64 e o destino é aarch64 — confirmado no destino:
+`PostgreSQL 15.19 on aarch64-unknown-linux-musl`. Ambos são 64-bit
+little-endian e na prática costuma funcionar, mas "costuma" não é critério
+para o banco que guarda a sessão. São 74 MB: o dump lógico é barato e é
+independente de arquitetura por construção.
+
+Efeito colateral bom: como o banco nasce novo, o `idle_session_timeout`
+**tinha** de ser redeclarado — o que forçou tirá-lo do volume e pô-lo no
+compose. A correção que a Fase 3 recomendava ficou obrigatória em vez de
+opcional.
+
+#### Fase 1 — o que ficou pronto em 11/10/2026
+
+Sem cortar nada: a Evolution do ZimaOS seguiu no ar e conectada o tempo todo.
+
+```
+imagem        evoapicloud/evolution-go:0.7.2 em arm64 (fixada; era :latest)
+postgres      15-alpine, idle_session_timeout = 600000 ms (source: command line)
+segredos      /home/ubuntu/evolution-go.env, 600, fora do git
+senha do PG   ROTACIONADA, gerada dentro da VPS
+rede          evolution_interna (própria) + otrsbot_interna (externa)
+porta         127.0.0.1:4100 apenas, para depuração e pareamento
+```
+
+Dados conferidos tabela a tabela contra a origem:
+
+```
+whatsmeow_device         1       whatsmeow_pre_keys    834
+whatsmeow_identity_keys  47      whatsmeow_contacts   1037
+whatsmeow_sessions       47
+```
+
+E as duas verificações que fecham a fase:
+
+- **A velha não foi derrubada**: nenhuma linha de `disconnect`/`conflict` no
+  log dela, `Up 5 days`. É a prova de que o `CONNECT_ON_STARTUP` segurou.
+- **O caminho novo já responde**: de dentro do `otrs_executor`, `evolution-go`
+  resolve para o IP da rede compartilhada e o HTTP responde. Sem porta
+  publicada e sem túnel.
+
+A senha do Postgres foi rotacionada porque **a anterior vazou** durante o
+levantamento: a máscara de leitura cobria `POSTGRES_PASSWORD` e não as URLs de
+conexão, que embutem a mesma senha (`postgresql://evogo:<senha>@postgres...`).
+O `tests/test_compose_evolution.py` passou a cobrir as duas formas, porque
+máscara que esquece uma das formas é máscara que dá falsa confiança.
+
+#### Fase 2 — o corte
+
 ### Fase 4 — tirar o Selenium
 
 Só aqui, e pelos motivos medidos em 08/10 (estabilidade: 7 classes de falha
