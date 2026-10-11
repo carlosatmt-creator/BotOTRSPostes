@@ -215,6 +215,34 @@ print('integrity_check ok')
   ok ".env e notificacoes.json no lugar (os dois são gitignored e o deploy nunca os leva)"
 fi
 
+# ------------------------------------------------- 3b. o CÓDIGO, que o corte
+#                                                         de 11/10 esqueceu
+azul "3b. Sincronizar o código (o cutover de 11/10/2026 não fazia isto)"
+
+# O primeiro cutover rodou com a VPS servindo v1.52.2 enquanto o repositório
+# estava em v1.53.1 — porque este script copiava banco e segredos e supunha
+# que a cópia da Fase 1 ainda estivesse atual. Não estava: a Fase 1 copiou no
+# commit 41c9a92 e três versões subiram depois.
+#
+# Naquele caso NENHUM código de aplicação havia mudado (só ferramenta, teste e
+# documentação), então não houve risco de comportamento — mas o `VERSION`
+# ficou mentindo e a aba Changelog serviu conteúdo velho. E a próxima vez pode
+# não ter essa sorte.
+#
+# O `docker-compose.yml` fica DE FORA da cópia: na VPS vale o
+# `docker-compose.vps.yml`, com a exposição declarada e o executor atrás de
+# `profiles`. Sobrescrever com o do ZimaOS traria `network_mode: host` de volta
+# para uma máquina de IP público.
+if ! faria "copiaria o código do commit atual para a VPS"; then
+  ARQUIVOS_RAIZ="VERSION api.py web_server.py executor_main.py CHANGELOG.md CLAUDE.md README.md tasks.md spec.md discovery-notes.md env.example pytest.ini requirements-api.txt requirements-core.txt requirements-dev.txt requirements-web.txt"
+  ( cd "$RAIZ" && scp -q -i "$VPS_CHAVE" $ARQUIVOS_RAIZ "$VPS:$VPS_DIR/" )
+  scp -q -i "$VPS_CHAVE" "$RAIZ"/core/*.py "$VPS:$VPS_DIR/core/"
+  scp -q -i "$VPS_CHAVE" "$RAIZ"/scripts/*.py "$RAIZ"/scripts/*.sh "$RAIZ"/scripts/*.txt "$VPS:$VPS_DIR/scripts/" 2>/dev/null || true
+  scp -q -r -i "$VPS_CHAVE" "$RAIZ/web/dist" "$VPS:$VPS_DIR/web/"
+  echo "$COMMIT" | vps "cat > $VPS_DIR/.commit-instalado"
+  ok "código do commit $COMMIT na VPS (compose preservado)"
+fi
+
 # ---------------------------------------------------------------- 4. conferir
 azul "4. Conferir as CINCO contagens (o deploy.sh confere uma; migração é outra coisa)"
 
@@ -268,6 +296,17 @@ if ! faria "conferiria saúde, portão e contagens pela VPS"; then
   PORTAO="$(vps "curl -s -o /dev/null -w '%{http_code}' 'localhost:4500/api/historico?limite=1'")"
   [ "$PORTAO" = "401" ] || morrer "o portão do login respondeu $PORTAO, esperado 401"
   ok "portão do login: 401 sem sessão"
+
+  # A VERSÃO que a VPS serve tem que ser a deste commit. É a mesma conferência
+  # que o `deploy.sh` faz, e ela existe porque já falhou: o corte de 11/10
+  # deixou a VPS em v1.52.2 com o repositório em v1.53.1, e ninguém notou até
+  # alguém ler o bundle à mão.
+  VERSAO_VPS="$(vps "cat $VPS_DIR/VERSION 2>/dev/null" | tr -d ' 
+')"
+  VERSAO_REPO="$(tr -d ' 
+' < "$RAIZ/VERSION")"
+  [ "$VERSAO_VPS" = "$VERSAO_REPO" ]     || morrer "a VPS está na v$VERSAO_VPS e o repositório na v$VERSAO_REPO"
+  ok "versão na VPS: $VERSAO_VPS"
 fi
 
 azul "Pronto — a operação está na VPS"

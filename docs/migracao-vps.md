@@ -1,6 +1,8 @@
 # Migração do bot para o VPS ARM — plano e medições
 
-> **Estado:** plano aprovado em 09/10/2026. **Fase 0 CONCLUÍDA e provada.** **Fase 1 em andamento**: imagem ARM construída e verificada na VPS; `docker-compose.vps.yml` escrito e travado por teste. Fases 1 a 4 pendentes.
+> **Estado: A OPERAÇÃO ESTÁ NA VPS desde 11/10/2026, 12:10.** Fases 0, 1, 2 e 3
+> concluídas. `bototrs.mapfiber.com.br` repontado e servindo a VPS.
+> Pendente: template do Kuma (cosmético) e o bot token do Telegram. Fases 1 a 4 pendentes.
 > Documento vivo: cada fase concluída vira registro do que foi feito, não some.
 
 ## Por que
@@ -606,6 +608,35 @@ o executor não roda; no cutover precisa de resposta, que é a Fase 3.
 
 **Rollback**: o ZimaOS continua de pé com os containers parados e o banco
 intacto. Voltar é religar lá e parar aqui — na mesma ordem, watchdog por último.
+
+#### O corte, em 11/10/2026 às 12:10
+
+Janela: **domingo**, quando o sistema não consulta status por desenho; fila
+vazia, trava de automação livre, próximo agendamento só em 13/10 às 08:00.
+
+```
+as cinco contagens      205 · 151 · 3 · 5 · 142   (bateram)
+integrity_check         ok          md5 conferido nas duas pontas
+EVOLUTION_API_URL       reescrito para 10.10.10.10:4100 na cópia
+executor                vivo, e alcança a Evolution pelo túnel (404)
+/api/saude              {"ok": true, "problemas": []}
+```
+
+O `ok: true` com zero problemas foi a primeira vez — antes o executor faltava
+por desenho.
+
+**O que o corte expôs, e já está corrigido:** o script copiava banco e
+segredos e **não copiava o código**, porque eu supus que a cópia da Fase 1
+ainda estivesse atual. Não estava — a Fase 1 copiou no commit `41c9a92` e três
+versões subiram depois. A VPS passou a servir produção em **v1.52.2** com o
+repositório em **v1.53.1**.
+
+Nesse caso específico **nenhum código de aplicação havia mudado** (só
+ferramenta, teste e documentação), então não houve risco de comportamento — mas
+o `VERSION` mentia e a aba Changelog servia conteúdo velho. O script ganhou o
+passo 3b (copiar o código, preservando o `docker-compose.yml` da VPS) e, no
+passo 6, a conferência de que a versão na VPS é a do repositório — a mesma que
+o `deploy.sh` já fazia, e que existe justamente porque esse esquecimento é fácil.
 
 ### Fase 3 — WhatsApp
 
