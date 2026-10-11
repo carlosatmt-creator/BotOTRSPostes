@@ -74,7 +74,10 @@ aviso()  { printf '   \033[0;33m!!\033[0m %s\n' "$*"; }
 morrer() { printf '\n\033[0;31mABORTADO: %s\033[0m\n' "$*" >&2; exit 1; }
 faria()  { [ "$DRY_RUN" = "1" ] && { aviso "dry-run: $*"; return 0; }; return 1; }
 
-zima() { ssh -i "$ZIMA_CHAVE" -o BatchMode=yes -o ConnectTimeout=20 "$ZIMA" "$@"; }
+# DOCKER_CONFIG gravavel: o config padrao do ZimaOS (/DATA/.docker) nao e
+# legivel pelo usuario, e o CLI cospe um WARNING em toda chamada. Ruido que
+# se acostuma a ignorar e ruido que esconde a mensagem seguinte.
+zima() { ssh -i "$ZIMA_CHAVE" -o BatchMode=yes -o ConnectTimeout=20 "$ZIMA" "export DOCKER_CONFIG=/tmp/dockercfg-otrsbot; mkdir -p \$DOCKER_CONFIG; $*"; }
 vps()  { ssh -i "$VPS_CHAVE"  -o BatchMode=yes -o ConnectTimeout=20 "$VPS"  "$@"; }
 
 # As cinco contagens, não uma. O `deploy.sh` confere só `chamados`, e está
