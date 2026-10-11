@@ -425,6 +425,25 @@ ALVOS_DE_FORA_DO_COMPOSE = {"evolution-go", "evolution-go-postgres", "uptime-kum
 # volta o `cloudflared-watchdog` naquele mesmo boot.
 CONTAINER_DO_PROPRIO_WATCHDOG = "otrs-watchdog"
 
+# O simétrico de ALVOS_DE_FORA_DO_COMPOSE: containers que ESTÃO no compose do
+# ZimaOS e que o watchdog NÃO pode iniciar.
+#
+# Depois do corte de 11/10/2026 estes quatro estão parados lá de propósito —
+# são o rollback, com o banco intacto. Iniciá-los poria um SEGUNDO executor no
+# ar, com um `historico.db` que não enxerga o da VPS: `reivindicar_agendamento()`
+# e a trava de automação protegem dentro de UM host, então duas instâncias vivas
+# significam chamado DUPLICADO numa fila que equipe de campo atende. Não tem
+# desfazer.
+#
+# O gatilho era real e estava à mão: o próprio `otrs-watchdog` ficou parado
+# junto com eles no corte, e "religar o watchdog" é o conserto que alguém
+# tentaria para a Evolution — que ficou no ZimaOS e está na cadeia de aviso —
+# voltar a ser vigiada.
+#
+# QUANDO ISTO TEM DE ESVAZIAR: no dia em que o ZimaOS voltar a ser produção. Aí
+# os quatro voltam ao ALVOS na MESMA mudança, e o executor da VPS para antes.
+NAO_VIGIADOS_DE_PROPOSITO = {"otrs_api", "otrs_web", "otrs_executor", "otrs_backup"}
+
 
 def _alvos_do_watchdog():
     achado = re.search(r'^ALVOS="([^"]*)"', _ler("scripts", "otrs-watchdog.sh"), re.M)
@@ -439,16 +458,24 @@ def _containers_do_compose():
     return nomes
 
 
-def test_o_watchdog_vigia_todo_container_do_compose():
-    """Container declarado e não vigiado é o cenário de 16/08 se repetindo."""
+def test_o_watchdog_vigia_todo_container_do_compose_menos_os_declarados():
+    """Container declarado e não vigiado é o cenário de 16/08 se repetindo.
+
+    A comparação é de IGUALDADE, não de contenção, e isso é o ponto: ela falha
+    nas duas direções. Um container que sai do ALVOS sem estar declarado em
+    `NAO_VIGIADOS_DE_PROPOSITO` fica sem quem o levante; e um dos quatro do
+    rollback que VOLTE ao ALVOS também falha aqui, porque a exceção deixaria de
+    bater — que é a proteção contra chamado duplicado.
+    """
     esperados = _containers_do_compose() - {CONTAINER_DO_PROPRIO_WATCHDOG}
     desvigiados = esperados - _alvos_do_watchdog()
 
-    assert not desvigiados, (
+    assert desvigiados == NAO_VIGIADOS_DE_PROPOSITO, (
         f"containers do docker-compose.yml fora do ALVOS= do watchdog: "
-        f"{sorted(desvigiados)}. Se um deles ficar Exited depois de um boot "
-        "atrapalhado, ninguém o levanta — foi assim que o sistema passou 8h30 "
-        "fora do ar. Se a ausência for proposital, diga aqui por quê."
+        f"{sorted(desvigiados)}, declarados = {sorted(NAO_VIGIADOS_DE_PROPOSITO)}. "
+        "Se um deles ficar Exited depois de um boot atrapalhado, ninguém o "
+        "levanta — foi assim que o sistema passou 8h30 fora do ar. Se a ausência "
+        "for proposital, declare em NAO_VIGIADOS_DE_PROPOSITO e diga lá por quê."
     )
 
 

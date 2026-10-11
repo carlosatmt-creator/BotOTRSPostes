@@ -16,6 +16,14 @@
 #     ssh -i ~/.ssh/zimaos_actual carlos@10.10.10.10 \
 #         "chmod +x /DATA/AppData/otrs-watchdog/watchdog.sh && docker restart otrs-watchdog"
 #
+# ELE RODA NO ZimaOS, E SO LA. A VPS nao tem watchdog, e isso e decisao: o
+# defeito que justificou este script foi do dockerd DESTE box depois de uma
+# queda de energia (ver abaixo), e la o `restart: unless-stopped` nao tem esse
+# historico. Alem disso o executor morto na VPS ja vira 503 em `/api/saude`
+# ("executor sem sinal"), que o Kuma le e o Telegram entrega. Se um dia a VPS
+# precisar de um, a lista dela e OUTRA -- copiar esta para la reintroduziria o
+# problema que o bloco do `ALVOS` descreve, ao contrario.
+#
 # O container em si esta declarado como o servico `watchdog` no
 # `docker-compose.yml`, e foi criado com o equivalente em `docker run`.
 #
@@ -70,7 +78,27 @@ set -u
 # Primeiro na ordem porque o laco inicia um por vez e o `docker start` bloqueia:
 # subindo o monitor antes dos monitorados, a propria recuperacao fica visivel
 # no Kuma em vez de acontecer as cegas.
-ALVOS="uptime-kuma otrs_api otrs_web otrs_executor otrs_backup otrs_backup_vps evolution-go-postgres evolution-go"
+#
+# O QUE ESTA LISTA NAO TEM, E POR QUE
+# Ate 11/10/2026 ela incluia `otrs_api otrs_web otrs_executor otrs_backup`.
+# Depois do corte para a VPS esses quatro estao parados no ZimaOS DE PROPOSITO:
+# sao o rollback, com o banco intacto. Um watchdog que os iniciasse poria um
+# SEGUNDO executor no ar, com um `historico.db` que nao enxerga o da VPS. A
+# `reivindicar_agendamento()` e a trava de automacao protegem dentro de UM
+# host, entao duas instancias vivas significam chamado DUPLICADO numa fila que
+# equipe de campo atende -- e chamado duplicado nao tem desfazer.
+#
+# Isso nao era hipotese, era gatilho a mao: o container `otrs-watchdog` ficou
+# parado junto com os quatro no corte, e "religar o watchdog" e exatamente o
+# conserto que alguem tentaria para a Evolution voltar a ser vigiada. Teria
+# aberto chamado duplicado pela porta da frente.
+#
+# Sobra o que e LOCAL deste box e nunca foi parado de proposito: o canal de
+# aviso (Evolution + banco dela), o monitor e o puxador de backup da VPS.
+#
+# SE O ROLLBACK ACONTECER, os quatro voltam para ca na MESMA mudanca em que o
+# ZimaOS voltar a ser producao -- e o executor da VPS tem que parar antes.
+ALVOS="uptime-kuma otrs_backup_vps evolution-go-postgres evolution-go"
 INTERVALO=60
 # O dockerd levou 5 minutos para assentar depois da queda de energia. Sem esta
 # carencia o primeiro `docker start` cairia justamente no laco de limpeza de
