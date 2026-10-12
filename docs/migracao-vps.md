@@ -1035,6 +1035,25 @@ ninguém"** é uma das seis causas de 503 em `core/saude.py`, e ela mede se o
 aviso SAIU, não se a porta está aberta. Um monitor de porta seria complemento,
 não substituto.
 
+##### O túnel WireGuard NÃO fica obsoleto
+
+Parece que sim, e a inferência é fácil: ele foi montado na Fase 3 para a VPS
+alcançar a Evolution, e a Evolution mudou de casa. **Não derrube.** Medido em
+11/10/2026, depois do corte:
+
+```
+rota      10.10.10.10 dev wg0 src 10.8.0.6      wg0 de pé, 1 peer
+Kuma #2   "Servidor Carlos PMS01" -> 10.8.0.1   só existe pelo túnel
+Kuma #1   "Roteador Borda PMS01"  -> DDNS público, NÃO usa o túnel
+```
+
+O monitoramento de Patos de Minas passou a depender dele. E os dois monitores
+juntos valem mais do que cada um sozinho: o #1 sai pela internet pública e o
+#2 só pelo túnel, então **#1 verde com #2 vermelho** aponta para o túnel ou
+para o servidor, e não para o link de Patos. Um monitor só não separaria isso
+— que é justamente a distinção que importa num site cuja internet já caiu
+duas vezes.
+
 ##### O que a Fase 2 deixou para trás, de propósito
 
 Os containers da Evolution no ZimaOS ficam **parados com os dados intactos**
