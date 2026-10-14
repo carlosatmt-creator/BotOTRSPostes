@@ -274,3 +274,17 @@ def dados_validos():
         "qtd_postes": "3",
         "horario": "08:00 às 17:00",
     }
+
+
+@pytest.fixture
+def esperas(monkeypatch):
+    """Registra os `time.sleep` do `retry` do robô em vez de dormir de verdade.
+
+    Mora aqui, e não num arquivo de teste, porque mais de um módulo precisa
+    dela — e importar fixture de outro teste faz o `pyflakes` acusar nome não
+    usado, que neste projeto é saída 1 no CI (ele não interpreta `# noqa`).
+    """
+    import core.robo as _robo
+    registro = []
+    monkeypatch.setattr(_robo.time, "sleep", lambda s: registro.append(s))
+    return registro

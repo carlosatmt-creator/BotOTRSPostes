@@ -208,14 +208,6 @@ class ConfigSemGet:
     """Objeto qualquer no lugar do ConfigManager: não tem `.get`."""
 
 
-@pytest.fixture
-def esperas(monkeypatch):
-    """Registra os `time.sleep` do `retry` em vez de dormir de verdade."""
-    registro = []
-    monkeypatch.setattr(robo_mod.time, "sleep", lambda s: registro.append(s))
-    return registro
-
-
 # --------------------------------------------------------------------------
 # _config_int — inteiro da config tolerando ausência e valor inválido
 # --------------------------------------------------------------------------

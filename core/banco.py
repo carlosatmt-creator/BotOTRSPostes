@@ -146,6 +146,32 @@ def numeros_para_verificar(somente_pendentes=True):
             numeros.add(num)
     return sorted(numeros)
 
+def numeros_sem_ticket_id():
+    """Números de chamado que ainda NÃO têm o `TicketID` interno gravado.
+
+    Existe para a consulta de status escolher o caminho por chamado: quem já
+    tem o ID pode ir pela busca CSV do OTRS, que é ~14x mais rápida (medido em
+    14/10/2026: 0,28s contra ~4s do `AgentTicketZoom`) mas **não traz o ID**;
+    quem não tem precisa da página, que é onde o `input[name="TicketID"]` está.
+
+    Hoje isto costuma devolver conjunto vazio, e é esse o ponto: a coleta pela
+    varredura vira caminho de EXCEÇÃO em vez de regra, sem deixar de existir.
+    A convenção 7 depende dela — é a única coleta que alcança chamado que já
+    existia antes de a criação passar a gravar o ID.
+
+    Cobre os dois lados do par (pai e filho) de forma independente: um pode ter
+    ID e o outro não, e nesse caso só o que falta paga a página.
+    """
+    faltando = set()
+    for reg in listar_chamados_historico():
+        for campo_num, campo_id in (("chamado_pai", "ticket_id_pai"),
+                                    ("chamado_filho", "ticket_id_filho")):
+            num = (reg.get(campo_num) or "").strip()
+            if num and not (reg.get(campo_id) or "").strip():
+                faltando.add(num)
+    return faltando
+
+
 # --- REGISTRO DAS NOTIFICAÇÕES DE WHATSAPP ---
 # Até a v1.26.0 o resultado do envio existia só no arquivo de log, que
 # rotaciona: não havia como responder "o supervisor de Patos foi avisado do

@@ -5,6 +5,21 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.54.0] — 2026-10-14 — a consulta de status deixou de abrir uma tela por chamado
+
+Medido em produção, nos 18 chamados abertos: **0,28s por chamado** pela busca do OTRS contra **~4s** abrindo o `AgentTicketZoom`. A rodada inteira cai de ~82s para ~15s, e o custo por chamado a mais cai de 4s para 0,28s — com 50 abertos seriam 24s em vez de 210s.
+
+### Alterado
+
+- **A consulta de status usa o `AgentTicketSearch` com `ResultForm=CSV`** para ler o estado, em vez de carregar a tela de cada chamado. A sessão continua nascendo do Selenium (o Znuny só a cria pelo formulário de login); o que mudou é o que se faz depois dela.
+- **Híbrido, não substituição.** O CSV não traz o `TicketID`, e a convenção 7 diz que a coleta dele na varredura é a espinha dorsal — é a única que alcança chamado que já existia. Então quem ainda não tem ID continua abrindo a tela. Em 14/10 esse conjunto estava vazio (26 IDs gravados, zero faltando): a coleta virou caminho de exceção sem deixar de existir.
+- **O padrão é o comportamento antigo.** `consultar_status_chamados()` sem `precisam_ticket_id` manda todos para a tela. Quem esquecer de passar o conjunto fica lento, nunca silenciosamente sem colher ID — lento é visível, parar de colher não seria.
+
+### Notas
+
+- **Uma hipótese morreu medindo**: trocar o `pageLoadStrategy` para `eager` não muda nada. Em duas execuções o efeito trocou de sinal (11% melhor, depois 11% pior) e a variação do mesmo `normal` entre rodadas foi maior que a diferença entre estratégias. O gargalo não é o navegador pintando — é o OTRS montando a tela do chamado, e a busca não monta tela nenhuma.
+- Troca-se a dependência da classe CSS `StateID-` pela do cabeçalho `"Estado"` do CSV, que vem no idioma do agente. Não é mais frágil, é frágil em outro lugar — e quando a coluna não aparece, o código **não adivinha por posição**: cai na tela e avisa no log, porque ler a coluna errada gravaria estado errado no histórico.
+
 ## [1.53.1] — 2026-10-10 — três defeitos do próprio deploy da v1.53.0
 
 Todos descobertos **deployando**, não revisando. A v1.53.0 entrou em produção e funciona; estes são os tropeços do caminho, corrigidos.

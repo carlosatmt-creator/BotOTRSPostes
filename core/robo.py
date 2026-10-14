@@ -1,5 +1,7 @@
 """O robô Selenium que dirige a interface web do OTRS."""
 import base64
+import csv
+import io
 import logging
 import mimetypes
 import os
@@ -18,6 +20,7 @@ from selenium.webdriver.support.ui import WebDriverWait
 from selenium.common.exceptions import (NoSuchElementException,
                                         StaleElementReferenceException,
                                         TimeoutException)
+import requests
 from webdriver_manager.chrome import ChromeDriverManager
 
 from core.arquivos import eh_imagem
@@ -772,7 +775,79 @@ class OTRSRobot:
         logger.warning("⚠️ TicketID não encontrado na tela do chamado.")
         return None
 
-    def consultar_status_chamados(self, numeros, ao_progredir=None):
+
+    # Cabeçalho da coluna de estado no CSV do `AgentTicketSearch`. Vem no IDIOMA
+    # do agente, e é a dependência que esta rota troca pela classe CSS
+    # `StateID-` da tela. Nenhuma das duas é contrato: as duas são a interface
+    # web. A diferença é que um nome de coluna muda quando alguém troca o
+    # idioma do usuário do robô, o que é raro e visível, enquanto a classe de
+    # um selo muda num upgrade de tema, que é frequente e silencioso.
+    COLUNA_ESTADO = "estado"
+
+    def _buscar_estado_por_csv(self, http, base_index, numero):
+        """Lê o estado pela BUSCA do OTRS, em vez de abrir o chamado.
+
+        Medido em 14/10/2026 nos 18 chamados abertos de produção: 0,28s por
+        chamado, contra ~4s do `AgentTicketZoom`. O ganho não é do navegador —
+        a mesma medição mostrou que trocar o `pageLoadStrategy` não muda nada,
+        porque quem demora é o OTRS montando a tela do chamado. A busca não
+        monta tela nenhuma.
+
+        Devolve o texto do estado, ou None se qualquer coisa não bater — e
+        None faz quem chama cair no `AgentTicketZoom`. É de propósito que o
+        fracasso aqui seja silencioso e barato: esta rota é otimização, e
+        otimização que derruba a consulta não vale o que economiza.
+        """
+        try:
+            resp = http.get(base_index, params={
+                "Action": "AgentTicketSearch",
+                "Subaction": "Search",
+                "TicketNumber": numero,
+                "ResultForm": "CSV",
+            }, timeout=(5, 25))
+            if "csv" not in resp.headers.get("Content-Type", "").lower():
+                # Sessão expirada devolve a tela de login como HTML, com 200.
+                return None
+            # `;` como separador e aspas: o campo Assunto contém ponto e vírgula
+            # com frequência, então partir a linha na mão daria errado calado.
+            linhas = list(csv.reader(io.StringIO(resp.text), delimiter=";"))
+            if len(linhas) < 2:
+                return None
+            cabecalho = [(c or "").strip().lower() for c in linhas[0]]
+            if self.COLUNA_ESTADO not in cabecalho:
+                # Não adivinha por posição: se o cabeçalho não é o esperado, a
+                # planilha pode ser outra, e ler a coluna errada gravaria um
+                # estado errado no histórico — pior do que ser lento.
+                logger.warning(
+                    "Busca CSV sem coluna %r (idioma do agente mudou?); "
+                    "usando a tela do chamado.", self.COLUNA_ESTADO)
+                return None
+            valor = linhas[1][cabecalho.index(self.COLUNA_ESTADO)]
+            return (valor or "").strip() or None
+        except Exception as e:
+            logger.debug("busca CSV falhou para %s: %s", numero, type(e).__name__)
+            return None
+
+    def _sessao_http_do_navegador(self):
+        """Uma sessão `requests` que herda o cookie do login feito no Selenium.
+
+        A sessão do Znuny nasce do FORMULÁRIO de login — não há como obtê-la
+        por HTTP puro, e é por isso que o Selenium continua sendo necessário
+        mesmo com a busca CSV. O que muda é o que se faz depois dele.
+        """
+        http = requests.Session()
+        for cookie in self.driver.get_cookies():
+            http.cookies.set(cookie["name"], cookie["value"],
+                             domain=cookie.get("domain"))
+        try:
+            http.headers["User-Agent"] = self.driver.execute_script(
+                "return navigator.userAgent")
+        except Exception:
+            pass
+        return http
+
+    def consultar_status_chamados(self, numeros, ao_progredir=None,
+                                  precisam_ticket_id=None):
         """Consulta o estado atual de cada chamado no OTRS. SOMENTE LEITURA.
 
         Abre a tela de detalhes (AgentTicketZoom aceita TicketNumber na URL) e lê
@@ -784,6 +859,14 @@ class OTRSRobot:
         `ao_progredir(lidos, total)` é chamado a cada chamado consultado, para
         quem quiser mostrar andamento. Opcional e aditivo: sem ele o método se
         comporta exatamente como antes.
+
+        `precisam_ticket_id` é o conjunto de números que ainda não têm o
+        `TicketID` gravado. Só eles passam pela TELA do chamado; o resto vai
+        pela BUSCA CSV, ~14x mais rápida. **O padrão `None` manda todos para a
+        tela**, que é o comportamento anterior — e isso é deliberado: quem
+        esquecer de passar o conjunto fica lento, nunca silenciosamente sem
+        coletar ID. Lento é visível; parar de colher o ID não seria, e a
+        convenção 7 diz que essa coleta é a espinha dorsal.
 
         Enquanto está com a página aberta, colhe também o **TicketID** interno
         e o deixa em `self.ticket_ids_lidos` — de graça, sem carregar página
@@ -827,6 +910,15 @@ class OTRSRobot:
                 self.log_status("❌ Falha no login ao consultar status. Verifique as credenciais.")
                 return resultados
 
+            # Quem não está no conjunto pode ir pela busca; `None` = todos
+            # pela tela (comportamento anterior).
+            pela_tela = set(numeros) if precisam_ticket_id is None else set(precisam_ticket_id)
+            # Criada SÓ quando o primeiro chamado for de fato pela busca. Com o
+            # padrão `None` ninguém é, e aí nem se tocam os cookies do driver —
+            # o caminho antigo segue byte a byte o que era.
+            http = None
+            por_busca = 0
+
             for pos, numero in enumerate(numeros, start=1):
                 if limite_s > 0 and (time.monotonic() - comeco) > limite_s:
                     logger.warning(
@@ -848,6 +940,29 @@ class OTRSRobot:
                         ao_progredir(pos, len(numeros))
                     except Exception:
                         logger.debug("callback de progresso falhou; seguindo")
+                if numero not in pela_tela:
+                    if http is None:
+                        try:
+                            http = self._sessao_http_do_navegador()
+                        except Exception as e:
+                            # Sem sessão HTTP não há busca. Em vez de derrubar a
+                            # consulta, manda TODO mundo para a tela: fica lento
+                            # e continua correto, que é o desfecho certo quando
+                            # a otimização é que falhou.
+                            logger.warning(
+                                "Não consegui herdar a sessão para a busca CSV "
+                                "(%s); a rodada inteira vai pela tela.",
+                                type(e).__name__)
+                            pela_tela = set(numeros)
+                    estado = (self._buscar_estado_por_csv(http, base_index, numero)
+                              if http is not None else None)
+                    if estado:
+                        resultados[numero] = estado
+                        por_busca += 1
+                        logger.info(f"Status do chamado {numero}: {estado} (busca)")
+                        continue
+                    # Busca não resolveu: cai na tela, que sempre resolveu.
+
                 try:
                     self.driver.get(f"{base_index}?Action=AgentTicketZoom;TicketNumber={numero}")
                     # O estado aparece num selo com classe "StateID-<n>" na coluna lateral.
@@ -871,6 +986,9 @@ class OTRSRobot:
                     # em frente, para um chamado problemático não abortar a atualização toda.
                     logger.warning(f"⚠️ Não foi possível ler o status do chamado {numero}: {type(e).__name__}")
 
+            if por_busca:
+                logger.info("%d de %d chamado(s) resolvidos pela busca CSV "
+                            "(sem abrir a tela).", por_busca, len(numeros))
             self.log_status(f"✅ Status atualizado para {len(resultados)} de {len(numeros)} chamado(s).")
             return resultados
         except Exception as e:

@@ -57,12 +57,18 @@ class RoboConsulta:
     consultas = []
     estados = {}
     explode = False
+    # O conjunto que o executor mandou na última consulta. Guardado para que o
+    # teste possa exigir que ele SEJA passado: sem o conjunto, o robô real
+    # manda todo chamado para a tela e a consulta volta a custar ~4s cada.
+    precisaram_ticket_id = None
 
     def __init__(self, config, status_callback=None):
         pass
 
-    def consultar_status_chamados(self, numeros, ao_progredir=None):
+    def consultar_status_chamados(self, numeros, ao_progredir=None,
+                                  precisam_ticket_id=None):
         RoboConsulta.consultas.append(list(numeros))
+        RoboConsulta.precisaram_ticket_id = precisam_ticket_id
         if RoboConsulta.explode:
             raise RuntimeError("OTRS fora do ar")
         # Exercita o callback como o robô real faz: um por chamado, ANTES de
@@ -255,6 +261,35 @@ def test_so_o_que_e_classificado_como_fechado_sai_da_fila_de_verificacao(core, c
 # --------------------------------------------------------------------------
 # Quando roda
 # --------------------------------------------------------------------------
+def test_o_executor_diz_ao_robo_quem_ainda_nao_tem_ticket_id(
+        core, com_chamados, robo_consulta, executor_mod):
+    """A fiação que faz a otimização existir — e que some sem deixar rastro.
+
+    O robô só manda um chamado para a BUSCA quando sabe que ele já tem o
+    `TicketID`; sem o conjunto, o padrão é a tela, e a consulta volta a custar
+    ~4s por chamado em vez de 0,28s (medido em produção em 14/10/2026). Nada
+    quebra, nenhum teste de resultado falha, nenhum log reclama: fica só lento,
+    e lento ninguém atribui a um parâmetro que deixou de ser passado.
+
+    Por isso este teste olha o ARGUMENTO, e não o resultado. Foi a mutação que
+    cobrou: tirar `precisam_ticket_id=` da chamada do executor passava em toda
+    a suíte de status, verde do começo ao fim.
+    """
+    core.registrar_ticket_ids({"2026080100001": "77001"})  # só o pai de A tem ID
+    robo_consulta.precisaram_ticket_id = None
+
+    executor_mod._ciclo_status(config=None)
+
+    enviado = robo_consulta.precisaram_ticket_id
+    assert enviado is not None, (
+        "o executor não passou `precisam_ticket_id`: o robô manda TODO chamado "
+        "para a tela e a otimização deixa de existir, em silêncio"
+    )
+    assert "2026080100001" not in enviado, "esse já tem ID; devia ir pela busca"
+    for sem_id in ("2026080100002", "2026080100003"):
+        assert sem_id in enviado, "%s não tem ID e precisa abrir a tela" % sem_id
+
+
 def test_consulta_e_grava_o_resultado(core, com_chamados, robo_consulta, executor_mod):
     """Cada chamado recebe O SEU estado — texto cru e classificação — e a fila encolhe.
 

@@ -10,7 +10,7 @@ from core.banco import (AG_ERRO, AG_EXECUTADO, AG_PENDENTE, _finalizar_agendamen
                         _remover_anexos_agendamento, agendamentos_a_executar,
                         atualizar_status_no_historico,
                         devolver_agendamento_para_pendente, marcar_para_revisao,
-                        numeros_para_verificar,
+                        numeros_para_verificar, numeros_sem_ticket_id,
                         obter_agendamento, registrar_ticket_ids,
                         reivindicar_agendamento,
                         salvar_chamado_historico, verificacao_mais_recente,
@@ -488,8 +488,14 @@ def _ciclo_status(config, forcado=False):
         _consumir_pedido_de_status()
         robot = OTRSRobot(config)
         registrar_progresso_da_consulta(0, len(numeros))
+        # Só quem ainda não tem o ID paga a tela do chamado; o resto vai pela
+        # busca CSV. Em 14/10/2026 o conjunto estava VAZIO — todos os 26 IDs
+        # gravados —, então na prática a consulta inteira passou a ir pela
+        # busca. A coleta pela varredura não sumiu: virou exceção, que é o que
+        # a convenção 7 exige que continue existindo.
         estados = robot.consultar_status_chamados(
-            numeros, ao_progredir=registrar_progresso_da_consulta)
+            numeros, ao_progredir=registrar_progresso_da_consulta,
+            precisam_ticket_id=numeros_sem_ticket_id())
         alterados = atualizar_status_no_historico(estados)
         # Colhido de graça na mesma passada. Só preenche o que está vazio, então
         # depois que a criação passar a gravar o ID isto vira no-op — e segue
