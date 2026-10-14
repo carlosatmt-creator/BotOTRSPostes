@@ -724,6 +724,12 @@ chamado e hoje há 5 abertos. Com 20 abertos o "Atualizar agora" passaria de 40s
 para ~2min30, e aí a espera deixa de ser razoável para um clique. Não é
 problema hoje; é o número a reconferir quando a fila de abertos crescer.
 
+> **Resolvido na v1.54.0, em 14/10/2026.** A fila de abertos chegou a 22 antes
+> do previsto. A consulta deixou de abrir uma tela por chamado e passou a ler o
+> estado pela busca do OTRS: **0,27s por chamado** em vez de ~4s, rodada de
+> 15,7s em vez dos ~98s que esses 22 custariam. A espera continua serial — o
+> que mudou é quanto custa cada passo. Ver convenção 8 do `CLAUDE.md`.
+
 ##### A criação de chamado, medida às 14:17 (chamado de teste)
 
 O caminho crítico — o único que abre chamado de verdade — rodou na VPS pela
