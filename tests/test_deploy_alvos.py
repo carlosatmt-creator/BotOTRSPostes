@@ -244,3 +244,54 @@ def test_front_fora_do_ar_nao_e_acusado_de_furo_de_autenticacao():
     assert '"000"' in entre and "-z \"$PORTAO\"" in entre, (
         "entre medir o portao e acusar o furo nao ha ramo para 'nao respondeu'"
     )
+
+
+# ---------------------------------------------------------------------------
+# O retrato de produção tem de olhar a MESMA máquina que o deploy instala
+# ---------------------------------------------------------------------------
+PRODUCAO = Path(__file__).resolve().parent.parent / "scripts" / "producao.sh"
+
+
+def test_o_retrato_de_producao_aponta_para_o_mesmo_host_do_deploy():
+    """Dois arquivos com o endereço da produção é uma cópia que pode divergir.
+
+    E a divergência aqui não faz barulho: o `producao.sh` só lê, então apontar
+    para a máquina errada não quebra nada — devolve um retrato tranquilizador
+    do lugar errado, que é pior do que não ter retrato. Se um dia o host ou a
+    chave mudarem no perfil do `deploy.sh`, este teste cobra o outro arquivo na
+    mesma mudança.
+
+    A alternativa — extrair o perfil para um arquivo que os dois carregassem —
+    quebraria os testes que leem o bloco DENTRO do `deploy.sh`, e o valor deles
+    (garantir que os dois alvos declarem as mesmas variáveis) é maior que o
+    desta duplicação de duas linhas.
+    """
+    ramo_vps = _ramos()["vps"]
+    fonte = io.open(PRODUCAO, encoding="utf-8").read()
+
+    for variavel in ("VPS_HOST", "VPS_CHAVE"):
+        no_deploy = re.search(r'\$\{%s:-([^}]+)\}' % variavel, ramo_vps)
+        no_retrato = re.search(r'\$\{%s:-([^}]+)\}' % variavel, fonte)
+        assert no_deploy, "o perfil vps do deploy.sh não declara %s" % variavel
+        assert no_retrato, "o producao.sh não declara %s" % variavel
+        assert no_deploy.group(1) == no_retrato.group(1), (
+            "%s difere entre deploy.sh (%r) e producao.sh (%r)"
+            % (variavel, no_deploy.group(1), no_retrato.group(1))
+        )
+
+
+def test_o_retrato_de_producao_nao_altera_nada():
+    """É o que torna seguro rodá-lo como primeira coisa de qualquer sessão.
+
+    Um retrato que reinicia container, instala arquivo ou grava no banco deixa
+    de ser diagnóstico e vira intervenção — e a primeira coisa que se faz numa
+    sessão não pode ser uma intervenção.
+    """
+    codigo = "\n".join(
+        l for l in io.open(PRODUCAO, encoding="utf-8").read().split("\n")
+        if not l.lstrip().startswith("#")
+    )
+    for proibido in ("docker restart", "docker stop", "docker start",
+                     "docker compose", "scp ", "rm ", "> /"):
+        assert proibido not in codigo, (
+            "o producao.sh tem %r: ele é somente leitura" % proibido)
