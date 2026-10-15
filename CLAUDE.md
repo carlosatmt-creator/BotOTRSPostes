@@ -89,6 +89,41 @@ npm test --prefix web                 # suíte do front (vitest)
 npm run lint --prefix web             # eslint: nome indefinido no front
 ```
 
+### Armadilhas do ambiente (custam tempo toda vez que se esquece)
+
+Nenhuma delas aparece quando se lê o código: todas se descobrem apanhando, e
+por isso ficam aqui. As três primeiras valem para QUALQUER coisa que se rode
+neste repositório.
+
+- **O `python` do PATH é 3.15 e NÃO tem as dependências.** Use
+  `.venv/Scripts/python.exe` — inclusive para o `pytest` e o `pyflakes` dos
+  comandos acima, que estão escritos como `python` por brevidade. O sintoma é
+  `ModuleNotFoundError` em dependência que obviamente está instalada.
+- **O `pytest.ini` suprime a linha de resumo.** Confira o resultado pelo
+  **exit code**, nunca por `grep` em "passed"/"failed" — e cuidado com pipe:
+  `pytest | tail` devolve o status do `tail`, não do pytest. Em bash, o do
+  pytest é `${PIPESTATUS[0]}`.
+- **Para editar arquivo por script Python, abra com `newline=''`** na leitura
+  **e** na escrita. `core/banco.py`, `api.py` e `scripts/deploy.sh` são
+  **CRLF**; sem isso o arquivo inteiro vira CRLF ou LF de uma vez, e um diff de
+  cinco linhas aparece como quatrocentas. Já aconteceu, e o conserto foi
+  `git commit --amend` depois de converter de volta byte a byte.
+- **Crase em `git commit -m` é interpretada pelo shell.** O texto entre crases
+  vira substituição de comando e some da mensagem — ou pior, executa. Em
+  mensagem com crase (que aqui é quase toda, porque citamos nomes de arquivo e
+  de função), use `git commit -F <arquivo>` ou `-F -` com here-doc **de
+  delimitador citado** (`<<'FIM'`). O mesmo vale para qualquer texto longo
+  passado por `python -c` dentro do Bash: escreva num arquivo e rode o arquivo.
+- **`scripts/otrs-watchdog.sh` NÃO sobe pelo `deploy.sh`**, de propósito: ele
+  precisa continuar de pé enquanto o diretório da aplicação está sendo trocado.
+  Mora em `/DATA/AppData/otrs-watchdog/watchdog.sh` no ZimaOS e vai por `scp`;
+  as instruções estão no cabeçalho do próprio arquivo.
+- **Teste que roda o robô precisa da trava.** Qualquer medição ou sondagem que
+  abra Selenium contra o OTRS tem de passar por `adquirir_lock_automacao()` e
+  liberar em `finally` — senão ela pode cair em cima da consulta automática
+  (8/10/14/16/17h) e virar duas sessões do mesmo usuário no Znuny, que é o que
+  a convenção 13 existe para evitar.
+
 **A lógica testável do front mora fora dos componentes.** `web/src/historico-dados.js` tem a camada de dados da aba Histórico (carga em lotes, filtro, contagem, fatiamento de página, planilha) e é o que `historico-dados.test.js` cobre, em Node puro, sem navegador. Lógica nova que valha um teste entra num módulo assim — dentro do `.jsx` ela só se prova clicando.
 
 **O visual é Tailwind v4 + `lucide-react`, dark-only (v1.47.0).** O Tailwind entra como **plugin do Vite** e se configura no próprio CSS (`@theme` em `estilos.css`) — não há `tailwind.config.js`, e nunca use `cdn.tailwindcss.com`: ele depende de internet e não faz purge. Os primitivos compartilhados (cartão, botão, selo, aviso, tabela, campos) moram em `web/src/ui.jsx`; classe de componente novo sai de lá, não copiada de outro arquivo. **Não há mais CSS semântico**: desde a v1.48.1 a interface inteira é utilitária, e o `estilos.css` guarda só tokens, reset e dois keyframes (66 linhas). Antes de apagar classe de lá, varra os componentes — o CSS antigo estilizava FILHOS por seletor de descendente, e apagar sem conferir deixa tela sem estilo em silêncio.
@@ -201,6 +236,6 @@ As quatro vêm do caminho do **ZimaOS** e seguem valendo lá, que é o rollback.
 - **`sudo cmd1 && cmd2` roda só o `cmd1` como root.** O `cmd2` executa como o usuário comum e falha calado em pasta de root. Foi assim que o `mkdir` de `core/` não aconteceu e a produção ficou com código novo sem o núcleo. Use sempre `sudo sh -c 'cmd1 && cmd2'`.
 - **SFTP entra como o usuário comum.** Uma pasta de staging criada com `sudo` fica de root e o upload falha com *Permission denied*. Crie o staging sem `sudo` (o `/tmp` é world-writable; `$HOME` neste servidor é `/DATA`, que **não** é gravável).
 - **`docker exec ... ls /app/core/*.py` não expande o glob** — não há shell dentro do `exec`. Use `docker exec ... sh -c "..."`.
-- **Script Python solto no container precisa de `-w /app`**, senão `import core` falha por não estar no `sys.path`.
+- **Script Python solto no container precisa de `-w /app` E de `-e PYTHONPATH=/app`.** Só o `-w` **não basta**, e isso engana: o Python põe no `sys.path` o diretório do SCRIPT, não o diretório de trabalho. Com o script em `/tmp`, `import core` falha mesmo com `-w /app` correto. E para alimentar o script pelo stdin é `docker exec -i` — sem o `-i` o Python lê EOF na hora e termina **sem executar nada e sem erro**, que é o modo de falha mais caro: parece que rodou.
 
 Antes de dar como certo qualquer passo, confira o resultado: `cp` silencioso e `mkdir` que não aconteceu foram exatamente o que quebrou.
