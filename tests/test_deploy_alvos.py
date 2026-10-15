@@ -295,3 +295,89 @@ def test_o_retrato_de_producao_nao_altera_nada():
                      "docker compose", "scp ", "rm ", "> /"):
         assert proibido not in codigo, (
             "o producao.sh tem %r: ele é somente leitura" % proibido)
+
+
+# ---------------------------------------------------------------------------
+# O ZimaOS é rollback: instalá-lo com a produção viva é chamado duplicado
+# ---------------------------------------------------------------------------
+def test_o_rollback_pergunta_se_a_vps_ainda_esta_servindo():
+    """Subir os containers do ZimaOS com o executor da VPS no ar = dois executores.
+
+    Dois `historico.db` que não se enxergam fazem `reivindicar_agendamento()` e
+    `adquirir_lock_automacao()` valerem zero — as duas protegem dentro de UM
+    host. O resultado é chamado duplicado numa fila que equipe de campo
+    atende, e isso não tem desfazer.
+
+    Até 15/10/2026 o que impedia era ACIDENTE: o passo 1 abortava porque a API
+    do ZimaOS está parada. Pior, a mensagem daquele abort mandava subir os
+    containers — apontava para o gatilho.
+    """
+    assert re.search(r'if \[ "\$ALVO" = "zimaos" \] && \[ "\$IGNORAR_VPS_VIVA" = "0" \]', FONTE), (
+        "não há guarda condicionado ao alvo zimaos")
+    guarda = FONTE[FONTE.index('if [ "$ALVO" = "zimaos" ]'):]
+    guarda = guarda[:guarda.index("\n[ -f ")]
+    assert "$PAINEL_VPS/api/saude" in guarda, (
+        "o guarda não pergunta ao outro host se ele ainda está servindo")
+    assert "ha_segundos" in guarda, (
+        "o guarda não olha o SINAL do executor: container de pé não prova que "
+        "o processo está vivo")
+
+
+def test_o_guarda_libera_quando_a_vps_nao_responde():
+    """O rollback de verdade acontece com a VPS MORTA — e aí ele não pode travar.
+
+    Um guarda que recusasse sempre seria pior que nenhum: tornaria inútil o
+    caminho de volta justamente na hora em que ele é preciso. Por isso a
+    recusa é condicionada a haver sinal, e a ausência de resposta libera.
+    """
+    guarda = FONTE[FONTE.index('if [ "$ALVO" = "zimaos" ]'):]
+    guarda = guarda[:guarda.index("\n[ -f ")]
+    assert re.search(r'if \[ -n "\$SINAL" \]', guarda), (
+        "a recusa não está condicionada a HAVER sinal; sem isso a VPS morta "
+        "também seria bloqueada")
+    assert "rollback liberado" in guarda, (
+        "falta dizer que liberou — silêncio aqui parece guarda que não rodou")
+
+
+def test_a_recusa_ensina_a_sequencia_certa():
+    """Mensagem de recusa sem o caminho de saída vira obstáculo, não proteção.
+
+    Quem bate nela está no meio de um incidente. Ela tem de dizer o que fazer:
+    parar o executor da VPS primeiro, subir aqui SEM o executor, e qual é a
+    flag para quando isso já foi feito.
+    """
+    guarda = FONTE[FONTE.index('if [ "$ALVO" = "zimaos" ]'):]
+    guarda = guarda[:guarda.index("\n[ -f ")]
+    assert "docker stop otrs_executor" in guarda, "não diz como parar o da VPS"
+    assert "up -d web api" in guarda, (
+        "não diz para subir SEM o executor — e `up -d` sozinho o subiria")
+    assert "--mesmo-com-a-vps-viva" in guarda, "não oferece o override"
+
+
+def test_o_passo_1_nao_manda_mais_subir_o_executor():
+    """A mensagem do abort do passo 1 apontava para o gatilho.
+
+    Ela dizia "se o alvo está parado, suba antes: ... up -d", e `up -d` sem
+    serviço nomeado sobe TUDO, inclusive o executor. Num rollback com a VPS
+    viva, seguir essa instrução é exatamente o chamado duplicado.
+    """
+    trecho = FONTE[FONTE.index('[ -n "$VERSAO_ANTES" ]'):]
+    trecho = trecho[:trecho.index("\n[ \"$HISTORICO_ANTES\"")]
+    assert "up -d web api" in trecho, (
+        "o passo 1 ainda manda subir tudo; tem de nomear web e api")
+    assert not re.search(r'up -d"\s*$', trecho, re.M), (
+        "sobrou um `up -d` sem serviço nomeado na mensagem do passo 1")
+
+
+def test_o_endereco_da_vps_nao_e_duplicado():
+    """Uma cópia do endereço para o perfil e outra para o guarda divergiriam.
+
+    E a do guarda divergindo é a pior: ele passaria a perguntar a um lugar que
+    não responde e liberaria SEMPRE — um guarda que parece existir e não
+    protege nada.
+    """
+    assert re.search(r'^PAINEL_VPS="https://', FONTE, re.M), (
+        "PAINEL_VPS não é constante fora do case")
+    assert FONTE.count("https://bototrs.mapfiber.com.br") == 1, (
+        "o endereço da VPS aparece mais de uma vez; ele tem de sair de "
+        "PAINEL_VPS nos dois usos")

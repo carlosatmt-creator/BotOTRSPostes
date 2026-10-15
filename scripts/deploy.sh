@@ -44,15 +44,27 @@ RAIZ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 DRY_RUN=0
 ALVO="vps"
+# Ver o guarda do passo 0. Existe para o caso em que a VPS está viva E a volta
+# para o ZimaOS é deliberada -- mas aí o executor de lá tem de ser parado
+# ANTES, e a flag é o lugar onde se declara que isso foi feito.
+IGNORAR_VPS_VIVA=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=1 ;;
+    --mesmo-com-a-vps-viva) IGNORAR_VPS_VIVA=1 ;;
     --alvo)    ALVO="${2:-}"; shift ;;
     --alvo=*)  ALVO="${1#--alvo=}" ;;
-    *) printf 'uso: %s [--dry-run] [--alvo vps|zimaos]\n' "$0" >&2; exit 2 ;;
+    *) printf 'uso: %s [--dry-run] [--alvo vps|zimaos] [--mesmo-com-a-vps-viva]\n' "$0" >&2; exit 2 ;;
   esac
   shift
 done
+
+# O painel da VPS, fora do `case` de propósito: o perfil `vps` o usa como
+# destino, e o guarda do perfil `zimaos` o usa como PERGUNTA ("ela ainda está
+# servindo?"). Duas cópias do mesmo endereço divergiriam, e a do guarda
+# divergindo em silêncio é a pior: ele passaria a perguntar a um lugar que não
+# responde e liberaria sempre.
+PAINEL_VPS="https://bototrs.mapfiber.com.br"
 
 # ---------------------------------------------------------- perfil do alvo
 #
@@ -89,7 +101,7 @@ case "$ALVO" in
     # A VPS entra pelo tunel Cloudflare: o 127.0.0.1:4500 dela NAO e
     # alcancavel de fora, e o passo 7 e justamente o do humano abrindo a
     # tela. Mandar o endereco interno seria mandar verificar nada.
-    URL_PAINEL="https://bototrs.mapfiber.com.br"
+    URL_PAINEL="$PAINEL_VPS"
     BUILD_DICA="     cd $REMOTO && docker build -t IMAGEM ."
     ;;
   zimaos)
@@ -163,6 +175,46 @@ raiz_remota() {
 # ---------------------------------------------------------------- 0. checagens
 azul "0. Antes de tocar em qualquer coisa ($ALVO: $SERVIDOR)"
 
+# ---------------------------------------------------------------------------
+# O ZimaOS é ROLLBACK, e rollback instalado com a produção viva é chamado
+# duplicado.
+# ---------------------------------------------------------------------------
+# Subir os containers de lá com o executor da VPS no ar põe DOIS executores no
+# mundo, cada um com um `historico.db` que não enxerga o do outro:
+# `reivindicar_agendamento()` e `adquirir_lock_automacao()` protegem dentro de
+# UM host. Duas instâncias vivas significam dois chamados iguais numa fila que
+# equipe de campo atende, e isso não tem desfazer.
+#
+# Até 15/10/2026 o que impedia isso era ACIDENTE, não desenho: o passo 1
+# abortava porque a API do ZimaOS está parada. E a mensagem daquele abort
+# manda subir os containers -- ou seja, apontava para o gatilho. É a mesma
+# forma do watchdog que religou a Evolution: instrução correta antes do corte,
+# perigosa depois dele.
+#
+# O guarda pergunta ao OUTRO host, e só recusa quando ele está
+# COMPROVADAMENTE vivo. No rollback de verdade a VPS está morta -- e aí o
+# guarda libera, porque é exatamente para esse caso que o ZimaOS existe.
+if [ "$ALVO" = "zimaos" ] && [ "$IGNORAR_VPS_VIVA" = "0" ]; then
+  SINAL="$(curl -s --max-time 20 "$PAINEL_VPS/api/saude" 2>/dev/null \
+           | grep -o '"ha_segundos":[0-9]*' | head -1 | cut -d: -f2 || true)"
+  if [ -n "$SINAL" ]; then
+    morrer "a VPS AINDA ESTÁ SERVINDO: o executor dela deu sinal há ${SINAL}s.
+   Instalar o rollback agora e subir os containers daqui poria um SEGUNDO
+   executor no ar — dois bancos que não se enxergam, e chamado DUPLICADO numa
+   fila que equipe de campo atende.
+
+   Para rolar de volta de verdade, PARE o executor da VPS primeiro:
+     ssh -i <chave> ubuntu@<vps> 'docker stop otrs_executor'
+
+   E ao subir aqui, suba SEM o executor enquanto confere:
+     $COMPOSE_BIN -f $REMOTO/docker-compose.yml up -d web api
+
+   Se o executor da VPS já está parado e você sabe o que está fazendo:
+     $0 --alvo zimaos --mesmo-com-a-vps-viva"
+  fi
+  ok "a VPS não respondeu / executor sem sinal — rollback liberado"
+fi
+
 [ -f "$RAIZ/VERSION" ] || morrer "não achei o arquivo VERSION"
 [ -f "$RAIZ/web/dist/index.html" ] || morrer "web/dist não existe — rode: npm run build --prefix web"
 
@@ -218,7 +270,9 @@ HISTORICO_ANTES="$(remoto "curl -s \"$URL_API/historico?limite=500\"" | grep -o 
 AGENDAMENTOS_ANTES="$(remoto "curl -s \"$URL_API/agendamentos\"" | grep -o '"id":' | wc -l | tr -d ' ' || true)"
 FILA="$(remoto "curl -s \"$URL_API/execucoes\"" || true)"
 [ -n "$VERSAO_ANTES" ] || morrer "a API em $SERVIDOR não respondeu em $URL_API.
-   Se o alvo está parado, suba antes: $COMPOSE_BIN -f $REMOTO/docker-compose.yml up -d"
+   Se o alvo está parado, suba SÓ o front e a API — nunca o executor, que é o
+   que abre chamado e não pode existir em dois lugares ao mesmo tempo:
+     $COMPOSE_BIN -f $REMOTO/docker-compose.yml up -d web api"
 [ "$HISTORICO_ANTES" -gt 0 ] || morrer "o histórico veio com 0 registros — a API em $SERVIDOR não respondeu direito"
 
 ok "versão $VERSAO_ANTES · histórico $HISTORICO_ANTES · agendamentos $AGENDAMENTOS_ANTES · fila $FILA"
