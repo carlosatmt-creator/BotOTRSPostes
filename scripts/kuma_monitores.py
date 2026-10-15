@@ -31,6 +31,7 @@ a mesma pegadinha que já está documentada para o monitor do OTRS.
 """
 
 import getpass
+import secrets
 import json
 import os
 import sys
@@ -59,11 +60,33 @@ MONITORES = [
      "hostname": "10.10.10.10", "port": 5432},
     {"name": "Notificacao KMZ", "type": "http",
      "url": "http://10.10.10.10:8502"},
-    # TCP, e não HTTP: o Evolution devolve 404 em toda rota, então "404 é
-    # saudável" seria semântica torta. O que importa aqui é morto vs vivo, e a
-    # porta responde exatamente isso.
-    {"name": "Evolution GO (WhatsApp)", "type": "port",
-     "hostname": "10.10.10.10", "port": 4100},
+    # A EVOLUTION SAIU DAQUI em 11/10/2026: o canal de WhatsApp migrou para a
+    # VPS (Fase 5 de `docs/migracao-vps.md`) e os containers dela estão
+    # parados neste box. Recriar o monitor apontando para a 4100 daqui seria
+    # repetir, pela terceira vez, o defeito do monitor #4 e do #10 — um
+    # monitor vermelho para sempre, com Telegram anexado, ensinando a equipe a
+    # ignorar o canal que avisaria de uma falha real. Quem vigia o aviso hoje
+    # é o próprio OTRS: "chamado criado sem avisar ninguém" é uma das seis
+    # causas de 503 em `core/saude.py`, e ela mede se o aviso SAIU, não se uma
+    # porta está aberta.
+
+    # A CÓPIA DE BACKUP FORA DO SITE — o único ponto de perda silenciosa que
+    # sobrava. O `/api/saude` mede a idade do backup LOCAL da VPS (o
+    # `ultimo-backup.json` que o container `otrs_backup` escreve em `logs/`);
+    # a cópia puxada para o HDD-Storage tem o seu próprio marcador e ninguém o
+    # lia. Se o ZimaOS cair ou o `rsync` quebrar, a cópia fora do site para em
+    # silêncio e a descoberta acontece no dia em que ela for necessária.
+    #
+    # É `push` e não `http` porque o que se quer saber não é se um serviço
+    # responde: é se o PULL ACONTECEU e passou no `integrity_check`. Só o
+    # `pull_backup_vps.sh` sabe disso, e por isso é ele quem avisa. Sem ping
+    # dentro do intervalo, o Kuma acusa — detecção por AUSÊNCIA, que é a forma
+    # certa para trabalho periódico.
+    #
+    # 30h, o mesmo teto de `BACKUP_MAX_H` em `core/saude.py`: o ciclo é de 24h
+    # e a folga cobre uma rodada que atrase sem ser falha.
+    {"name": "Backup da VPS (copia fora do site)", "type": "push",
+     "interval": 108000},
 ]
 
 
@@ -181,6 +204,18 @@ def montar(molde, desejado):
         novo["url"] = desejado["url"]
         novo["hostname"] = None
         novo["port"] = None
+    elif desejado["type"] == "push":
+        # O monitor push não tem alvo: quem bate é o trabalho, não o Kuma.
+        # O `pushToken` é o segredo da URL que o script vai chamar — ele
+        # NUNCA é impresso, só gravado no arquivo pedido por `--push-url-para`.
+        novo["url"] = "https://"
+        novo["hostname"] = None
+        novo["port"] = None
+        novo["pushToken"] = desejado["pushToken"]
+        novo["interval"] = desejado["interval"]
+        # Sem retries: a ausência de ping já é o sinal, e `maxretries` aqui só
+        # atrasaria o aviso em mais um intervalo inteiro — 30h a mais.
+        novo["maxretries"] = 0
     else:
         novo["hostname"] = desejado["hostname"]
         novo["port"] = desejado["port"]
@@ -189,8 +224,44 @@ def montar(molde, desejado):
     return novo
 
 
+def push_url_para(argv):
+    """Onde gravar a URL de push, se algum monitor `push` for criado.
+
+    A URL carrega o token, que é segredo: ela NUNCA é impressa na tela nem
+    passada em argumento de outro comando. Vai para um arquivo, com permissão
+    restrita, e de lá o operador a instala no servidor.
+    """
+    if "--push-url-para" not in argv:
+        return None
+    i = argv.index("--push-url-para")
+    if i + 1 >= len(argv):
+        sys.exit("--push-url-para exige um caminho de arquivo")
+    return argv[i + 1]
+
+
+def descrever(d):
+    """O alvo de um monitor, para o plano. Push não tem alvo: quem bate é ele."""
+    if d["type"] == "push":
+        return "(o trabalho avisa; sem ping em %dh o Kuma acusa)" % (d["interval"] // 3600)
+    return d.get("url") or "%s:%s" % (d.get("hostname"), d.get("port"))
+
+
 def main(argv):
     aplicar = "--aplicar" in argv
+    arquivo_push = push_url_para(argv)
+
+    # O token nasce aqui, e só aqui. Gerado por `secrets`, não por `random`:
+    # é credencial, ainda que de baixo valor (ela só permite dizer "estou
+    # vivo"). Sem destino declarado para gravá-la, nem começa — criar o
+    # monitor e perder a URL deixaria um monitor que nunca recebe ping e
+    # alarma para sempre, que é o oposto do que se quer.
+    pushes = [d for d in MONITORES if d["type"] == "push"]
+    if pushes:
+        if aplicar and not arquivo_push:
+            sys.exit("há monitor `push` a criar e nenhum --push-url-para <arquivo>:\n"
+                     "  a URL carrega o token e não pode ser impressa na tela.")
+        for d in pushes:
+            d.setdefault("pushToken", secrets.token_urlsafe(16))
     usuario = os.getenv("KUMA_USUARIO") or input("usuário do Kuma: ").strip()
     # Senha NUNCA como argumento: aparece no histórico do shell e no `ps`.
     senha = os.getenv("KUMA_SENHA") or getpass.getpass("senha do Kuma: ")
@@ -211,8 +282,7 @@ def main(argv):
 
         print(f"\n{len(faltando)} monitor(es) a criar:")
         for d in faltando:
-            alvo = d.get("url") or f"{d.get('hostname')}:{d.get('port')}"
-            print(f"  + {d['name']:<26} {d['type']:<5} {alvo}")
+            print(f"  + {d['name']:<34} {d['type']:<5} {descrever(d)}")
 
         if not aplicar:
             print("\n(nada foi gravado — rode com --aplicar para criar)")
@@ -231,6 +301,32 @@ def main(argv):
         if sumidos:
             raise SystemExit(f"criei mas não encontrei depois: {sumidos}")
         print(f"\nconferido: os {len(MONITORES)} monitores estão no Kuma.")
+
+    # SÓ AGORA a URL é gravada, depois de o monitor existir de verdade.
+    # Gravar antes deixaria no disco a URL de um monitor que pode não ter
+    # sido criado -- e o operador instalaria um ping que cai no vazio, sem
+    # erro nenhum: o Kuma responde 404 e o `curl` do puxador segue em
+    # frente, porque ele é best-effort de propósito. O alerta pareceria
+    # montado e nunca dispararia, que é a pior forma de monitor existir.
+    criados_push = [d for d in faltando if d['type'] == 'push']
+    if criados_push and arquivo_push:
+        linhas = [
+            "# URL de push do Uptime Kuma -- CONTEM TOKEN, trate como segredo.",
+            "# Instale no ZimaOS em:",
+            "#   /media/HDD-Storage/backups/otrs-bot-vps/.kuma-push-url  (chmod 600)",
+            "# Dali o pull_backup_vps.sh avisa a cada copia VERIFICADA.",
+        ]
+        for d in criados_push:
+            linhas.append("%s/api/push/%s" % (URL_KUMA.rstrip("/"), d["pushToken"]))
+        with open(arquivo_push, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("\n".join(linhas) + "\n")
+        try:
+            os.chmod(arquivo_push, 0o600)
+        except Exception:
+            pass
+        print("\nURL de push gravada em %s (NAO foi impressa aqui)." % arquivo_push)
+        print("Instale no servidor e confira que o monitor sai do vermelho na")
+        print("proxima rodada -- monitor push nasce DOWN, e isso e normal.")
     return 0
 
 

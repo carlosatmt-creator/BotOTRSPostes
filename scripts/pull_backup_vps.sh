@@ -91,6 +91,42 @@ sys.exit(1 if ruins else 0)
 "
 }
 
+# O AVISO DE VIDA, e ele atesta UMA coisa só: que uma cópia chegou e passou
+# no `integrity_check`. Por isso é chamado no desfecho 0 e em nenhum outro --
+# avisar depois de um rsync que copiou lixo seria pior que não avisar, porque
+# transformaria o monitor num carimbo de qualidade que ele não tem.
+#
+# É detecção por AUSÊNCIA: o Kuma não pergunta nada: ele espera. Sem ping
+# dentro de 30h (o mesmo teto de `BACKUP_MAX_H` em `core/saude.py`, ciclo de
+# 24h mais folga), ele acusa. É a forma certa para trabalho periódico, porque
+# cobre o caso que um check de porta não cobre -- o container vivo e o rsync
+# parado.
+#
+# Por que este arquivo e não a saúde da VPS: o `/api/saude` lê o marcador que
+# o container `otrs_backup` escreve em `logs/`, ou seja, a cópia LOCAL da VPS.
+# A cópia fora do site tem o seu próprio marcador, neste disco, e ninguém o
+# lia. Era o único ponto de perda silenciosa que sobrava: o ZimaOS cair ou o
+# rsync quebrar não acusava em lugar nenhum, e a descoberta viria no dia em
+# que o backup fosse preciso.
+#
+# BEST-EFFORT, como o WhatsApp: a URL ausente, o Kuma fora do ar ou um 404 não
+# podem derrubar o backup. Backup feito e não avisado é muito melhor que
+# backup não feito -- e o inverso do `|| true` aqui seria trocar o dado pelo
+# aviso sobre o dado.
+PUSH_URL_ARQ="${OTRS_PUSH_URL_ARQ:-/backups-vps/.kuma-push-url}"
+
+avisar_kuma() {
+  [ -r "$PUSH_URL_ARQ" ] || return 0
+  URL="$(grep -m1 '^https\?://' "$PUSH_URL_ARQ" 2>/dev/null || true)"
+  [ -n "$URL" ] || return 0
+  if curl -fsS --max-time 15 -o /dev/null "$URL" 2>/dev/null; then
+    log "Kuma avisado: copia verificada"
+  else
+    # A URL NUNCA entra no log: ela carrega o token.
+    log "nao consegui avisar o Kuma (backup esta feito e conferido assim mesmo)"
+  fi
+}
+
 rodada() {
   if puxar; then
     log "rsync ok"
@@ -105,7 +141,7 @@ rodada() {
   SAIDA="$(conferir 2>&1)"; CODIGO=$?
   echo "$SAIDA" | sed 's/^/    /'
   case "$CODIGO" in
-    0) log "copia conferida: integridade ok" ;;
+    0) log "copia conferida: integridade ok"; avisar_kuma ;;
     1) # Nao apaga nada: backup suspeito vale mais que nenhum, e apagar o bom
        # para dar lugar ao ruim e o pior desfecho -- mesma regra do
        # `backup_historico.py`.
