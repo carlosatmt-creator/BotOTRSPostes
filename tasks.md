@@ -1,5 +1,65 @@
 # TASKS — BotOTRSPostes
 
+
+## ⏳ Pendente — precisa de senha que o agente não deve manusear (15/10/2026)
+
+As duas são o **mesmo** trabalho pela metade: o alerta da cópia de backup fora
+do site está no repositório (v1.54.0+, commit `f83ac4b`) e **não está em
+operação**. Enquanto isso, o único ponto de perda silenciosa do sistema segue
+aberto: se o ZimaOS cair ou o `rsync` quebrar, a cópia fora do site para e
+nada avisa — o `/api/saude` mede a idade do backup **local** da VPS, não o
+dela.
+
+- [ ] **Instalar o `pull_backup_vps.sh` no ZimaOS.** O `deploy.sh` aponta para
+  a VPS e **não alcança mais** esse arquivo — ele vive em
+  `/DATA/AppData/otrs-bot/scripts/` e o diretório é de root. Mesma situação do
+  `otrs-watchdog.sh`. Em 15/10 o instalado ainda era o md5 `541b6056` contra
+  `a5308ce2` do repositório.
+
+  ```bash
+  scp -i ~/.ssh/zimaos_actual scripts/pull_backup_vps.sh carlos@10.10.10.10:/tmp/pull.sh
+  ssh -i ~/.ssh/zimaos_actual -t carlos@10.10.10.10 \
+    "sudo cp /tmp/pull.sh /DATA/AppData/otrs-bot/scripts/pull_backup_vps.sh \
+     && rm -f /tmp/pull.sh && sudo docker restart otrs_backup_vps"
+  ```
+
+- [ ] **Criar o monitor push no Kuma do ZimaOS** e instalar a URL. Ele pergunta
+  usuário e senha (`getpass`), e grava a URL em arquivo porque ela carrega o
+  token — o script se recusa a criar o monitor sem destino declarado, para não
+  deixar um monitor que nunca recebe ping e alarma para sempre.
+
+  ```bash
+  .venv/Scripts/python.exe scripts/kuma_monitores.py --aplicar \
+    --push-url-para <arquivo-fora-do-repositorio>
+  ```
+
+  Depois copiar o conteúdo para
+  `/media/HDD-Storage/backups/otrs-bot-vps/.kuma-push-url` com `chmod 600`.
+  **Monitor push nasce VERMELHO** e só fica verde no pull seguinte (~13:57) —
+  isso é normal, não é falha.
+
+- [ ] **Template do Telegram no Kuma da VPS** (`scripts/kuma_template.py`),
+  parado desde 11/10 por falta da senha daquele Kuma. Sem ele, um 503 chega
+  como *"Request failed with status code 503"* e as seis causas ficam no corpo
+  da resposta, que o Kuma não repassa. A senha do Kuma da VPS não é a do
+  ZimaOS, e os dois têm o mesmo usuário (`carlos`) — foi o que confundiu na
+  primeira tentativa. O reset nativo existe:
+  `docker exec -it uptime-kuma npm run reset-password`.
+
+## ⏳ Pendente — sem bloqueio, só não é urgente
+
+- [ ] **Observador externo da VPS.** Quem a vigia roda NA VPS: se a máquina
+  morrer, o vigia morre junto e ninguém avisa. O mais barato não é remontar
+  monitor no ZimaOS, é um check de terceiro (UptimeRobot, Healthchecks.io)
+  batendo em `https://bototrs.mapfiber.com.br/api/saude` — fica fora dos dois
+  servidores e não depende de nenhum.
+- [ ] **Monitor próprio para a Evolution na VPS.** Hoje quem detecta falha de
+  aviso é o `/api/saude` ("chamado criado sem avisar ninguém"), que mede se o
+  aviso SAIU — melhor que um check de porta, mas um complemento não faria mal.
+- [ ] **`/DATA` do ZimaOS em 85%** (72 GB livres, estável em três dias). O
+  alarme de saúde dispara em 90%, e é onde os backups caem. Número para
+  reconferir no mês que vem, não ação de hoje.
+
 ## ✅ Concluídas
 
 ### Segurança e estabilidade (v1.1.0)
