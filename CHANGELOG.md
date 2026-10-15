@@ -5,6 +5,25 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.55.0] — 2026-10-15 — retentativa não abre mais o segundo chamado
+
+Fecha uma janela estreita e cara: se o Selenium estoura **entre** submeter o chamado pai e ler o número dele, o chamado existe no OTRS e o banco não sabe. O agendamento vira `AG_ERRO` com `chamado_pai` vazio — e `reabrir_agendamento()` libera, porque o guarda dele é exatamente "não tem `chamado_pai`". Reabrir ali abria o **segundo** chamado, numa fila que equipe de campo atende.
+
+### Adicionado
+
+- **Guarda de duplicata antes de preencher qualquer coisa.** Logo após o login, numa retentativa, o robô procura no OTRS por chamado cujo **título** seja o assunto do agendamento. Medido em produção: `Title` exato custa **1,2s** e título inexistente devolve zero linhas em 0,8s — o negativo funciona, que é o que importa num guarda. (`Fulltext` também acha, mas leva 17s e varre chamado de terceiros.)
+- O assunto discrimina bem porque carrega o número da NS (`NS 1256896451 - Troca de Postes 16/10/2026 - Belo Horizonte`): dois agendamentos legítimos não compartilham NS.
+
+### Decisões que valem mais que o código
+
+- **Em caso de dúvida o sistema NÃO decide.** Achando chamado, ele nem abre o segundo nem atribui o encontrado: vira `AG_ERRO` com os números na mensagem, entra em `agendamentos_com_erro` (503 no `/api/saude`) e dispara WhatsApp como qualquer falha. Atribuir sozinho seria pior que duplicar — um homônimo legítimo faria o sistema deixar de abrir um chamado necessário, **em silêncio**.
+- **Só em retentativa** (`tentativas > 0`). Na primeira execução não há o que duplicar, e cobrar 1,2s em todo chamado seria pagar sempre por um risco que só nasce depois de uma falha. O sinal é o contador e não o status: um agendamento reaberto volta a `pendente`, então o status já não lembra que ele rodou.
+- **Não conseguir perguntar não é "não existe"**, e também não bloqueia. Erro de rede tratado como ausência viraria autorização para duplicar; tratado como presença pararia toda retentativa por causa de uma consulta auxiliar. Segue registrando alto.
+
+### Interno
+
+- `_conferir_duplicata()` nasceu **fora** do `executar()` de 300 linhas. Inline, ele era inalcançável por teste: todo teste do fluxo usa dublê do robô inteiro, e quebrar a decisão passava verde. A mutação mostrou isso — decisão que não se consegue exercitar sozinha é decisão sem rede.
+
 ## [1.54.0] — 2026-10-14 — a consulta de status deixou de abrir uma tela por chamado
 
 Medido em produção, nos 18 chamados abertos: **0,28s por chamado** pela busca do OTRS contra **~4s** abrindo o `AgentTicketZoom`. A rodada inteira cai de ~82s para ~15s, e o custo por chamado a mais cai de 4s para 0,28s — com 50 abertos seriam 24s em vez de 210s.

@@ -17,7 +17,7 @@ from core.banco import (AG_ERRO, AG_EXECUTADO, AG_PENDENTE, _finalizar_agendamen
                         destravar_execucoes_interrompidas)
 from core.cidades import recarregar_cidades_se_mudou
 from core.config import LOG_DIR, agora_br
-from core.robo import OTRSRobot
+from core.robo import ChamadoJaExiste, OTRSRobot
 from core.saude import (alertar_chamados_sem_aviso,
                         alertar_execucoes_que_falharam, alertar_se_preciso,
                         registrar_heartbeat)
@@ -153,7 +153,16 @@ def executar_agendamento(config, ag, status_cb=None):
     chamado_filho = None
     try:
         robot = OTRSRobot(config, status_callback=avisar)
-        sucesso, chamado_pai, chamado_filho = robot.executar(dados)
+        # O guarda de duplicata só liga em RETENTATIVA. Na primeira vez não
+        # há o que duplicar, e cobrar a busca sempre seria pagar 1,2s em
+        # todo chamado por um risco que só nasce depois de uma falha.
+        #
+        # `tentativas > 0` é o sinal certo e não `status == AG_ERRO`: um
+        # agendamento reaberto pela tela volta a `pendente`, então o status
+        # já não lembra que ele rodou. O contador lembra.
+        ja_tentou = int(ag.get('tentativas') or 0) > 0
+        sucesso, chamado_pai, chamado_filho = robot.executar(
+            dados, conferir_duplicata=ja_tentou)
 
         # Colhido durante a criação. Depois de `salvar_chamado_historico`, que é
         # quem cria a linha que este UPDATE procura — e nas DUAS saídas que
@@ -185,6 +194,22 @@ def executar_agendamento(config, ag, status_cb=None):
             _finalizar_agendamento(ag["id"], AG_ERRO, erro="A automação falhou (ver log)")
             avisar("❌ A automação falhou.")
         return sucesso, chamado_pai, chamado_filho
+    except ChamadoJaExiste as e:
+        # O robo achou chamado com este assunto ANTES de preencher nada.
+        # Ninguem decide sozinho aqui: nem abre o segundo, nem atribui o
+        # encontrado. Atribuir seria pior -- um homonimo legitimo faria o
+        # sistema deixar de abrir um chamado necessario, em silencio.
+        #
+        # Vira AG_ERRO com os numeros na mensagem, entao entra em
+        # `agendamentos_com_erro` (503 no /api/saude) e dispara WhatsApp
+        # como qualquer falha: alguem olha e decide em minutos.
+        numeros = ', '.join(e.numeros)
+        logger.warning("[agendamento #%s] ja existe chamado com este assunto: %s", ag["id"], numeros)
+        _encerrar_como_erro(ag["id"],
+                            "Ja existe chamado com este assunto no OTRS "
+                            "(%s). Confira antes de abrir outro." % numeros)
+        avisar("🛑 Ja existe chamado com este assunto: %s" % numeros)
+        return False, None, None
     except Exception as e:
         logger.exception(f"[agendamento #{ag['id']}] erro inesperado")
         _encerrar_como_erro(ag["id"], f"{type(e).__name__}: {e}", chamado_pai, chamado_filho)

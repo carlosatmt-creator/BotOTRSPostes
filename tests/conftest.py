@@ -160,14 +160,26 @@ class RoboDuble:
     chamadas = []
     lentidao = 0.0
     desfecho = None
+    # O valor de `conferir_duplicata` da última chamada, para o teste poder
+    # EXIGIR que o executor o passe. Guardar sem exigir já aconteceu aqui
+    # (v1.54.0, com `precisam_ticket_id`) e a mutação cobrou: o parâmetro podia
+    # sumir da chamada sem nenhum teste reclamar.
+    conferiu_duplicata = None
+    # Quando setado, `executar` levanta ChamadoJaExiste com estes números —
+    # é como se exercita o ramo sem subir navegador nenhum.
+    ja_existe = None
 
     def __init__(self, config, status_callback=None):
         self.status_callback = status_callback
 
-    def executar(self, dados):
+    def executar(self, dados, conferir_duplicata=False):
         RoboDuble.chamadas.append(dados.get("cidade"))
+        RoboDuble.conferiu_duplicata = conferir_duplicata
         if RoboDuble.lentidao:
             time.sleep(RoboDuble.lentidao)
+        if RoboDuble.ja_existe:
+            from core.robo import ChamadoJaExiste
+            raise ChamadoJaExiste(RoboDuble.ja_existe)
         if RoboDuble.desfecho is not None:
             return RoboDuble.desfecho
         n = len(RoboDuble.chamadas)
@@ -193,6 +205,8 @@ def robo(executor_mod, monkeypatch):
     RoboDuble.chamadas = []
     RoboDuble.lentidao = 0.0
     RoboDuble.desfecho = None
+    RoboDuble.conferiu_duplicata = None
+    RoboDuble.ja_existe = None
     monkeypatch.setattr(executor_mod, "OTRSRobot", RoboDuble)
     monkeypatch.setattr(executor_mod, "salvar_chamado_historico", lambda *a, **k: None)
     monkeypatch.setattr(executor_mod, "notificar_supervisor_whatsapp", lambda *a, **k: None)

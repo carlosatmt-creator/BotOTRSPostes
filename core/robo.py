@@ -23,6 +23,20 @@ from selenium.common.exceptions import (NoSuchElementException,
 import requests
 from webdriver_manager.chrome import ChromeDriverManager
 
+
+class ChamadoJaExiste(Exception):
+    """O OTRS já tem chamado com este assunto, e não fomos nós que soubemos.
+
+    Levantada ANTES de preencher qualquer formulário. O núcleo não decide o
+    que fazer com isso — quem traduz em status e mensagem é o executor, como
+    manda a separação (`CidadesIndisponiveis` segue a mesma forma).
+    """
+
+    def __init__(self, numeros):
+        self.numeros = list(numeros)
+        super().__init__("chamado(s) com este assunto ja existem: %s"
+                         % ", ".join(self.numeros))
+
 from core.arquivos import eh_imagem
 from core.tipos_servico import (TIPO_MUTIRAO, TIPO_NOTIFICACAO,
                                 TIPO_TROCA_POSTES, normalizar_tipo)
@@ -784,6 +798,80 @@ class OTRSRobot:
     # um selo muda num upgrade de tema, que é frequente e silencioso.
     COLUNA_ESTADO = "estado"
 
+    def _conferir_duplicata(self, base_index, assunto):
+        """Levanta `ChamadoJaExiste` se o OTRS já tem chamado com este assunto.
+
+        Mora fora do `executar()` de propósito. Lá dentro ele era inalcançável
+        por teste — e a mutação provou: quebrar esta decisão passava verde,
+        porque todo teste do fluxo usa dublê do robô inteiro. Decisão que não
+        se consegue exercitar sozinha é decisão sem rede.
+
+        Três desfechos, e os três são escolha:
+
+        - **achou** → levanta, e quem trata é o executor. Não atribui o
+          encontrado sozinho: um homônimo legítimo faria o sistema deixar de
+          abrir um chamado necessário, em silêncio, que é pior que duplicar.
+        - **não achou** → segue. É o caso comum.
+        - **não conseguiu perguntar** → segue, registrando alto. Tratar erro
+          de rede como "não existe" seria transformá-lo em autorização para
+          duplicar; tratar como "existe" pararia toda retentativa por causa de
+          uma consulta auxiliar. Seguir é o único dos três que não troca um
+          risco raro por um dano garantido.
+        """
+        assunto = (assunto or "").strip()
+        if not assunto:
+            return
+        try:
+            http = self._sessao_http_do_navegador()
+            achados = self.procurar_por_assunto(http, base_index, assunto)
+        except Exception as e:
+            logger.warning("não consegui conferir duplicata (%s); seguindo",
+                           type(e).__name__)
+            return
+        if achados:
+            self.log_status("🛑 Já existe chamado com este assunto: %s"
+                            % ", ".join(achados))
+            raise ChamadoJaExiste(achados)
+
+    def procurar_por_assunto(self, http, base_index, assunto):
+        """Números de chamado cujo TÍTULO é exatamente `assunto`. Somente leitura.
+
+        Existe para fechar uma janela estreita e cara: se o Selenium estoura
+        ENTRE submeter o chamado pai e ler o número dele, o chamado existe no
+        OTRS e o banco não sabe. O agendamento vira `AG_ERRO` com
+        `chamado_pai` vazio — e `reabrir_agendamento()` libera, porque o guarda
+        dele é justamente "não tem chamado_pai". Reabrir ali abre o SEGUNDO.
+
+        Medido em 15/10/2026: busca por `Title` exato custa 1,2s e o título
+        inexistente devolve zero linhas em 0,8s — o negativo funciona, que é o
+        que importa num guarda. `Fulltext` também acha, mas leva 17s e varre
+        chamado de terceiros; `Title` é o que casa com o que gravamos.
+
+        O assunto discrimina bem porque carrega o número da NS
+        (`NS 1256896451 - Troca de Postes 16/10/2026 - Belo Horizonte`): dois
+        agendamentos legítimos não compartilham NS.
+
+        Devolve `[]` quando não acha E TAMBÉM quando não consegue perguntar —
+        e quem chama precisa saber a diferença, por isso levanta em vez de
+        devolver vazio no segundo caso.
+        """
+        resp = http.get(base_index, params={
+            "Action": "AgentTicketSearch",
+            "Subaction": "Search",
+            "Title": assunto,
+            "ResultForm": "CSV",
+        }, timeout=(5, 25))
+        if "csv" not in resp.headers.get("Content-Type", "").lower():
+            raise RuntimeError("a busca por assunto nao devolveu CSV")
+        linhas = list(csv.reader(io.StringIO(resp.text), delimiter=";"))
+        if len(linhas) < 2:
+            return []
+        cabecalho = [(c or "").strip().lower() for c in linhas[0]]
+        if "número do chamado" not in cabecalho:
+            raise RuntimeError("a busca por assunto veio sem a coluna do numero")
+        col = cabecalho.index("número do chamado")
+        return [l[col].strip() for l in linhas[1:] if len(l) > col and l[col].strip()]
+
     def _buscar_estado_por_csv(self, http, base_index, numero):
         """Lê o estado pela BUSCA do OTRS, em vez de abrir o chamado.
 
@@ -1021,7 +1109,14 @@ class OTRSRobot:
                 self.driver = None
                 self.base_index = None
 
-    def executar(self, dados):
+    def executar(self, dados, conferir_duplicata=False):
+        """Fluxo completo de criação. `conferir_duplicata` liga o guarda.
+
+        O guarda só faz sentido numa RETENTATIVA: na primeira execução não há
+        o que duplicar, e cobrar 1,2s de busca em todo chamado seria pagar
+        sempre por um risco que só existe depois de uma falha. Quem sabe se é
+        retentativa é o executor, que vê `tentativas` no banco.
+        """
         self.driver = None
         timeout_padrao = _config_int(self, "TIMEOUT_PADRAO", 20)
         timeout_login = _config_int(self, "TIMEOUT_LOGIN", 15)
@@ -1063,12 +1158,18 @@ class OTRSRobot:
                 # ar) escapava para o catch-all genérico lá embaixo e virava "Erro
                 # crítico" em vez da mensagem específica de login - a mesma que
                 # `consultar_status_chamados()` já usa passando por este helper.
-                self._fazer_login(wait_login, url_sistema, usuario, senha)
+                base_index = self._fazer_login(wait_login, url_sistema, usuario, senha)
                 self.log_status("✅ Login efetuado com sucesso!")
             except TimeoutException:
                 self.log_status("❌ Falha no Login. Verifique as credenciais.")
                 return False, None, None
-            
+
+            # --- A2. O CHAMADO JÁ EXISTE? ---
+            # Antes de preencher QUALQUER coisa: depois de submeter,
+            # metade do estrago já aconteceu.
+            if conferir_duplicata:
+                self._conferir_duplicata(base_index, dados.get("assunto"))
+
             # --- B. NAVEGAÇÃO ---
             self.log_status("📋 Navegando para Novo Ticket...")
             wait_nav.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "#nav-Tickets > a > span"))).click()
@@ -1471,6 +1572,13 @@ class OTRSRobot:
             self.log_status("🎉 [SUCESSO] Processo concluído de ponta a ponta com sucesso!")
             return True, num_chamado, num_chamado_filho
 
+        except ChamadoJaExiste:
+            # Passa reto pelo catch-all: ele chamaria isto de "erro
+            # critico" e perderia os numeros encontrados, que sao a
+            # unica coisa util da excecao. Quem decide o que fazer com
+            # ela e o executor -- o nucleo nao escolhe status nem
+            # mensagem, pela mesma regra de `CidadesIndisponiveis`.
+            raise
         except Exception as e:
             logger.error(f"❌ Erro crítico: {str(e)}", exc_info=True)
             self.log_status(f"❌ Erro crítico na execução: {str(e)}")
