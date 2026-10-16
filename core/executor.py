@@ -172,14 +172,21 @@ def executar_agendamento(config, ag, status_cb=None):
         if sucesso:
             salvar_chamado_historico(dados.get("assunto"), chamado_pai, chamado_filho)
             registrar_ticket_ids(ids_colhidos)
+            # FINALIZA ANTES DO WHATSAPP. O chamado já existe no OTRS a partir
+            # daqui, e o envio pode levar mais de 20s com PDF em base64. Se o
+            # processo morresse nessa janela, o registro ficava em
+            # 'executando', `destravar_execucoes_interrompidas()` o devolvia a
+            # 'pendente' e ele rodava DE NOVO -- o guarda de duplicata pegaria,
+            # mas como AG_ERRO, com 503 e alerta por um chamado que deu certo.
+            _finalizar_agendamento(ag["id"], AG_EXECUTADO, chamado_pai, chamado_filho)
             if ag.get("enviar_whats"):
-                # Antes de apagar os anexos: é a única janela em que os
-                # arquivos ainda existem em disco. Best-effort, como sempre.
+                # Os anexos SÓ saem depois: é a única janela em que os arquivos
+                # ainda existem em disco, e o WhatsApp manda a foto. Remover
+                # junto com a finalização quebraria o envio. Best-effort.
                 notificar_supervisor_whatsapp(
                     config, dados, chamado_filho, dados["arquivos"], status_cb=avisar,
                     ticket_id_filho=ids_colhidos.get(str(chamado_filho or "")),
                 )
-            _finalizar_agendamento(ag["id"], AG_EXECUTADO, chamado_pai, chamado_filho)
             _remover_anexos_agendamento(ag["id"])
             avisar(f"✅ Chamados criados — pai {chamado_pai}, filho {chamado_filho}.")
         elif chamado_pai:

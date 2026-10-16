@@ -984,9 +984,22 @@ def destravar_execucoes_interrompidas():
     porque só há um container do app; com mais de um, isto precisaria de dono
     e expiração, como a trava de automação.
     """
+    # `tentativas + 1` AQUI, e é o que fecha o guarda de duplicata.
+    #
+    # `reivindicar_agendamento()` não conta tentativa: quem conta é
+    # `_finalizar_agendamento()`. Então um executor que morre DEPOIS de clicar
+    # em Enviar no OTRS e ANTES de finalizar deixava o registro com
+    # `tentativas = 0` -- e a rodada seguinte, vendo "primeira vez", pulava o
+    # `_conferir_duplicata()` e abria o SEGUNDO chamado. Exatamente o cenário
+    # que o guarda da v1.55.0 existia para cobrir, pelo único caminho em que
+    # ele não rodava.
+    #
+    # NÃO vale para `devolver_agendamento_para_pendente()`: ali a trava estava
+    # ocupada e o navegador nem abriu, então não houve tentativa nenhuma.
     with _conexao_agendamentos() as conn:
         cur = conn.execute(
-            "UPDATE agendamentos SET status = ? WHERE status = ?", (AG_PENDENTE, AG_EXECUTANDO)
+            "UPDATE agendamentos SET status = ?, tentativas = tentativas + 1"
+            " WHERE status = ?", (AG_PENDENTE, AG_EXECUTANDO)
         )
         if cur.rowcount:
             logger.warning(

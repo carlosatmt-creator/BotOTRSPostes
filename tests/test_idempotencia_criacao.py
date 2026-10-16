@@ -66,7 +66,7 @@ def test_a_retentativa_liga_o_guarda(core, robo, agendar):
 # ---------------------------------------------------------------------------
 # O desfecho quando acha: recusa e CONTA, nunca decide
 # ---------------------------------------------------------------------------
-def test_quando_ja_existe_nao_abre_o_segundo(core, robo, agendar):
+def test_quando_ja_existe_nao_abre_o_segundo(core, robo, historico_real, agendar):
     """O ponto inteiro: não criar."""
     robo.ja_existe = ["2026101562000306"]
     ag_id = agendar(dias_para_executar=-1, dias_ate_a_obra=3)
@@ -78,6 +78,9 @@ def test_quando_ja_existe_nao_abre_o_segundo(core, robo, agendar):
     assert pai is None and filho is None, (
         "atribuiu sozinho o chamado encontrado; isso faria um homônimo "
         "legítimo suprimir um chamado necessário, em silêncio")
+    # Com `historico_real`: sem ele a fixture `robo` anula o
+    # `salvar_chamado_historico`, e esta asserção passaria sempre -- foi
+    # exatamente assim que ela nasceu, vácua, na v1.55.0.
     assert not core.listar_chamados_historico(), (
         "gravou no histórico um chamado que ele não criou")
 
