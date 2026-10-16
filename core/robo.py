@@ -1064,8 +1064,8 @@ class OTRSRobot:
         # em core/seguranca.py). Passado esse prazo, outro processo entende a
         # trava como órfã e a libera - com este navegador ainda dirigindo o OTRS.
         # Parar antes disso é de graça: a consulta é somente leitura e
-        # `numeros_para_verificar()` devolve os mais antigos primeiro, então o
-        # que sobrar vai na rodada seguinte.
+        # `numeros_para_verificar()` põe na frente quem está há mais tempo sem
+        # verificar, então o que sobrar vai na rodada seguinte.
         limite_s = _config_int(self, "TIMEOUT_CONSULTA_STATUS_S", 600)
         comeco = time.monotonic()
 

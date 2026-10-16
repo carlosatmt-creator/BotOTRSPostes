@@ -729,3 +729,39 @@ def test_arquivo_de_progresso_corrompido_nao_derruba(core, executor_mod):
     import pathlib
     pathlib.Path(executor_mod.PROGRESSO_STATUS_FILE).write_text("{lixo", encoding="utf-8")
     assert executor_mod.progresso_da_consulta() is None
+
+
+def test_o_teto_por_rodada_nao_esquece_ninguem(core, robo_consulta, executor_mod,
+                                               monkeypatch, relogio):
+    """Starvation: com o teto e a ordem pelo número, quem estava além do 30º
+    nunca era consultado enquanto os 30 primeiros seguissem abertos.
+
+    O cenário é o que derrubava também a correção ingênua (ordenar só pelo
+    carimbo): pares pai+filho e um teto ÍMPAR. O corte cai no meio de um
+    registro, o pai é lido e carimba o registro inteiro — e sem o "não partir
+    registro" o mesmo filho ficava de fora em toda rodada.
+    """
+    monkeypatch.setattr(executor_mod, "STATUS_MAX_POR_RODADA", 5)
+    pares = [(f"2026080100{i:02d}1", f"2026080100{i:02d}2") for i in range(3)]
+    for pai, filho in pares:
+        core.salvar_chamado_historico(f"Chamado {pai}", pai, filho)
+    todos = {n for par in pares for n in par}
+    robo_consulta.estados = {n: "aberto" for n in todos}
+
+    vistos = set()
+    for rodada in range(3):
+        relogio(_em(2026, 8, 10, 8 + rodada, 30))
+        executor_mod._ciclo_status(config=None, forcado=True)
+        vistos.update(robo_consulta.consultas[-1])
+
+    assert vistos == todos, f"nunca consultados: {sorted(todos - vistos)}"
+    assert all(len(c) <= 5 for c in robo_consulta.consultas), "o teto deixou de valer"
+
+
+def test_quem_nunca_foi_verificado_vem_primeiro(core):
+    """Chamado recém-criado não pode esperar a fila inteira dar a volta."""
+    core.salvar_chamado_historico("Antigo", "2026080100001", None)
+    core.atualizar_status_no_historico({"2026080100001": "aberto"})
+    core.salvar_chamado_historico("Novo", "2026080100009", None)
+
+    assert core.numeros_para_verificar() == ["2026080100009", "2026080100001"]

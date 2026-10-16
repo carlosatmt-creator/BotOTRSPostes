@@ -129,22 +129,65 @@ def listar_chamados_historico(limite=None, deslocamento=0):
         cursor = conn.execute(sql, parametros)
         return [dict(row) for row in cursor.fetchall()]
 
-def numeros_para_verificar(somente_pendentes=True):
+def _momento_da_verificacao(reg):
+    """O `status_verificado_em` do registro como datetime, ou None.
+
+    None = nunca verificado OU carimbo ilegível; os dois vão para a frente da
+    fila, que é a direção segura (no pior caso, consulta-se de novo).
+    """
+    try:
+        return datetime.strptime(reg.get("status_verificado_em") or "",
+                                 "%d/%m/%Y %H:%M:%S")
+    except (ValueError, TypeError):
+        return None
+
+
+def numeros_para_verificar(somente_pendentes=True, maximo=None):
     """Números de chamado que precisam ter o status consultado no OTRS.
 
     Por padrão pula os que já constam como Fechado: chamado encerrado raramente
     reabre e cada consulta custa um carregamento de página no OTRS.
+
+    A ORDEM é a de quem foi verificado há mais tempo (nunca verificado
+    primeiro). Até 16/10/2026 era a do número, e com o teto por rodada
+    (`OTRS_STATUS_MAX_POR_RODADA`) isso era starvation: com 30 chamados que
+    seguem abertos, toda rodada consultava os mesmos 30, e do 31º em diante
+    ninguém mais olhava.
+
+    `maximo` corta SEM PARTIR REGISTRO, e isso não é capricho. O carimbo é
+    por REGISTRO (pai e filho dividem um), então ordenar só por ele não
+    bastava: com 31 abertos, o corte deixava de fora o maior número — um
+    filho —, mas o pai dele era lido e carimbava o registro inteiro. Na
+    rodada seguinte todos tinham o mesmo carimbo, o desempate cortava o
+    MESMO filho, e assim para sempre. Pegando o registro inteiro ou nada,
+    quem não entrou mantém o carimbo velho e passa à frente na próxima.
+
+    Sem `maximo`, devolve tudo — `/saude` e a tela contam por aqui.
     """
-    numeros = set()
+    registros = []
     for reg in listar_chamados_historico():
+        nums = []
         for campo_num, campo_status in (("chamado_pai", "status_pai"), ("chamado_filho", "status_filho")):
             num = (reg.get(campo_num) or "").strip()
             if not num:
                 continue
             if somente_pendentes and reg.get(campo_status) == "Fechado":
                 continue
-            numeros.add(num)
-    return sorted(numeros)
+            nums.append(num)
+        if nums:
+            registros.append((_momento_da_verificacao(reg), min(nums), nums))
+    registros.sort(key=lambda r: (r[0] is not None, r[0] or datetime.min, r[1]))
+
+    saida, vistos = [], set()
+    for _, _, nums in registros:
+        novos = [n for n in nums if n not in vistos]
+        if not novos:
+            continue
+        if maximo is not None and saida and len(saida) + len(novos) > maximo:
+            break
+        saida.extend(novos)
+        vistos.update(novos)
+    return saida
 
 def numeros_sem_ticket_id():
     """Números de chamado que ainda NÃO têm o `TicketID` interno gravado.

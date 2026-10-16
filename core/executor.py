@@ -306,8 +306,8 @@ def _ciclo_executor(config):
 # Dar um `tipo` ao registro obrigaria a blindar justamente o caminho que abre
 # chamado de verdade, para ganhar uma consulta somente leitura.
 # Teto por rodada: o tempo segurando a trava precisa ser previsível mesmo se o
-# histórico crescer. O que sobrar vai na rodada seguinte — são os mais antigos
-# primeiro, porque `numeros_para_verificar()` devolve ordenado.
+# histórico crescer. O que sobrar vai na rodada seguinte: `numeros_para_verificar`
+# põe na frente quem foi verificado há mais tempo e corta sem partir registro.
 STATUS_MAX_POR_RODADA = int(os.getenv("OTRS_STATUS_MAX_POR_RODADA", "30"))
 
 # --- QUANDO a consulta automática roda ---
@@ -495,14 +495,14 @@ def _ciclo_status(config, forcado=False):
     if not forcado and not deve_consultar_status(verificacao_mais_recente()):
         return 0
 
-    numeros = numeros_para_verificar(somente_pendentes=True)
+    numeros = numeros_para_verificar(somente_pendentes=True,
+                                     maximo=STATUS_MAX_POR_RODADA)
     if not numeros:
         # Nada a consultar. O pedido manual precisa morrer aqui mesmo assim,
         # senão a tela fica em "consultando" para sempre esperando um trabalho
         # que nunca vai existir.
         _consumir_pedido_de_status()
         return 0
-    numeros = numeros[:STATUS_MAX_POR_RODADA]
 
     lock_obtido, dono = adquirir_lock_automacao(quem=QUEM_STATUS)
     if not lock_obtido:
