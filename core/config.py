@@ -53,16 +53,54 @@ FUSO_BRASIL = timezone(timedelta(hours=-3))
 def agora_br():
     return datetime.now(FUSO_BRASIL)
 
+def _eh_descartavel(nome):
+    """Só o que é descartável PELO NOME. Lista de permissão, nunca de exclusão.
+
+    `LOG_DIR` não guarda só log: guarda o `historico.db`, os marcadores de
+    saúde e de backup, a trava de automação e o progresso da consulta (ver o
+    docstring de `core/__init__.py`). Uma lista de EXCLUSÃO ("apague tudo,
+    menos X") esquece o próximo arquivo que alguém puser aqui; uma de
+    PERMISSÃO só apaga o que alguém declarou que pode ir.
+
+    - `bot_*.log*`: os logs, inclusive os `.log.1`/`.log.2` do
+      `RotatingFileHandler`.
+    - `historico.db.bak-*`: as cópias que o `scripts/deploy.sh` deixa no passo
+      3. Elas já eram apagadas aos 30 dias -- por ACIDENTE, pela regra antiga.
+      Ficam com a mesma retenção, agora de propósito: o backup de verdade é o
+      do container `otrs_backup` (14 dias, verificado) e a cópia fora do site,
+      e sem isto essas cópias passariam a acumular para sempre.
+    """
+    return (nome.startswith("bot_") and ".log" in nome) or nome.startswith("historico.db.bak-")
+
+
 def limpar_logs_antigos(dias=30):
-    """Remove arquivos de log com mais de `dias` dias para não acumular disco no servidor."""
+    """Remove arquivos DESCARTÁVEIS de `LOG_DIR` com mais de `dias` dias.
+
+    ATÉ 16/10/2026 ISTO APAGAVA O BANCO. A regra era "qualquer arquivo com
+    mais de 30 dias", e o `historico.db` mora aqui. Em produção ele escapava
+    por ser escrito o tempo todo -- mas o servidor de ROLLBACK (o ZimaOS) está
+    parado desde o corte de 11/10, e o primeiro processo a subir lá depois de
+    10/11 rodaria `configurar_logging()`, apagaria o banco e o
+    `_conexao_historico()` criaria um vazio no lugar, sem erro nenhum. O mesmo
+    valia para backup restaurado com `mtime` preservado.
+
+    O `try` é POR ARQUIVO: um que falhe (permissão, sumiu no meio) não pode
+    impedir a limpeza dos outros, e nada aqui pode impedir o app de subir.
+    """
     limite = datetime.now() - timedelta(days=dias)
     try:
-        for nome in os.listdir(LOG_DIR):
-            caminho = os.path.join(LOG_DIR, nome)
+        nomes = os.listdir(LOG_DIR)
+    except OSError:
+        return
+    for nome in nomes:
+        if not _eh_descartavel(nome):
+            continue
+        caminho = os.path.join(LOG_DIR, nome)
+        try:
             if os.path.isfile(caminho) and datetime.fromtimestamp(os.path.getmtime(caminho)) < limite:
                 os.remove(caminho)
-    except Exception:
-        pass  # limpeza de log nunca deve impedir o app de iniciar
+        except OSError:
+            pass
 
 
 
