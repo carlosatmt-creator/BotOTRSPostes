@@ -114,6 +114,24 @@ def test_a_mensagem_de_erro_traz_o_numero_encontrado(core, robo, agendar):
 # 300 linhas, e NÃO TINHA TESTE NENHUM: todo teste do fluxo usa dublê do robô
 # inteiro, então quebrar a decisão passava verde. Foi a mutação que mostrou.
 # Decisão que não se consegue exercitar sozinha é decisão sem rede.
+class SessaoFalsa:
+    """Uma `requests.Session` só no que importa aqui: ser usada com `with`.
+
+    O código fecha a sessão com `with` desde 16/10/2026; um dublê que não
+    aceitasse isso faria o guarda cair no ramo de "não consegui perguntar" e
+    todos os testes dele passariam pelo motivo errado.
+    """
+
+    def __enter__(self):
+        return self
+
+    fechada = False
+
+    def __exit__(self, *a):
+        self.fechada = True
+        return False
+
+
 class RoboParaGuarda(robo_mod.OTRSRobot):
     """Só o necessário para rodar `_conferir_duplicata` sem navegador."""
 
@@ -130,7 +148,7 @@ class RoboParaGuarda(robo_mod.OTRSRobot):
     def _sessao_http_do_navegador(self):
         if isinstance(self._estoura, str) and self._estoura == "sessao":
             raise RuntimeError("sem cookies")
-        return object()
+        return SessaoFalsa()
 
     def procurar_por_assunto(self, http, base_index, assunto):
         self.perguntou.append(assunto)
@@ -234,3 +252,146 @@ def test_a_excecao_carrega_os_numeros():
     e = ChamadoJaExiste(["111", "222"])
     assert e.numeros == ["111", "222"]
     assert "111" in str(e) and "222" in str(e)
+
+
+# ---------------------------------------------------------------------------
+# A busca de verdade, com o CSV que o OTRS devolve de verdade
+# ---------------------------------------------------------------------------
+# As linhas abaixo reproduzem o que foi MEDIDO em 16/10/2026 contra o OTRS de
+# produção, para um par real (pai ...733, filho ...742). O detalhe que importa:
+# a coluna "Assunto" é o assunto de um ARTIGO, não o título — e no pai ela vem
+# com o prefixo `[Ticket#...]`. É exatamente o que tornaria perigoso filtrar o
+# guarda por ela.
+import csv as _csv
+import io as _io
+
+TITULO = "Troca de Postes 16/10/2026 - Três Marias"
+CABECALHO = ["Número do Chamado", "Idade", "Criado", "Estado", "Fila", "Assunto"]
+
+
+def _csv_de(*linhas):
+    saida = _io.StringIO()
+    escritor = _csv.writer(saida, delimiter=";", quoting=_csv.QUOTE_ALL)
+    escritor.writerow(CABECALHO)
+    for numero, assunto in linhas:
+        escritor.writerow([numero, "1 h", "2026-10-16 10:00:00", "aberto", "X", assunto])
+    return saida.getvalue()
+
+
+PAI = ("2026101662000733", "[Ticket#2026101662000733] " + TITULO)
+FILHO = ("2026101662000742", TITULO)
+
+
+class _Resp:
+    def __init__(self, texto):
+        self.text = texto
+        self.headers = {"Content-Type": "text/csv; charset=utf-8"}
+
+
+class _SessaoComBusca(SessaoFalsa):
+    def __init__(self, texto=None, estoura=False):
+        self.texto, self.estoura = texto, estoura
+
+    def get(self, *a, **k):
+        if self.estoura:
+            raise RuntimeError("rede caiu")
+        return _Resp(self.texto)
+
+
+class _RoboBusca(robo_mod.OTRSRobot):
+    def __init__(self, sessao):
+        self.config = {}
+        self._sessao = sessao
+
+    def _sessao_http_do_navegador(self):
+        return self._sessao
+
+
+def test_o_guarda_ve_o_pai_mesmo_com_o_prefixo_de_artigo():
+    """A regressão que a auditoria quase introduziu.
+
+    Ela mandava aceitar só a linha cujo "Assunto" fosse igual ao título. No pai
+    essa coluna vem como `[Ticket#...] título`: a linha seria rejeitada, e no
+    cenário mais comum de crash — pai criado, filho não — o guarda concluiria
+    "não existe" e abriria o SEGUNDO pai.
+    """
+    sessao = _SessaoComBusca(_csv_de(PAI))
+    robo = _RoboBusca(sessao)
+
+    assert robo.procurar_por_assunto(sessao, "https://otrs/index.pl", TITULO) == [PAI[0]]
+
+
+def test_o_guarda_e_permissivo_com_homonimo_de_proposito():
+    """`Title` é substring (medido). Para o guarda, homônimo é falso positivo
+    — `AG_ERRO` e alguém confere —, que é a direção SEGURA. Não filtrar aqui é
+    decisão, não descuido."""
+    homonimo = ("2026101662000999", TITULO + " - Rua Sete")
+    sessao = _SessaoComBusca(_csv_de(homonimo))
+
+    achados = _RoboBusca(sessao).procurar_por_assunto(sessao, "u", TITULO)
+
+    assert achados == [homonimo[0]]
+
+
+def test_recupera_o_filho_do_par_real():
+    robo = _RoboBusca(_SessaoComBusca(_csv_de(FILHO, PAI)))
+
+    assert robo._recuperar_filho("u", TITULO, PAI[0]) == FILHO[0]
+
+
+def test_so_o_pai_existe_entao_nao_ha_filho():
+    """O filho não nasceu: a busca só devolve o pai, e isso tem de virar None
+    — que o `executar()` transforma em falha com o pai preservado."""
+    robo = _RoboBusca(_SessaoComBusca(_csv_de(PAI)))
+
+    assert robo._recuperar_filho("u", TITULO, PAI[0]) is None
+
+
+def test_homonimo_nao_vira_filho():
+    """Aqui falso positivo grava NÚMERO ERRADO no histórico e no WhatsApp —
+    então, ao contrário do guarda, o filtro é estrito: título igual no
+    "Assunto", que no filho recém-dividido é o próprio título."""
+    homonimo = ("2026101662000999", TITULO + " - Rua Sete")
+    robo = _RoboBusca(_SessaoComBusca(_csv_de(PAI, homonimo)))
+
+    assert robo._recuperar_filho("u", TITULO, PAI[0]) is None
+
+
+def test_dois_candidatos_e_ambiguidade():
+    """Ambiguidade não se resolve sozinho."""
+    outro = ("2026101662000750", TITULO)
+    robo = _RoboBusca(_SessaoComBusca(_csv_de(PAI, FILHO, outro)))
+
+    assert robo._recuperar_filho("u", TITULO, PAI[0]) is None
+
+
+def test_numero_anterior_ao_pai_nao_e_filho():
+    """O filho nasce depois do pai, e o OTRS numera em sequência."""
+    antigo = ("2026101662000100", TITULO)
+    robo = _RoboBusca(_SessaoComBusca(_csv_de(PAI, antigo)))
+
+    assert robo._recuperar_filho("u", TITULO, PAI[0]) is None
+
+
+def test_busca_que_falha_nao_inventa_filho():
+    robo = _RoboBusca(_SessaoComBusca(estoura=True))
+
+    assert robo._recuperar_filho("u", TITULO, PAI[0]) is None
+
+
+@pytest.mark.parametrize("quem", ["guarda", "recuperar_filho"])
+def test_as_duas_buscas_fecham_a_sessao_que_abriram(quem):
+    """A `requests.Session` segura um pool de conexões com o OTRS. Sem
+    fechar, ele só some quando o coletor decidir — e o executor é um
+    processo que não reinicia por semanas."""
+    sessao = _SessaoComBusca(_csv_de(FILHO, PAI))
+    robo = _RoboBusca(sessao)
+    robo.log_status = lambda *_a, **_k: None
+
+    if quem == "guarda":
+        with pytest.raises(robo_mod.ChamadoJaExiste):
+            robo._conferir_duplicata("u", TITULO)
+    else:
+        robo._recuperar_filho("u", TITULO, PAI[0])
+
+    assert sessao.fechada, f"{quem}: a sessão HTTP ficou aberta"

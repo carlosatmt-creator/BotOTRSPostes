@@ -234,3 +234,21 @@ def test_falha_ao_herdar_a_sessao_manda_a_rodada_inteira_para_a_tela(monkeypatch
 
     assert resultados == {"111": "Aberto", "222": "Aberto"}
     assert driver.visitados == ["111", "222"], "a rodada toda tinha de ir pela tela"
+
+
+def test_a_consulta_fecha_a_sessao_http_no_fim(monkeypatch, esperas):
+    """A sessão da busca nasce dentro do laço e precisa morrer no `finally`:
+    o executor roda isto cinco vezes por dia, por semanas, sem reiniciar."""
+    class HttpQueFecha(HttpFalso):
+        fechou = 0
+
+        def close(self):
+            self.fechou += 1
+
+    driver = DriverDeConsulta(estados={"111": "Aberto"})
+    http = HttpQueFecha({"111": _csv("111", "aberto")})
+    robo = _robo_com_busca(monkeypatch, driver, http)
+
+    robo.consultar_status_chamados(["111"], precisam_ticket_id=set())
+
+    assert http.fechou == 1, "a sessão HTTP da busca ficou aberta"

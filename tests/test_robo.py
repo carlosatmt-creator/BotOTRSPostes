@@ -1305,8 +1305,14 @@ def test_filho_sem_numero_ainda_termina_como_SUCESSO():
     alguém a mandar executar de novo — abrindo um SEGUNDO par de chamados de
     verdade, que é bem pior que um número faltando no histórico. O que faltava
     era o operador SABER, e isso agora vai para a tela.
+
+    O recorte é SÓ o caminho em que o aviso apareceu (o corpo do `try`). Até
+    16/10/2026 ele cobria também o `except` — o caso em que o aviso NUNCA
+    apareceu e o filho pode não existir —, e com isso protegia como decisão
+    certa um sucesso falso: agendamento EXECUTADO, anexos apagados, WhatsApp
+    com "?", sem filho nenhum. Aquele ramo tem regra própria, no teste abaixo.
     """
-    bloco = _bloco_do_filho()
+    bloco = _bloco_do_filho().split("except Exception as e:", 1)[0]
 
     assert "return False" not in bloco, (
         "o bloco do filho passou a abortar a execução; um filho sem número lido "
@@ -1842,3 +1848,23 @@ def test_consultar_status_com_login_falho_devolve_vazio_e_encerra(monkeypatch, e
     assert robo.consultar_status_chamados(["111"]) == {}
     assert driver.visitados == []
     assert driver.quits == 1, "o Chrome ficaria zumbi depois de um login falho"
+
+
+def test_filho_que_nunca_apareceu_so_falha_depois_de_perguntar():
+    """O aviso de criação não apareceu: o filho PODE não existir.
+
+    Devolver sucesso aqui gravava EXECUTADO sobre um filho talvez inexistente —
+    e o filho é o chamado que a equipe de campo atende. Mas falhar sem
+    perguntar também seria errado: se ele nasceu, perder o número vira
+    trabalho manual à toa. Então o `except` pergunta à busca ANTES, e só
+    devolve falha (com o pai, para o executor registrar) se ela não confirmar.
+    """
+    ramo = _bloco_do_filho().split("except Exception as e:", 1)[1]
+
+    pos_recuperar = ramo.find("self._recuperar_filho(")
+    pos_falha = ramo.find("return False, num_chamado, None")
+    assert pos_recuperar != -1, "o ramo do aviso ausente não pergunta à busca"
+    assert pos_falha != -1, (
+        "o ramo do aviso ausente voltou a devolver sucesso sem saber se o "
+        "filho existe")
+    assert pos_recuperar < pos_falha, "falha antes de tentar recuperar"

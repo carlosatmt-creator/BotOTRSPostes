@@ -822,8 +822,10 @@ class OTRSRobot:
         if not assunto:
             return
         try:
-            http = self._sessao_http_do_navegador()
-            achados = self.procurar_por_assunto(http, base_index, assunto)
+            # `with`: a `requests.Session` segura um pool de conexões, e sem
+            # fechar ele só some quando o coletor decidir.
+            with self._sessao_http_do_navegador() as http:
+                achados = self.procurar_por_assunto(http, base_index, assunto)
         except Exception as e:
             logger.warning("não consegui conferir duplicata (%s); seguindo",
                            type(e).__name__)
@@ -834,7 +836,7 @@ class OTRSRobot:
             raise ChamadoJaExiste(achados)
 
     def procurar_por_assunto(self, http, base_index, assunto):
-        """Números de chamado cujo TÍTULO é exatamente `assunto`. Somente leitura.
+        """Números de chamado cujo TÍTULO CONTÉM `assunto`. Somente leitura.
 
         Existe para fechar uma janela estreita e cara: se o Selenium estoura
         ENTRE submeter o chamado pai e ler o número dele, o chamado existe no
@@ -842,23 +844,49 @@ class OTRSRobot:
         `chamado_pai` vazio — e `reabrir_agendamento()` libera, porque o guarda
         dele é justamente "não tem chamado_pai". Reabrir ali abre o SEGUNDO.
 
-        Medido em 15/10/2026: busca por `Title` exato custa 1,2s e o título
-        inexistente devolve zero linhas em 0,8s — o negativo funciona, que é o
-        que importa num guarda. `Fulltext` também acha, mas leva 17s e varre
-        chamado de terceiros; `Title` é o que casa com o que gravamos.
+        Medido em 15/10/2026: a busca custa 1,2s e título inexistente devolve
+        zero linhas em 0,8s — o negativo funciona, que é o que importa num
+        guarda. `Fulltext` também acha, mas leva 17s e varre chamado de
+        terceiros.
 
-        O assunto discrimina bem porque carrega o número da NS
-        (`NS 1256896451 - Troca de Postes 16/10/2026 - Belo Horizonte`): dois
-        agendamentos legítimos não compartilham NS.
+        `Title` É SUBSTRING, NÃO IGUALDADE — medido em 16/10/2026, e o
+        docstring anterior afirmava o contrário. Sem curinga, o PREFIXO de um
+        título devolveu 10 chamados; um pedaço do meio, 2; e a caixa não
+        importa. Então um título que CONTENHA o nosso também volta aqui.
+
+        PARA O GUARDA, ISSO É A DIREÇÃO SEGURA, e por isso esta função não
+        filtra. Um homônimo vira falso positivo: `AG_ERRO` com os números, e
+        alguém confere. Filtrar seria a direção perigosa — e a única coluna
+        disponível para isso é a armadilha: o CSV não traz o título, traz o
+        `"Assunto"`, que é o assunto de um ARTIGO. Medido em três chamados
+        reais: no PAI ela vem como `[Ticket#2026101662000733] Troca de...`, e
+        em chamado trabalhado vira o assunto da última nota ("Nota do chamado
+        pai: Finalização"). Exigir igualdade nela rejeitaria o pai verdadeiro
+        no cenário mais comum de crash — pai criado, filho não — e o guarda
+        abriria o segundo pai. Quem precisa de casamento estrito é
+        `_recuperar_filho`, e lá a coluna serve (ver por quê).
+
+        O assunto ainda discrimina bem na prática porque costuma carregar o
+        número da NS (`NS 1256896451 - Troca de Postes 16/10/2026 - ...`).
 
         Devolve `[]` quando não acha E TAMBÉM quando não consegue perguntar —
         e quem chama precisa saber a diferença, por isso levanta em vez de
         devolver vazio no segundo caso.
         """
+        return [linha["número do chamado"]
+                for linha in self._buscar_por_titulo(http, base_index, assunto)]
+
+    def _buscar_por_titulo(self, http, base_index, titulo):
+        """As linhas do CSV da busca por `Title`, como dicts por coluna.
+
+        Levanta quando não consegue PERGUNTAR (resposta que não é CSV, coluna
+        do número ausente), e devolve `[]` só quando perguntou e não achou —
+        quem chama precisa da diferença.
+        """
         resp = http.get(base_index, params={
             "Action": "AgentTicketSearch",
             "Subaction": "Search",
-            "Title": assunto,
+            "Title": titulo,
             "ResultForm": "CSV",
         }, timeout=(5, 25))
         if "csv" not in resp.headers.get("Content-Type", "").lower():
@@ -869,8 +897,47 @@ class OTRSRobot:
         cabecalho = [(c or "").strip().lower() for c in linhas[0]]
         if "número do chamado" not in cabecalho:
             raise RuntimeError("a busca por assunto veio sem a coluna do numero")
-        col = cabecalho.index("número do chamado")
-        return [l[col].strip() for l in linhas[1:] if len(l) > col and l[col].strip()]
+        saida = []
+        for linha in linhas[1:]:
+            registro = {nome: (linha[i].strip() if i < len(linha) else "")
+                        for i, nome in enumerate(cabecalho)}
+            if registro.get("número do chamado"):
+                saida.append(registro)
+        return saida
+
+    def _recuperar_filho(self, base_index, titulo, num_pai):
+        """O número do filho quando o aviso de criação NUNCA apareceu, ou None.
+
+        Aqui, ao contrário do guarda, falso positivo grava NÚMERO ERRADO no
+        histórico e no WhatsApp do supervisor — então o filtro é estrito, e
+        três travas precisam passar juntas:
+
+        - `"Assunto"` IGUAL ao título. Essa coluna é o assunto de um artigo e
+          não serve para o pai (vem com `[Ticket#...]`), mas no FILHO recém-
+          dividido o único artigo é o da divisão, com o título idêntico —
+          medido em três pares reais de 16/10/2026, os três `True`. É ela que
+          desfaz a busca por substring.
+        - Número MAIOR que o do pai: o filho nasce depois, e o OTRS numera em
+          sequência (pai ...733, filho ...742).
+        - EXATAMENTE um candidato. Dois é ambiguidade, e ambiguidade não se
+          resolve sozinho: devolve None e o agendamento vira `AG_ERRO`.
+        """
+        try:
+            with self._sessao_http_do_navegador() as http:
+                linhas = self._buscar_por_titulo(http, base_index, titulo)
+        except Exception as e:
+            logger.warning("não consegui procurar o filho pela busca (%s)",
+                           type(e).__name__)
+            return None
+        alvo = titulo.strip().casefold()
+        candidatos = [
+            l["número do chamado"] for l in linhas
+            if l["número do chamado"] != num_pai
+            and (l.get("assunto") or "").strip().casefold() == alvo
+            and l["número do chamado"].isdigit() and str(num_pai).isdigit()
+            and int(l["número do chamado"]) > int(num_pai)
+        ]
+        return candidatos[0] if len(candidatos) == 1 else None
 
     def _buscar_estado_por_csv(self, http, base_index, numero):
         """Lê o estado pela BUSCA do OTRS, em vez de abrir o chamado.
@@ -986,6 +1053,9 @@ class OTRSRobot:
         comeco = time.monotonic()
 
         self.driver = None
+        # Antes do `try`: o `finally` fecha a sessão, e um login que falha
+        # devolve antes de qualquer linha do laço atribuí-la.
+        http = None
         try:
             self.log_status(f"🔎 Consultando status de {len(numeros)} chamado(s) no OTRS...")
             self.driver = self._criar_driver(headless)
@@ -1084,6 +1154,11 @@ class OTRSRobot:
             self.log_status(f"❌ Erro ao consultar status: {e}")
             return resultados
         finally:
+            if http is not None:
+                try:
+                    http.close()
+                except Exception:
+                    pass
             self._encerrar_navegador()
 
     def _encerrar_navegador(self):
@@ -1251,8 +1326,8 @@ class OTRSRobot:
                 corpo.click()
                 self.driver.execute_script("arguments[0].innerText = arguments[1];", corpo, texto_final)
                 
-                if dados['arquivos']:
-                    existentes = [a for a in dados['arquivos'] if os.path.exists(a)]
+                if dados.get('arquivos'):
+                    existentes = [a for a in dados.get('arquivos') if os.path.exists(a)]
                     imagens = [a for a in existentes if eh_imagem(a)]
                     outros = [a for a in existentes if not eh_imagem(a)]
 
@@ -1312,8 +1387,8 @@ class OTRSRobot:
                     self.driver.execute_script("arguments[0].value = arguments[1];", campo_simples, texto_final)
             
             # --- E. UPLOAD DE ARQUIVOS ---
-            if dados['arquivos']:
-                a_enviar = [a for a in dados['arquivos'] if os.path.exists(a)]
+            if dados.get('arquivos'):
+                a_enviar = [a for a in dados.get('arquivos') if os.path.exists(a)]
                 self.log_status(f"📎 Anexando {len(a_enviar)} arquivo(s)...")
                 enviados = 0
                 try:
@@ -1560,14 +1635,32 @@ class OTRSRobot:
                         "Anote-o no OTRS: o WhatsApp e o histórico vão sair sem ele."
                     )
             except Exception as e:
+                # O AVISO NUNCA APARECEU — e isto é diferente do ramo acima.
+                # Lá o aviso estava na tela, então o filho EXISTE e devolver
+                # sucesso é certo. Aqui o `wait` estourou: o filho pode não
+                # ter nascido. Até 16/10/2026 este ramo também devolvia
+                # sucesso — agendamento EXECUTADO, anexos apagados, WhatsApp
+                # com "?" — e o filho é justamente o chamado que a equipe de
+                # campo atende.
+                #
+                # Antes de concluir, pergunta à busca. Se ela achar o filho
+                # com segurança, segue como sucesso com o número certo. Se
+                # não, devolve FALHA com o pai: o executor grava "falhou após
+                # criar o pai", vira AG_ERRO (503 + WhatsApp) e alguém confere
+                # no OTRS. Reabrir não duplica, porque `reabrir_agendamento()`
+                # recusa quem já tem `chamado_pai`.
                 logger.warning(f"⚠️ Não foi possível capturar o número do chamado filho: {e}")
-                # Também na tela: sem isto, o único sinal de que o filho ficou
-                # sem número era uma linha de log que ninguém lê, e a execução
-                # terminava anunciando "concluído de ponta a ponta".
-                self.log_status(
-                    f"⚠️ Não consegui confirmar o número do chamado filho ({type(e).__name__}). "
-                    "Confira no OTRS se ele foi criado."
-                )
+                num_chamado_filho = self._recuperar_filho(
+                    base_index, (dados.get("assunto") or "").strip(), num_chamado)
+                if num_chamado_filho:
+                    self.log_status(
+                        f"🎉 Chamado filho {num_chamado_filho} confirmado pela busca "
+                        "(o aviso de criação não apareceu na tela).")
+                else:
+                    self.log_status(
+                        f"❌ O chamado filho NÃO foi confirmado ({type(e).__name__}). "
+                        f"O pai {num_chamado} existe; confira o filho no OTRS.")
+                    return False, num_chamado, None
 
             self.log_status("🎉 [SUCESSO] Processo concluído de ponta a ponta com sucesso!")
             return True, num_chamado, num_chamado_filho
