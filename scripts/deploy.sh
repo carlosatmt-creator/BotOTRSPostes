@@ -194,11 +194,37 @@ azul "0. Antes de tocar em qualquer coisa ($ALVO: $SERVIDOR)"
 # O guarda pergunta ao OUTRO host, e só recusa quando ele está
 # COMPROVADAMENTE vivo. No rollback de verdade a VPS está morta -- e aí o
 # guarda libera, porque é exatamente para esse caso que o ZimaOS existe.
+# A pergunta certa é "o executor dela está VIVO?", e não "o campo existe?".
+# Testar presença bloqueava exatamente o failover que este caminho serve: com
+# o `otrs_executor` da VPS morto e o front de pé, o `/api/saude` responde 503
+# com `ha_segundos` ALTO -- e o guarda recusava, dizendo "a VPS ainda está
+# servindo: sinal há 5400s", que se contradiz na própria frase. Sobrava só o
+# `--mesmo-com-a-vps-viva`, cuja mensagem manda parar um executor já parado.
+#
+# E a extração deixou de ser `grep | cut` sobre JSON: aquela forma também
+# falhava na direção OPOSTA, liberando calada se o corpo ganhasse um espaço
+# depois dos dois-pontos. Agora o padrão tolera espaço e o `tr -dc` tira só os
+# dígitos, então nenhuma das duas variações muda o veredito.
 if [ "$ALVO" = "zimaos" ] && [ "$IGNORAR_VPS_VIVA" = "0" ]; then
-  SINAL="$(curl -s --max-time 20 "$PAINEL_VPS/api/saude" 2>/dev/null \
-           | grep -o '"ha_segundos":[0-9]*' | head -1 | cut -d: -f2 || true)"
-  if [ -n "$SINAL" ]; then
-    morrer "a VPS AINDA ESTÁ SERVINDO: o executor dela deu sinal há ${SINAL}s.
+  SAUDE_VPS="$(curl -s --max-time 20 "$PAINEL_VPS/api/saude" 2>/dev/null || true)"
+  SINAL="$(printf '%s' "$SAUDE_VPS" | grep -oE '"ha_segundos":[[:space:]]*[0-9]+' \
+           | head -1 | tr -dc '0-9' || true)"
+  # O limiar viaja na própria resposta (`HEARTBEAT_MAX_S`), então ele não é
+  # repetido aqui -- o 420 é só o que fazer se a resposta vier sem ele.
+  LIMITE="$(printf '%s' "$SAUDE_VPS" | grep -oE '"limite_segundos":[[:space:]]*[0-9]+' \
+            | head -1 | tr -dc '0-9' || true)"
+  LIMITE="${LIMITE:-420}"
+
+  if [ -z "$SINAL" ]; then
+    ok "a VPS não respondeu — rollback liberado"
+  elif [ "$SINAL" -gt "$LIMITE" ]; then
+    # ESTE é o failover de verdade: a máquina responde, o executor não
+    # trabalha. Liberar e DIZER por quê, para quem está no meio do incidente
+    # não achar que o guarda simplesmente não rodou.
+    aviso "a VPS responde, mas o executor dela está MUDO há ${SINAL}s (teto ${LIMITE}s)"
+    ok "é o caso que o rollback existe para atender — liberado"
+  else
+    morrer "a VPS AINDA ESTÁ SERVINDO: o executor dela deu sinal há ${SINAL}s (teto ${LIMITE}s).
    Instalar o rollback agora e subir os containers daqui poria um SEGUNDO
    executor no ar — dois bancos que não se enxergam, e chamado DUPLICADO numa
    fila que equipe de campo atende.
@@ -212,7 +238,6 @@ if [ "$ALVO" = "zimaos" ] && [ "$IGNORAR_VPS_VIVA" = "0" ]; then
    Se o executor da VPS já está parado e você sabe o que está fazendo:
      $0 --alvo zimaos --mesmo-com-a-vps-viva"
   fi
-  ok "a VPS não respondeu / executor sem sinal — rollback liberado"
 fi
 
 [ -f "$RAIZ/VERSION" ] || morrer "não achei o arquivo VERSION"

@@ -94,21 +94,35 @@ def main(caminho_json):
         original = io.open(arquivo, encoding="utf-8", newline="").read()
         md5_antes = md5(arquivo)
 
+        de, para = m["de"], m["para"]
+        # ALVO MULTILINHA EM ARQUIVO CRLF. Metade dos arquivos deste repositório
+        # é CRLF (`core/banco.py`, `api.py`, `scripts/deploy.sh`), e um alvo
+        # escrito num JSON chega aqui com `\n` puro — então ele não casa, e o
+        # resultado era um "alvo aparece 0x" que parece erro de digitação e na
+        # verdade é diferença de fim de linha. Converter o ALVO (nunca o
+        # arquivo) resolve sem tocar no que está em disco.
+        if original.count(de) != 1 and "\r\n" in original and "\n" in de:
+            de_crlf = de.replace("\r\n", "\n").replace("\n", "\r\n")
+            if original.count(de_crlf) == 1:
+                de = de_crlf
+                para = para.replace("\r\n", "\n").replace("\n", "\r\n")
+                print("%-52s (alvo convertido para CRLF)" % nome[:52])
+
         # O guarda que o script descartável não tinha.
-        ocorrencias = original.count(m["de"])
+        ocorrencias = original.count(de)
         if ocorrencias != 1:
             erros.append("%s: o alvo aparece %d vezes em %s (tem de ser 1)"
                          % (nome, ocorrencias, m["arquivo"]))
             print("%-52s ERRO    alvo aparece %dx" % (nome[:52], ocorrencias))
             continue
-        if m["de"] == m["para"]:
+        if de == para:
             erros.append("%s: 'de' e 'para' são iguais; isso não muta nada" % nome)
             print("%-52s ERRO    de == para" % nome[:52])
             continue
 
         try:
             io.open(arquivo, "w", encoding="utf-8", newline="").write(
-                original.replace(m["de"], m["para"], 1))
+                original.replace(de, para, 1))
             vermelho, saida = rodar_teste(m["teste"])
         finally:
             # Sempre, inclusive se o pytest estourar ou o usuário interromper.

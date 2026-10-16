@@ -323,20 +323,57 @@ def test_o_rollback_pergunta_se_a_vps_ainda_esta_servindo():
         "o processo está vivo")
 
 
-def test_o_guarda_libera_quando_a_vps_nao_responde():
-    """O rollback de verdade acontece com a VPS MORTA — e aí ele não pode travar.
+def _guarda():
+    g = FONTE[FONTE.index('if [ "$ALVO" = "zimaos" ]'):]
+    return g[:g.index("\n[ -f ")]
 
-    Um guarda que recusasse sempre seria pior que nenhum: tornaria inútil o
-    caminho de volta justamente na hora em que ele é preciso. Por isso a
-    recusa é condicionada a haver sinal, e a ausência de resposta libera.
+
+def test_o_guarda_compara_o_sinal_com_o_LIMITE_e_nao_a_presenca():
+    """Presença do campo não é sinal de vida — e testar presença bloqueou o
+    failover que este caminho existe para atender.
+
+    Com o `otrs_executor` da VPS morto e o front de pé, o `/api/saude` responde
+    503 e `ha_segundos` vem ALTO. A versão anterior recusava o rollback ali,
+    com a frase autocontraditória "a VPS ainda está servindo: sinal há 5400s",
+    e sobrava só o `--mesmo-com-a-vps-viva` — cuja mensagem manda parar um
+    executor já parado. Achado por revisão, não pela mutação: o teste e o
+    código concordavam na premissa errada.
     """
-    guarda = FONTE[FONTE.index('if [ "$ALVO" = "zimaos" ]'):]
-    guarda = guarda[:guarda.index("\n[ -f ")]
-    assert re.search(r'if \[ -n "\$SINAL" \]', guarda), (
-        "a recusa não está condicionada a HAVER sinal; sem isso a VPS morta "
-        "também seria bloqueada")
-    assert "rollback liberado" in guarda, (
-        "falta dizer que liberou — silêncio aqui parece guarda que não rodou")
+    guarda = _guarda()
+    assert re.search(r'\[ "\$SINAL" -gt "\$LIMITE" \]', guarda), (
+        "o guarda não compara o sinal com o limite; voltou a testar presença")
+    assert "limite_segundos" in guarda, (
+        "o limiar tem de vir da própria resposta, não ser repetido aqui")
+
+
+def test_o_guarda_tem_os_tres_desfechos():
+    """Sem resposta, executor mudo e executor vivo são três coisas diferentes.
+
+    Colapsar os dois primeiros foi o defeito. E cada um precisa DIZER o que
+    decidiu: silêncio no meio de um incidente parece guarda que não rodou.
+    """
+    guarda = _guarda()
+    assert 'if [ -z "$SINAL" ]' in guarda, "falta o ramo da VPS sem resposta"
+    assert "não respondeu" in guarda, "o ramo sem resposta não se anuncia"
+    assert "MUDO" in guarda, "o ramo do executor mudo não se anuncia"
+    assert "AINDA ESTÁ SERVINDO" in guarda, "falta a recusa"
+
+
+def test_a_extracao_tolera_espaco_no_json():
+    """Na direção oposta, o guarda falhava ABERTO.
+
+    `grep -o '"ha_segundos":[0-9]*'` não casa com `"ha_segundos": 11`, e aí
+    SINAL vinha vazio e o guarda liberava calado com a VPS viva. Extrair JSON
+    com grep é frágil nos dois sentidos; o padrão tolerante mais o `tr -dc`
+    fecham os dois.
+    """
+    guarda = _guarda()
+    assert "[[:space:]]*" in guarda, (
+        "o padrão não tolera espaço depois dos dois-pontos")
+    assert "tr -dc '0-9'" in guarda, (
+        "sem o tr, o valor extraído ainda carrega o nome do campo")
+    assert "cut -d: -f2" not in guarda, (
+        "voltou a fatiar JSON com cut, que quebra com espaço")
 
 
 def test_a_recusa_ensina_a_sequencia_certa():
