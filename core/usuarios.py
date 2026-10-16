@@ -21,6 +21,7 @@ Duas decisões que sustentam este módulo:
   senhas de baixa entropia, e um `token_urlsafe(32)` já tem 256 bits aleatórios
   — `sha256` basta e é rápido, o que importa numa checagem por requisição.
 """
+import contextlib
 import hashlib
 import logging
 import secrets
@@ -55,6 +56,7 @@ _COLUNAS_USUARIOS = {}      # migrações futuras entram aqui, como em core/banc
 _COLUNAS_SESSOES = {}
 
 
+@contextlib.contextmanager
 def _conexao():
     """Mesmo arquivo SQLite do resto — entra no backup diário verificado.
 
@@ -68,12 +70,12 @@ def _conexao():
     `from core.banco import HISTORICO_DB_PATH` congela o valor no import, e o
     monkeypatch da suíte (que redireciona o banco para um diretório temporário)
     não alcançaria este módulo — os testes rodariam contra o banco de verdade.
+
+    Transação e fechamento no mesmo `with`, como `_banco._conexao_historico`
+    (ver lá o porquê). Aqui pesa mais: `validar_sessao()` abre uma conexão
+    por requisição do front.
     """
-    conn = sqlite3.connect(_banco.HISTORICO_DB_PATH)
-    # A criação/migração roda fora do `with` de quem chama, então uma falha
-    # aqui (tabela travada por outro processo, disco cheio) tem que fechar a
-    # conexão antes de propagar — senão ela fica aberta sem que ninguém a
-    # tenha em mãos para fechar depois.
+    conn = sqlite3.connect(_banco.HISTORICO_DB_PATH, timeout=_banco._SQLITE_TIMEOUT_S)
     try:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS usuarios (
@@ -101,10 +103,10 @@ def _conexao():
         """)
         _garantir_colunas(conn, "usuarios", _COLUNAS_USUARIOS)
         _garantir_colunas(conn, "sessoes", _COLUNAS_SESSOES)
-    except Exception:
-        conn.close()
-        raise
-    return conn
+        with conn:          # a TRANSAÇÃO: commit no fim, rollback na exceção
+            yield conn
+    finally:
+        conn.close()        # o fechamento, que o `with conn` NÃO faz
 
 
 def _hash_token(token):
@@ -162,8 +164,9 @@ def criar_usuario(usuario, senha, papel=PAPEL_OPERADOR):
             )
         except sqlite3.IntegrityError:
             raise ValueError(f"Já existe um usuário chamado '{usuario}'.")
+        novo_id = cur.lastrowid
     logger.info(f"[usuarios] '{usuario}' criado como {papel}.")
-    return cur.lastrowid
+    return novo_id
 
 
 def excluir_usuario(usuario_id):

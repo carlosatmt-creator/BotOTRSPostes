@@ -1,4 +1,5 @@
 """Persistência: histórico de chamados e agendamentos (mesmo arquivo SQLite)."""
+import contextlib
 import json
 import logging
 import os
@@ -14,6 +15,13 @@ logger = logging.getLogger(__name__)
 # volume no docker-compose (./logs:/app/logs), então o histórico sobrevive a
 # reinícios/rebuilds do container sem precisar mexer no compose.
 HISTORICO_DB_PATH = os.path.join(LOG_DIR, "historico.db")
+
+# Quanto uma conexão espera por outra que esteja escrevendo antes de levantar
+# "database is locked". O padrão do sqlite3 é 5s, e três processos escrevem
+# neste arquivo; o caso que importa é `salvar_chamado_historico()` logo depois
+# de o chamado ser aberto no OTRS — desistir ali perde o registro de um chamado
+# que existe. Zero `locked` medido até hoje, então isto é folga, não conserto.
+_SQLITE_TIMEOUT_S = 30
 
 # Colunas de status acrescentadas depois da criação original da tabela. Como já
 # existe banco em produção com o schema antigo (4 colunas), a migração é feita
@@ -52,12 +60,22 @@ def _garantir_colunas(conn, tabela, colunas):
             conn.execute(f"ALTER TABLE {tabela} ADD COLUMN {coluna} {tipo}")
             logger.info(f"Migração: coluna '{coluna}' acrescentada em '{tabela}'.")
 
+@contextlib.contextmanager
 def _conexao_historico():
-    conn = sqlite3.connect(HISTORICO_DB_PATH)
-    # A criação/migração roda antes de devolver `conn` para o `with` de quem
-    # chama; se falhar aqui (tabela travada por outro processo no arranque,
-    # disco cheio), a conexão recém-aberta não está em nenhuma variável de
-    # quem chama para ser fechada - precisa fechar aqui mesmo, antes de propagar.
+    """`with _conexao_historico() as conn:` — transação E fechamento.
+
+    Até 16/10/2026 devolvia a conexão crua, e o `with` de quem chamava era o
+    do próprio sqlite3, que só faz commit/rollback e NÃO fecha. Quem fechava
+    era a contagem de referências do CPython ao sair da função — funciona,
+    mas por acidente de implementação. Agora o fechamento é explícito, no
+    `finally`, e cobre também a falha do CREATE/migração.
+
+    O schema continua sendo conferido a CADA conexão, de propósito: custa
+    ~0,13 ms (medido) e é o que faz um backup restaurado com o processo
+    rodando ganhar as colunas que lhe faltam. Um cache "já migrei este
+    caminho" quebraria justamente esse caso.
+    """
+    conn = sqlite3.connect(HISTORICO_DB_PATH, timeout=_SQLITE_TIMEOUT_S)
     try:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS chamados (
@@ -69,10 +87,10 @@ def _conexao_historico():
             )
         """)
         _garantir_colunas(conn, "chamados", _COLUNAS_STATUS)
-    except Exception:
-        conn.close()
-        raise
-    return conn
+        with conn:          # a TRANSAÇÃO: commit no fim, rollback na exceção
+            yield conn
+    finally:
+        conn.close()        # o fechamento, que o `with conn` NÃO faz
 
 def classificar_estado_otrs(texto_estado):
     """Converte o estado do OTRS (texto livre, configurável) em Aberto/Fechado.
@@ -236,10 +254,10 @@ _COLUNAS_NOTIFICACOES = {
 }
 
 
+@contextlib.contextmanager
 def _conexao_notificacoes():
-    conn = sqlite3.connect(HISTORICO_DB_PATH)
-    # Ver o comentário equivalente em `_conexao_historico`: se o CREATE TABLE
-    # falhar, é preciso fechar aqui - ninguém mais segura essa conexão.
+    """Ver `_conexao_historico`: transação e fechamento no mesmo `with`."""
+    conn = sqlite3.connect(HISTORICO_DB_PATH, timeout=_SQLITE_TIMEOUT_S)
     try:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS notificacoes_enviadas (
@@ -256,10 +274,10 @@ def _conexao_notificacoes():
             )
         """)
         _garantir_colunas(conn, "notificacoes_enviadas", _COLUNAS_NOTIFICACOES)
-    except Exception:
-        conn.close()
-        raise
-    return conn
+        with conn:          # a TRANSAÇÃO: commit no fim, rollback na exceção
+            yield conn
+    finally:
+        conn.close()        # o fechamento, que o `with conn` NÃO faz
 
 def reconhecer_chamado_sem_aviso(chamado, quem, motivo=""):
     """Registra que um chamado sem aviso automático foi resolvido POR FORA.
@@ -546,11 +564,10 @@ def _linha_agendamento(linha):
         ag["origem"] = AG_ORIGEM_AGENDADO
     return ag
 
+@contextlib.contextmanager
 def _conexao_agendamentos():
-    conn = sqlite3.connect(HISTORICO_DB_PATH)
-    # Ver o comentário equivalente em `_conexao_historico`: se o CREATE TABLE
-    # ou a migração falharem, é preciso fechar aqui - ninguém mais segura essa
-    # conexão.
+    """Ver `_conexao_historico`: transação e fechamento no mesmo `with`."""
+    conn = sqlite3.connect(HISTORICO_DB_PATH, timeout=_SQLITE_TIMEOUT_S)
     try:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS agendamentos (
@@ -570,10 +587,10 @@ def _conexao_agendamentos():
             )
         """)
         _garantir_colunas(conn, "agendamentos", _COLUNAS_AGENDAMENTOS)
-    except Exception:
-        conn.close()
-        raise
-    return conn
+        with conn:          # a TRANSAÇÃO: commit no fim, rollback na exceção
+            yield conn
+    finally:
+        conn.close()        # o fechamento, que o `with conn` NÃO faz
 
 def _iso_br(dt):
     """Carimbo ISO-8601 com offset fixo -03:00, ordenável como texto.
