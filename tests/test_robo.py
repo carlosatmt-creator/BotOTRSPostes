@@ -1868,3 +1868,54 @@ def test_filho_que_nunca_apareceu_so_falha_depois_de_perguntar():
         "o ramo do aviso ausente voltou a devolver sucesso sem saber se o "
         "filho existe")
     assert pos_recuperar < pos_falha, "falha antes de tentar recuperar"
+
+
+class DriverQueCarregaTarde(DriverDeDropdown):
+    """As opções só existem depois da primeira tentativa: AJAX lento."""
+
+    def __init__(self, opcoes):
+        super().__init__(opcoes)
+        self._todas = self.opcoes
+        self.opcoes = []
+
+    def execute_script(self, script, *args):
+        resultado = super().execute_script(script, *args)
+        if script is robo_mod._JS_SELECIONAR_OPTION:
+            self.opcoes = self._todas   # na próxima tentativa, a lista carregou
+        return resultado
+
+
+@precisa_de_node
+def test_lista_que_nao_carregou_e_repetida_e_nao_vira_item_inexistente(esperas):
+    """Lentidão de AJAX não pode virar falha definitiva.
+
+    `ItemNaoEncontrado` fica fora do `retry` de propósito — o dropdown não
+    ganha a opção na próxima tentativa. Mas quando a LISTA nem carregou, o
+    erro levantado era esse mesmo, com "Opções disponíveis: []": a criação
+    morria numa lentidão passageira, e a mensagem mandava procurar o problema
+    no catálogo do OTRS. Agora é transitório, e a segunda tentativa acha.
+    """
+    driver = DriverQueCarregaTarde([_opcao("CEMIG", "22||DSO::PROJETOS::CEMIG")])
+    robo = _robo(driver, NUMERO_TENTATIVAS="3", DELAY_ENTRE_TENTATIVAS="0")
+
+    robo.selecionar_item("Fila", "#Dest", "DSO::PROJETOS::CEMIG", timeout_opcoes=0.1)
+
+    assert len(driver.execucoes) == 2, (
+        "a lista vazia não foi repetida: virou item inexistente na 1ª tentativa")
+
+
+@pytest.mark.parametrize("chave, chamada, padrao", [
+    ("TIMEOUT_PAGE_LOAD", "page_load", 60),
+    ("TIMEOUT_SCRIPT", "script", 30),
+])
+def test_timeout_invalido_no_env_nao_impede_o_driver(core, monkeypatch, chave, chamada, padrao):
+    """Um `30s` à mão no `.env` virava `ValueError` dentro do `_criar_driver`
+    e impedia o chamado de ser aberto. O painel recusa esse valor, mas o
+    `.env` também se edita direto no container."""
+    driver = _driver_dublado(monkeypatch)
+    config = core.ConfigManager()
+    config.set(chave, "30s")
+
+    robo_mod.OTRSRobot(config)._criar_driver(headless=True)
+
+    assert (chamada, padrao) in driver.chamadas

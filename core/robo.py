@@ -557,6 +557,7 @@ class OTRSRobot:
             wait_obj.until(EC.presence_of_element_located((By.CSS_SELECTOR, seletor_select)))
 
             # Espera o campo ter opções de verdade (mais que o "-" vazio).
+            opcoes_carregaram = True
             try:
                 WebDriverWait(self.driver, timeout_opcoes).until(
                     lambda d: d.execute_script(
@@ -565,12 +566,25 @@ class OTRSRobot:
                         seletor_select) > 0
                 )
             except TimeoutException:
+                opcoes_carregaram = False
                 logger.warning(f"⚠️ {nome_campo}: nenhuma opção carregou em {timeout_opcoes}s; tentando mesmo assim.")
 
             resultado = self.driver.execute_script(
                 _JS_SELECIONAR_OPTION, seletor_select, texto_alvo, suprimir_confirm)
             if not resultado or not resultado.get("ok"):
                 disponiveis = (resultado or {}).get("disponiveis") or []
+                if not opcoes_carregaram and not disponiveis:
+                    # A LISTA NÃO CARREGOU — o que é diferente de "o item não
+                    # existe". `ItemNaoEncontrado` fica fora do `retry` de
+                    # propósito (o dropdown não ganha a opção na próxima
+                    # tentativa), então levantá-la aqui transformava uma
+                    # lentidão de AJAX em falha definitiva, e com a mensagem
+                    # "Opções disponíveis: []", que manda procurar o problema
+                    # no catálogo do OTRS. `TimeoutException` é transitória e
+                    # o `retry` a repete.
+                    raise TimeoutException(
+                        f"{nome_campo}: as opções de {seletor_select} não "
+                        f"carregaram em {timeout_opcoes}s")
                 raise ItemNaoEncontrado(
                     f"{nome_campo}: não achei '{texto_alvo}' em {seletor_select}. "
                     f"Opções disponíveis: {disponiveis}"
@@ -686,8 +700,11 @@ class OTRSRobot:
             # de minutos parado; aqui o Selenium é quem aborta, a tempo do `finally`
             # de `executar()` fazer logout e liberar a trava, em vez de deixar uma
             # sessão pendurada no OTRS (que tem limite de sessões por usuário).
-            driver.set_page_load_timeout(int(self.config.get("TIMEOUT_PAGE_LOAD", "60")))
-            driver.set_script_timeout(int(self.config.get("TIMEOUT_SCRIPT", "30")))
+            # `_config_int`, como todo o resto do módulo: um `30s` digitado à
+            # mão no `.env` virava `ValueError` aqui e impedia o chamado de
+            # ser aberto. Agora usa o padrão e avisa no log.
+            driver.set_page_load_timeout(_config_int(self, "TIMEOUT_PAGE_LOAD", 60))
+            driver.set_script_timeout(_config_int(self, "TIMEOUT_SCRIPT", 30))
         except Exception:
             # O processo do Chrome/chromedriver já foi criado neste ponto. Se a
             # configuração dos timeouts falhar (ex.: TIMEOUT_PAGE_LOAD inválido
