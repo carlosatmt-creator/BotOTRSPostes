@@ -298,9 +298,13 @@ async def enviar_anexo(arquivo: UploadFile = File(...)):
 
     # `gravar_upload` é síncrona (escreve em disco); junta os pedaços aqui.
     lidos = []
+    total = 0
     async for pedaco in pedacos():
         lidos.append(pedaco)
-        if sum(len(p) for p in lidos) > TAMANHO_MAXIMO_ANEXO_BYTES:
+        # Acumulado, não `sum(...)` a cada pedaço: aquilo era quadrático no
+        # número de pedaços (um anexo de 15 MB são ~240 pedaços de 64 KB).
+        total += len(pedaco)
+        if total > TAMANHO_MAXIMO_ANEXO_BYTES:
             raise HTTPException(
                 status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
                 f"Arquivo maior que o limite de "

@@ -278,3 +278,135 @@ def test_excluir_usuario_derruba_a_sessao_dele(cliente, web, contas):
     cliente.delete(f"/auth/usuarios/{contas['operador']}")
 
     assert outro.get("/api/historico").status_code == 401
+
+
+# ------------------------------------------- codificação dupla e rota livre
+# O ASGI decodifica UMA vez. `%252e%252e` chegava ao proxy como o texto
+# `%2e%2e`, que a normalização não reconhecia como `..`: a raiz ficava `saude`,
+# a rota era tratada como livre e os DOIS segredos seguiam junto. Medido em
+# 16/10/2026: a API devolve 404 para `/saude/%2e%2e/config` — o Starlette não
+# colapsa `..` depois de decodificar —, então hoje não se alcança `/config`.
+# Mas isso é sorte, não desenho, e o teste exige o desenho: requisição anônima
+# fora de `GET /api/saude` não leva segredo nenhum para lugar nenhum.
+def test_codificacao_dupla_nao_leva_os_segredos(cliente, contas):
+    """Prova a ROTA LIVRE EXATA, não o laço de decodificação.
+
+    O `TestClient` usa `httpx` como cliente, e o `httpx` normaliza a URL antes
+    de enviar: `%252e%252e` chega ao proxy já como `..`. Então este teste não
+    alcança o laço — quem o exercita é `test_normalizar_decodifica_ate_
+    estabilizar`, com a entrada que o uvicorn entrega de verdade.
+    """
+    ClienteFalso.ultima = {}
+
+    r = cliente.get("/api/saude/%252e%252e/config")
+
+    assert r.status_code in (400, 401), r.status_code
+    assert ClienteFalso.ultima == {}, (
+        "a requisição anônima chegou na API — com o X-API-Key e o "
+        "X-Painel-Token injetados")
+
+
+def test_rota_livre_e_so_leitura(cliente, contas):
+    """O Kuma faz GET em `/api/saude` e nada mais.
+
+    Antes, qualquer método em qualquer caminho começado por `saude` passava
+    sem sessão — e lia o corpo inteiro na RAM antes de a API recusar.
+    """
+    ClienteFalso.ultima = {}
+
+    r = cliente.post("/api/saude", content=b"x" * 1000)
+
+    assert r.status_code == 401
+    assert ClienteFalso.ultima == {}, "o POST anônimo chegou na API"
+
+
+def test_a_rota_livre_nao_carrega_segredo(cliente, contas):
+    """`/saude` responde sem token; injetá-lo ali não servia para nada além
+    de fazer a segurança depender de nenhuma rota colapsar `..`."""
+    ClienteFalso.ultima = {}
+
+    assert cliente.get("/api/saude").status_code == 200
+
+    enviados = ClienteFalso.ultima.get("headers") or {}
+    assert "X-API-Key" not in enviados, "a rota livre levou o X-API-Key"
+    assert "X-Painel-Token" not in enviados, "a rota livre levou o X-Painel-Token"
+
+
+@pytest.mark.parametrize("caminho", ["/api/historico%3fx=1", "/api/historico%23x",
+                                     "/api/historico%5c..%5cconfig"])
+def test_caractere_que_muda_o_parse_e_recusado(cliente, contas, caminho):
+    """`?` e `#` decodificados virariam query e fragmento no `httpx`, e a barra invertida
+    é separador em alguns servidores: o que a API receberia não seria o que
+    o portão autorizou."""
+    _entrar(cliente, "chefe", "senha-forte-123")
+    ClienteFalso.ultima = {}
+
+    assert cliente.get(caminho).status_code == 400
+    assert ClienteFalso.ultima == {}
+
+
+def test_corpo_acima_do_teto_e_recusado(web, cliente, contas, monkeypatch):
+    """Sem teto, `await request.body()` punha na RAM o que viesse."""
+    monkeypatch.setattr(web, "TETO_CORPO_PROXY", 100)
+    _entrar(cliente, "chefe", "senha-forte-123")
+    ClienteFalso.ultima = {}
+
+    r = cliente.post("/api/agendamentos", content=b"x" * 500,
+                     headers={"content-type": "application/octet-stream"})
+
+    assert r.status_code == 413
+    assert ClienteFalso.ultima == {}, "o corpo gigante foi repassado à API"
+
+
+def test_corpo_sem_content_length_tambem_tem_teto(web, cliente, contas, monkeypatch):
+    """A camada que importa é a leitura em pedaços, não o cabeçalho.
+
+    O `content-length` é declarado pelo cliente: pode mentir, e com
+    `Transfer-Encoding: chunked` nem existe. A checagem dele só poupa ler o
+    corpo; quem garante o teto é a contagem dos pedaços.
+    """
+    monkeypatch.setattr(web, "TETO_CORPO_PROXY", 100)
+    _entrar(cliente, "chefe", "senha-forte-123")
+    ClienteFalso.ultima = {}
+
+    def em_pedacos():
+        for _ in range(10):
+            yield b"x" * 50
+
+    r = cliente.post("/api/agendamentos", content=em_pedacos(),
+                     headers={"content-type": "application/octet-stream"})
+
+    assert r.status_code == 413
+    assert ClienteFalso.ultima == {}
+
+
+# ------------------------------------------------ o laço de decodificação
+# Testado DIRETO na função, e não pelo cliente HTTP, por um motivo medido em
+# 16/10/2026: o `TestClient` pré-decodifica a URL (o proxy recebe `x/../config`
+# tanto para `%2e%2e` quanto para `%252e%252e`), então nenhum teste de
+# integração exercita o laço — a mutação provou, deixando dois testes verdes
+# sem ele. Sob uvicorn de verdade o ASGI decodifica UMA vez: com um escopo cru
+# montado como o uvicorn monta, o proxy recebeu o texto literal
+# `x/%2e%2e/config`. É essa a entrada que importa, e é ela que vai aqui.
+@pytest.mark.parametrize("como_chega,esperado", [
+    ("x/%2e%2e/config", "config"),          # codificação dupla, já decodificada 1x
+    ("saude/%2e%2e/config", "config"),      # o caso da rota livre
+    ("saude/%2E%2E/execucoes", "execucoes"),
+    ("a/%252e%252e/b", "b"),                # tripla
+])
+def test_normalizar_decodifica_ate_estabilizar(como_chega, esperado):
+    from web_server import normalizar_caminho
+
+    assert normalizar_caminho(como_chega) == esperado, (
+        "%r saiu como %r: o `..` codificado passou intacto pela "
+        "normalização, e a raiz classificada não é a rota de destino"
+        % (como_chega, normalizar_caminho(como_chega)))
+
+
+def test_codificacao_aninhada_demais_e_recusada():
+    """Quatro camadas não têm uso legítimo nesta API — e um limite fixo de
+    passadas, sem recusa, deixaria a última camada passar codificada."""
+    import web_server
+
+    with pytest.raises(web_server.CaminhoInvalido):
+        web_server.normalizar_caminho("a/%2525252e%2525252e/b")

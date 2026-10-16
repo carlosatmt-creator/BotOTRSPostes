@@ -34,7 +34,10 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from core import BASE_DIR, ConfigManager, VERSAO, configurar_logging
+from urllib.parse import unquote
+
+from core import (BASE_DIR, ConfigManager, TAMANHO_MAXIMO_ANEXO_BYTES, VERSAO,
+                  configurar_logging)
 from core import usuarios as u
 
 configurar_logging(console=True)
@@ -55,6 +58,23 @@ COOKIE_SECURE = (os.getenv("OTRS_COOKIE_SECURE", "true").strip().lower()
 # consome de fora, sem cookie nenhum, e exigir sessão aqui derrubaria o monitor
 # — que passaria a alarmar justamente quando o sistema está bem.
 ROTAS_LIVRES = ("saude",)
+
+# Teto do corpo que o proxy aceita ler. Um anexo por requisição (é o que o
+# `api.enviarAnexo` do front manda) mais folga para o envelope multipart. Sem
+# teto, `await request.body()` punha na RAM o que viesse -- e o corpo era lido
+# DEPOIS da checagem de sessão só para as rotas fechadas: a rota livre lia
+# qualquer tamanho sem login nenhum.
+TETO_CORPO_PROXY = TAMANHO_MAXIMO_ANEXO_BYTES + 1024 * 1024
+
+# O que não pode existir num caminho depois de decodificado. `?` e `#`
+# mudariam o parse da URL no `httpx` (viram query e fragmento), `\` é
+# separador em alguns servidores, e caractere de controle não tem uso
+# legítimo em rota nenhuma desta API.
+_PROIBIDOS_NO_CAMINHO = frozenset("?#\\")
+
+
+class CaminhoInvalido(ValueError):
+    """Caminho que não se consegue normalizar com segurança. Vira 400."""
 
 # Rotas que exigem ADMINISTRADOR. É a tradução literal do pedido: o usuário
 # normal não alcança os Parâmetros do .env — onde mora a senha do OTRS. Cidades
@@ -91,7 +111,29 @@ def normalizar_caminho(caminho):
     Normalizar (em vez de recusar) mantém o comportamento de sempre para
     caminho legítimo: é a MESMA regra do RFC 3986 que o `httpx` aplicaria
     adiante, só que agora quem autoriza e quem envia olham o mesmo caminho.
+
+    CODIFICAÇÃO DUPLA (16/10/2026). O ASGI decodifica UMA vez, então
+    `%252e%252e` chegava aqui como o texto `%2e%2e` -- que o laço abaixo não
+    reconhece como `..`. A raiz ficava `saude`, a rota era tratada como livre
+    e os dois segredos iam junto. Medido: a API devolve 404 para
+    `/saude/%2e%2e/config`, porque o Starlette não colapsa `..` depois de
+    decodificar -- então hoje isso não alcança `/config`. Mas isso é SORTE,
+    não desenho: bastaria uma rota com `{path}` ou um proxy reverso que
+    normalize para virar comprometimento total. Decodificar até estabilizar
+    fecha a classe inteira, e não só a instância medida.
     """
+    for _ in range(3):
+        decodificado = unquote(caminho)
+        if decodificado == caminho:
+            break
+        caminho = decodificado
+    else:
+        if unquote(caminho) != caminho:
+            # Três camadas de codificação não têm uso legítimo aqui.
+            raise CaminhoInvalido("codificação aninhada demais")
+    if any(c in _PROIBIDOS_NO_CAMINHO or ord(c) < 32 or ord(c) == 127
+           for c in caminho):
+        raise CaminhoInvalido("caractere proibido no caminho")
     partes = []
     for parte in caminho.split("/"):
         if parte in ("", "."):
@@ -175,9 +217,17 @@ async def proxy(caminho: str, request: Request):
     """
     # Normaliza ANTES de qualquer decisão: quem autoriza e quem envia têm que
     # olhar exatamente o mesmo caminho — ver `normalizar_caminho`.
-    caminho = normalizar_caminho(caminho)
+    try:
+        caminho = normalizar_caminho(caminho)
+    except CaminhoInvalido as e:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Caminho inválido: {e}.")
     raiz = caminho.split("/")[0]
-    if raiz not in ROTAS_LIVRES:
+    # LIVRE É EXATO E SÓ LEITURA. Antes bastava o primeiro segmento ser
+    # `saude`, em qualquer método -- e é a raiz que a travessia por ponto
+    # sequestrava. O Kuma faz um GET em `/api/saude` e nada mais; tudo que
+    # não for exatamente isso passa pelo portão.
+    livre = caminho in ROTAS_LIVRES and request.method == "GET"
+    if not livre:
         usuario = exigir_sessao(request)
         if raiz in PREFIXOS_ADMIN and usuario["papel"] != u.PAPEL_ADMIN:
             raise HTTPException(
@@ -193,14 +243,32 @@ async def proxy(caminho: str, request: Request):
         k: v for k, v in request.headers.items()
         if k.lower() in ("content-type", "accept")
     }
-    if _token():
-        cabecalhos["X-API-Key"] = _token()
-    # O segundo segredo das rotas de configuração, injetado como o token: só
-    # chega aqui quem já passou pelo portão acima.
-    if _painel_token():
-        cabecalhos["X-Painel-Token"] = _painel_token()
+    # OS SEGREDOS SÓ VÃO COM SESSÃO. A rota livre não precisa de nenhum dos
+    # dois (a API responde `/saude` sem token), e injetá-los em requisição
+    # anônima fazia a segurança depender de nenhuma rota da API colapsar
+    # `..` -- ver `normalizar_caminho`.
+    if not livre:
+        if _token():
+            cabecalhos["X-API-Key"] = _token()
+        # O segundo segredo das rotas de configuração, injetado como o token:
+        # só chega aqui quem já passou pelo portão acima.
+        if _painel_token():
+            cabecalhos["X-Painel-Token"] = _painel_token()
 
-    corpo = await request.body()
+    # Corpo lido em pedaços e com teto, DEPOIS do portão: sem sessão, a
+    # requisição já morreu com 401 sem ter posto um byte na RAM.
+    declarado = request.headers.get("content-length", "")
+    if declarado.isdigit() and int(declarado) > TETO_CORPO_PROXY:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                            "Corpo maior que o limite aceito.")
+    pedacos, lidos = [], 0
+    async for pedaco in request.stream():
+        lidos += len(pedaco)
+        if lidos > TETO_CORPO_PROXY:
+            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                                "Corpo maior que o limite aceito.")
+        pedacos.append(pedaco)
+    corpo = b"".join(pedacos)
     async with httpx.AsyncClient(base_url=API_INTERNA, timeout=60) as cliente:
         try:
             resposta = await cliente.request(
