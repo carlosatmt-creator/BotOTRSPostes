@@ -41,7 +41,10 @@ export function analisarInline(texto) {
     if (m.index > ultimo) partes.push({ tipo: 'texto', texto: texto.slice(ultimo, m.index) })
     if (m[1] !== undefined) partes.push({ tipo: 'forte', texto: m[1] })
     else if (m[2] !== undefined) partes.push({ tipo: 'codigo', texto: m[2] })
-    else partes.push({ tipo: 'link', texto: m[3], href: m[4] })
+    // Só http(s) vira link: um `[x](javascript:...)` executaria no clique. O
+    // CHANGELOG é do repositório, mas a guarda custa uma linha.
+    else if (/^https?:\/\//i.test(m[4])) partes.push({ tipo: 'link', texto: m[3], href: m[4] })
+    else partes.push({ tipo: 'texto', texto: m[3] })
     ultimo = m.index + m[0].length
   }
   if (ultimo < texto.length) partes.push({ tipo: 'texto', texto: texto.slice(ultimo) })

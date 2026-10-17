@@ -230,3 +230,11 @@ describe('um trecho do CHANGELOG real', () => {
     expect(tipos(primeiroItem)).toEqual(['forte', 'texto', 'forte', 'texto'])
   })
 })
+
+describe('links do changelog', () => {
+  it('só http(s) vira link; o resto fica como texto', () => {
+    expect(analisarInline('[x](javascript:void)')).toEqual([{ tipo: 'texto', texto: 'x' }])
+    expect(analisarInline('[doc](https://exemplo.com)')).toEqual(
+      [{ tipo: 'link', texto: 'doc', href: 'https://exemplo.com' }])
+  })
+})

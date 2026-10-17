@@ -47,7 +47,9 @@ export const COLUNAS_PLANILHA = [
  */
 export function celula(valor) {
   let t = valor === null || valor === undefined ? '' : String(valor)
-  if (/^[=+\-@\t\r]/.test(t)) t = `'${t}`
+  // Também quebra de linha e espaço ANTES do sinal: há leitor de planilha que
+  // apara o começo da célula e então vê a fórmula.
+  if (/^[=+\-@\t\r\n]|^\s+[=+\-@]/.test(t)) t = `'${t}`
   return `"${t.replace(/"/g, '""')}"`
 }
 
@@ -163,11 +165,16 @@ export function urlDoChamado(numero, ticketId, modeloNumero, modeloId) {
   const n = (numero || '').trim()
   if (!n) return null
   const id = String(ticketId || '').trim()
+  // Só http(s): o modelo vem do `.env`, editável pelo painel, e um
+  // `javascript:` ali viraria código executado no clique de cada linha.
+  const seguro = (url) => (/^https?:\/\//i.test(url) ? url : null)
   if (id && modeloId && modeloId.includes('{id}')) {
-    return modeloId.replace('{id}', encodeURIComponent(id))
+    // Inseguro aqui não encerra: cai para o modelo por número, que pode ser bom.
+    const porId = seguro(modeloId.replace('{id}', encodeURIComponent(id)))
+    if (porId) return porId
   }
   if (modeloNumero && modeloNumero.includes('{numero}')) {
-    return modeloNumero.replace('{numero}', encodeURIComponent(n))
+    return seguro(modeloNumero.replace('{numero}', encodeURIComponent(n)))
   }
   return null
 }

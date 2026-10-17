@@ -359,3 +359,17 @@ describe('faz', () => {
     expect(faz(new Date(AGORA.getTime() + 120000).toISOString())).toBe('há 0 min')
   })
 })
+
+describe('guardas de planilha e de link', () => {
+  it('fórmula escondida atrás de quebra de linha ou espaço também é neutralizada', () => {
+    expect(celula('\n=HYPERLINK("http://x")')).toBe(`"'\n=HYPERLINK(""http://x"")"`)
+    expect(celula('   =1+1')).toBe(`"'   =1+1"`)
+    expect(celula('Troca de postes - Patos')).toBe('"Troca de postes - Patos"')
+  })
+
+  it('modelo de URL que não é http(s) não vira link', () => {
+    expect(urlDoChamado('123', '', 'javascript:alert({numero})', '')).toBeNull()
+    expect(urlDoChamado('123', '9', 'https://o/{numero}', 'JavaScript:x({id})')).toBe('https://o/123')
+    expect(urlDoChamado('123', '', 'https://otrs/{numero}', '')).toBe('https://otrs/123')
+  })
+})
