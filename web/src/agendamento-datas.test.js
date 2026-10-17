@@ -8,7 +8,7 @@
 // apagar, num botãozinho.
 import { describe, expect, it } from 'vitest'
 
-import { diaAnterior, distanciaDaObra } from './agendamento-datas.js'
+import { deveReaplicarSugestao, diaAnterior, distanciaDaObra } from './agendamento-datas.js'
 
 describe('diaAnterior', () => {
   it('devolve o dia anterior à obra, em ISO', () => {
@@ -87,5 +87,20 @@ describe('distanciaDaObra', () => {
     // por ano, na véspera de uma obra.
     expect(distanciaDaObra('2026-10-17', '2026-10-19')).toBe('D-2')
     expect(distanciaDaObra('2026-02-14', '2026-02-16')).toBe('D-2')
+  })
+})
+
+describe('deveReaplicarSugestao', () => {
+  it('reaplica quando a assinatura muda', () => {
+    expect(deveReaplicarSugestao('2026-10-20||', '2026-10-21||', '2026-10-19', '07:00')).toBe(true)
+  })
+
+  it('NÃO desfaz a edição manual com a assinatura igual', () => {
+    expect(deveReaplicarSugestao('2026-10-20||', '2026-10-20||', '2026-10-15', '09:30')).toBe(false)
+  })
+
+  it('reaplica no 2º agendamento seguido, com horário em branco', () => {
+    // `limpar()` zera data e hora; a obra e o horário vazio continuam iguais.
+    expect(deveReaplicarSugestao('2026-10-20||', '2026-10-20||', '', '')).toBe(true)
   })
 })

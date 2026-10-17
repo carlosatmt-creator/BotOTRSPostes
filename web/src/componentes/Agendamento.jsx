@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { HORARIO_PADRAO } from '../api.js'
-import { diaAnterior, distanciaDaObra } from '../agendamento-datas.js'
+import { deveReaplicarSugestao, diaAnterior, distanciaDaObra } from '../agendamento-datas.js'
 import { AlertTriangle, CalendarCheck, CalendarClock, Clock, Play, Ban } from 'lucide-react'
 import { Aviso, CAMPO, DICA, Linha, MARCADOR, ROTULO, Rotulo } from '../ui.jsx'
 
@@ -34,11 +34,11 @@ export default function Agendamento({
     // Reaplicar não atrapalha a edição manual: `horarioLido` só muda quando o
     // texto muda, e isso já invalidaria a assinatura de qualquer forma.
     const nova = `${dataObra}|${horarioTexto}|${horarioLido || ''}`
-    if (nova === assinatura) return
+    if (!deveReaplicarSugestao(nova, assinatura, dataAg, horaAg)) return
     definirAssinatura(nova)
     definirDataAg(diaAnterior(dataObra))
     definirHoraAg(horarioLido || HORARIO_PADRAO)
-  }, [dataObra, horarioTexto, horarioLido, assinatura, definirDataAg, definirHoraAg])
+  }, [dataObra, horarioTexto, horarioLido, assinatura, dataAg, horaAg, definirDataAg, definirHoraAg])
 
   const bruto = dataAg && horaAg ? new Date(`${dataAg}T${horaAg}`) : null
   // Guarda de borda: com os dois campos preenchidos, `<input type="date">` e

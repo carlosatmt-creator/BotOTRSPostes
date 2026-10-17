@@ -42,3 +42,17 @@ export function diaAnterior(dataObraIso) {
   const pad = (n) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
+
+/**
+ * A sugestão D-1 precisa ser (re)aplicada?
+ *
+ * Sim quando a assinatura (data da obra, horário, horário lido) mudou — e
+ * também quando os campos estão VAZIOS, mesmo com a assinatura igual. É o
+ * segundo agendamento seguido: `limpar()` zera data e hora mas não a data
+ * da obra, e com o horário em branco nas duas vezes a assinatura não muda.
+ * Sem este segundo critério o efeito retornava cedo e o formulário ficava
+ * com data e hora vazias, sem sugestão nenhuma.
+ */
+export function deveReaplicarSugestao(nova, assinatura, dataAg, horaAg) {
+  return nova !== assinatura || !dataAg || !horaAg
+}

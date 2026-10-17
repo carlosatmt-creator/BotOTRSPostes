@@ -101,10 +101,17 @@ export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }
   // entendeu evita a surpresa de agendar para uma hora que não era a esperada.
   useEffect(() => {
     if (!horario.trim()) { definirHorarioLido(null); return }
+    // `cancelado`: o `clearTimeout` só cancela o que ainda não saiu. Uma
+    // requisição já em voo respondia DEPOIS de o horário mudar (ou ser
+    // apagado pelo `limpar()`) e gravava a leitura de um texto que não estava
+    // mais na tela — e é dela que sai a hora sugerida do agendamento.
+    let cancelado = false
     const t = setTimeout(() => {
-      api.lerHorario(horario).then((r) => definirHorarioLido(r)).catch(() => definirHorarioLido(null))
+      api.lerHorario(horario)
+        .then((r) => { if (!cancelado) definirHorarioLido(r) })
+        .catch(() => { if (!cancelado) definirHorarioLido(null) })
     }, 400)
-    return () => clearTimeout(t)
+    return () => { cancelado = true; clearTimeout(t) }
   }, [horario])
 
   // `useEffect` e não `requestAnimationFrame`: o rAF dispara antes de o React
