@@ -373,8 +373,10 @@ else
   ( cd "$RAIZ" && scp -q -i "$CHAVE" $ENVIAR_RAIZ "$SERVIDOR:$STAGING/" )
   scp -q -i "$CHAVE" "$RAIZ/$COMPOSE_FONTE" "$SERVIDOR:$STAGING/docker-compose.yml"
   ( cd "$RAIZ" && scp -q -i "$CHAVE" core/*.py "$SERVIDOR:$STAGING/core/" )
-  # `scripts/*` pegaria o `__pycache__` junto e o scp para em diretório.
-  ( cd "$RAIZ" && scp -q -i "$CHAVE" scripts/*.py scripts/*.sh "$SERVIDOR:$STAGING/scripts/" )
+  # `scripts/*` pegaria o `__pycache__` junto e o scp para em diretório. O
+  # `*.txt` é o template do Kuma: sem ele, `scripts/kuma_template.py` não
+  # roda na VPS, que é justamente onde o Kuma de produção está.
+  ( cd "$RAIZ" && scp -q -i "$CHAVE" scripts/*.py scripts/*.sh scripts/*.txt "$SERVIDOR:$STAGING/scripts/" )
   ( cd "$RAIZ" && scp -q -i "$CHAVE" -r web/dist "$SERVIDOR:$STAGING/web/" )
 
   for f in api.py core/banco.py web_server.py; do
@@ -406,6 +408,9 @@ else
   DIST_OK="$(remoto "grep -l $VERSAO $REMOTO/web/dist/assets/*.js 2>/dev/null | wc -l" | tr -d ' ')"
   [ "$DIST_OK" -ge 1 ] || morrer "o web/dist instalado não carrega a v$VERSAO"
   ok "instalado; bundle com a v$VERSAO; commit $COMMIT em .commit-instalado"
+  # Só depois de conferir o instalado: até aqui o staging é a prova do que foi
+  # enviado. Cada deploy deixava uma cópia inteira do código em /tmp.
+  remoto "rm -rf $STAGING" || true
 fi
 
 # ---------------------------------------------------------------- 6. restart
@@ -425,6 +430,17 @@ else
   # recriar quando diferirem. Recriar e mais invasivo que reiniciar (descarta a
   # camada gravavel, entao o `pip install` do arranque roda do zero), e por isso
   # so acontece quando e necessario.
+  # RECONFERE AGORA se o executor está ocioso. A `FILA` do passo 2 foi lida
+  # MINUTOS antes (backup, envio, instalação), e nesse meio um agendamento
+  # pode ter começado. E fila vazia não basta: a consulta de status segura a
+  # trava de automação SEM estar na fila. Reiniciar ali mata um Selenium
+  # logado no OTRS e pula o logout do `finally` — sessão pendurada que trava
+  # o próximo login (convenção 13).
+  FILA="$(remoto "curl -s \"$URL_API/execucoes\"" || true)"
+  TRAVA="$(remoto "test -e $REMOTO/logs/.automacao_em_andamento.json && echo ocupada" || true)"
+  EXECUTOR_LIVRE=""
+  [ "$FILA" = "[]" ] && [ -z "$TRAVA" ] && EXECUTOR_LIVRE="sim"
+
   IMAGEM_ALVO="$(grep -m1 -oE 'image: (otrsbot/[^[:space:]]+)' "$RAIZ/$COMPOSE_FONTE" | cut -d' ' -f2)"
   PRECISA_RECRIAR=""
   if [ -n "$IMAGEM_ALVO" ]; then
@@ -436,7 +452,7 @@ else
 
   if [ -n "$PRECISA_RECRIAR" ]; then
     aviso "a imagem mudou para $IMAGEM_ALVO — recriando (restart nao trocaria)"
-    if [ "$FILA" = "[]" ]; then
+    if [ -n "$EXECUTOR_LIVRE" ]; then
       # Como se invoca o compose e DE QUEM sao os arquivos sai do perfil: no
       # ZimaOS o CLI nao acha `docker compose` e o /DATA/.docker e de root; na
       # VPS e o binario normal. O `$PERFIL` carrega o `--profile cutover`, sem
@@ -444,16 +460,16 @@ else
       raiz_remota "$COMPOSE_ENV $COMPOSE_BIN -f $REMOTO/docker-compose.yml $PERFIL up -d --force-recreate executor api web backup"
       ok "quatro containers recriados na imagem $IMAGEM_ALVO"
     else
-      morrer "a imagem mudou mas a fila NAO esta vazia ($FILA). Recriar agora mataria um Selenium em voo.
+      morrer "a imagem mudou mas o executor NAO esta ocioso (fila $FILA, trava ${TRAVA:-livre}). Recriar agora mataria um Selenium em voo.
    Espere a fila esvaziar e rode de novo."
     fi
   else
     raiz_remota "docker restart otrs_web otrs_api"
-    if [ "$FILA" = "[]" ]; then
+    if [ -n "$EXECUTOR_LIVRE" ]; then
       raiz_remota "docker restart otrs_executor otrs_backup"
-      ok "executor e backup reiniciados (fila estava vazia)"
+      ok "executor e backup reiniciados (fila vazia e trava livre)"
     else
-      aviso "fila NÃO estava vazia — executor preservado. Reinicie depois: docker restart otrs_executor"
+      aviso "executor ocupado (fila $FILA, trava ${TRAVA:-livre}) — preservado. Reinicie depois: docker restart otrs_executor"
     fi
   fi
   # SERVICO NOVO NO COMPOSE NAO NASCE DE `docker restart`.

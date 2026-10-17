@@ -418,3 +418,38 @@ def test_o_endereco_da_vps_nao_e_duplicado():
     assert FONTE.count("https://bototrs.mapfiber.com.br") == 1, (
         "o endereço da VPS aparece mais de uma vez; ele tem de sair de "
         "PAINEL_VPS nos dois usos")
+
+
+
+def _passo_6():
+    return FONTE.split('azul "6. Restart"', 1)[1].split('azul "7.', 1)[0]
+
+
+def test_o_executor_ocioso_e_reconferido_no_passo_6():
+    """A `FILA` do passo 2 tinha minutos de idade quando o passo 6 decidia
+    reiniciar o executor — e fila vazia não cobre a consulta de status, que
+    segura a trava sem estar na fila."""
+    passo = _passo_6()
+    antes_da_decisao = passo.split("IMAGEM_ALVO=", 1)[0]
+
+    assert 'FILA="$(remoto "curl -s \\"$URL_API/execucoes\\""' in antes_da_decisao
+    assert ".automacao_em_andamento.json" in antes_da_decisao
+    assert '"$FILA" = "[]"' not in passo.split("IMAGEM_ALVO=", 1)[1], (
+        "o passo 6 voltou a decidir só pela fila")
+
+
+def test_a_trava_e_a_mesma_que_o_nucleo_grava():
+    """O nome está escrito à mão no shell; se o núcleo o trocar, o deploy
+    passaria a ver trava livre para sempre."""
+    import core.seguranca as seg
+    assert Path(seg.AUTOMACAO_LOCK_FILE).name in _passo_6()
+
+
+def test_o_template_do_kuma_vai_junto():
+    assert "scripts/*.txt" in FONTE
+
+
+def test_o_ci_varre_os_scripts_com_pyflakes():
+    ci = (DEPLOY.parent.parent / ".github" / "workflows" / "testes.yml").read_text(encoding="utf-8")
+    linha = next(l for l in ci.splitlines() if "-m pyflakes" in l)
+    assert "scripts/*.py" in linha

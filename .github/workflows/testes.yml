@@ -40,7 +40,10 @@ jobs:
       # Roda antes dos testes: nome indefinido quebra em execução, não na
       # coleta do pytest, então é o tipo de erro que passa despercebido.
       - name: Análise estática (pyflakes)
-        run: python -m pyflakes api.py executor_main.py web_server.py core/*.py tests/*.py
+        # `scripts/*.py` também: o `verificar.py` local já os varria, e o CI
+        # não — um nome indefinido no `backup_historico.py`, que roda num
+        # container próprio sem teste de ponta a ponta, passava no verde.
+        run: python -m pyflakes api.py executor_main.py web_server.py core/*.py tests/*.py scripts/*.py
 
       - name: Suíte de testes
         run: python -m pytest -q
