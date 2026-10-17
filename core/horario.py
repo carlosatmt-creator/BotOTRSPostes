@@ -9,8 +9,17 @@ from datetime import datetime, timedelta
 # utilizável, sem nunca falhar - na pior hipótese cai no padrão.
 HORARIO_AGENDAMENTO_PADRAO = "07:00"
 
-# 1) Horário com separador explícito: "12:00", "08h", "17h30", "8:5".
-_RE_HORA_COM_SEPARADOR = re.compile(r"(\d{1,2})\s*(?::|h)\s*(\d{1,2})?", re.IGNORECASE)
+# 1) Horário com separador explícito: "12:00", "08h", "17h30", "8:5", "14hs".
+#    Três travas, todas medidas em texto que dava errado até 17/10/2026:
+#    - nada de DÍGITO antes: em "OS 1014: 08:00" o "14:" casava, e com o
+#      ":" sem minuto obrigatório saía 14:08;
+#    - `:` exige o minuto, pelo mesmo motivo;
+#    - `h` não pode vir colado a uma letra: "4 horas (13:00 às 17:00)" dava
+#      04:00, e "2 horas a partir das 9h" dava 02:00. `hs`/`hrs` continuam
+#      valendo, porque aqui querem dizer hora ("14hs").
+_RE_HORA_COM_SEPARADOR = re.compile(
+    r"(?<!\d)(\d{1,2})\s*(?::\s*(\d{1,2})|h(?:r?s)?(?![a-zà-ú])\s*(\d{1,2})?)",
+    re.IGNORECASE)
 # 2) Hora "crua", sem separador, aceita SÓ quando colada a um marcador de
 #    intervalo ("Das 8 às 17"). Exigir o marcador é o que impede casar com
 #    quantidade de postes ou pedaço de data, que também são números soltos.
@@ -34,7 +43,7 @@ def extrair_primeiro_horario(texto, padrao=HORARIO_AGENDAMENTO_PADRAO):
         return padrao
     candidatos = []
     for m in _RE_HORA_COM_SEPARADOR.finditer(t):
-        candidatos.append((m.start(), int(m.group(1)), int(m.group(2) or 0)))
+        candidatos.append((m.start(), int(m.group(1)), int(m.group(2) or m.group(3) or 0)))
     for m in _RE_HORA_EM_INTERVALO.finditer(t):
         candidatos.append((m.start(), int(m.group(1)), 0))
     for _pos, hora, minuto in sorted(candidatos):

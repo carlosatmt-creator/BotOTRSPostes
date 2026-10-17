@@ -55,6 +55,11 @@ CASOS = [
     # --- texto real bagunçado ---
     ("manhã (08:00)", "08:00", "hora entre parênteses"),
     ("previsto para 13h, sujeito a alteração", "13:00", "hora no meio da frase"),
+    # --- medidos em 17/10/2026: davam a hora errada ---
+    ("4 horas (13:00 às 17:00)", "13:00", "duração em horas não é horário"),
+    ("2 horas a partir das 9h", "09:00", "duração antes do horário"),
+    ("OS 1014: 08:00", "08:00", "fim de número de OS não é hora"),
+    ("14hs", "14:00", "'hs' continua sendo hora"),
 ]
 
 
