@@ -49,6 +49,26 @@ def _encerrar_como_erro(ag_id, erro, chamado_pai=None, chamado_filho=None):
         )
         return False
 
+def _recarregar_config(config):
+    """Relê o `.env` antes de montar o robô.
+
+    O executor é o ÚNICO processo que roda o robô, e instanciava o
+    `ConfigManager` uma vez, no arranque. Trocar a senha do OTRS pela aba
+    Configurações gravava o `.env` (pela API, outro container) e não chegava
+    aqui até alguém reiniciar o `otrs_executor` — enquanto a própria rota
+    respondia "as execuções seguintes já usam os valores novos".
+
+    Falhar ao reler não impede a execução: segue com o que já tinha, que é
+    o comportamento de antes.
+    """
+    if config is None:
+        return
+    try:
+        config.load()
+    except Exception:
+        logger.exception("não consegui reler o .env; sigo com a configuração anterior")
+
+
 def executar_agendamento(config, ag, status_cb=None):
     """Roda o robô para um agendamento já gravado. Devolve (sucesso, pai, filho).
 
@@ -105,6 +125,7 @@ def executar_agendamento(config, ag, status_cb=None):
         # continuaria com o mapa do próprio arranque — recusando uma cidade que já
         # tinha sido cadastrada, sem qualquer jeito de o operador corrigir sozinho.
         recarregar_cidades_se_mudou()
+        _recarregar_config(config)
         erros = validar_dados(dados)
         if erros:
             msg = "; ".join(erros)
@@ -518,6 +539,7 @@ def _ciclo_status(config, forcado=False):
         # que chegue DEPOIS desta linha sobrevive para a próxima rodada, que é
         # o certo: ele quer dados mais novos do que os desta passada.
         _consumir_pedido_de_status()
+        _recarregar_config(config)
         robot = OTRSRobot(config)
         registrar_progresso_da_consulta(0, len(numeros))
         # Só quem ainda não tem o ID paga a tela do chamado; o resto vai pela

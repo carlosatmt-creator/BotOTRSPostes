@@ -2,13 +2,15 @@
 
 Nada aqui conhece interface: é o módulo que todo o resto do `core` pode usar.
 """
+import io
 import logging
 import os
 import sys
+import threading
 from logging.handlers import RotatingFileHandler
 from datetime import datetime, timedelta, timezone
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +43,7 @@ os.makedirs(LOG_DIR, exist_ok=True)
 # O ConfigManager, mais abaixo, faz o carregamento "oficial" usado pelo resto do app.
 _env_path = os.path.join(BASE_DIR, ".env")
 if os.path.exists(_env_path):
-    load_dotenv(_env_path, override=True)
+    load_dotenv(_env_path, override=True, interpolate=False)
 _modo_debug = os.getenv("MODO_DEBUG", "True").strip().lower() in ("true", "1", "yes", "sim")
 
 # Fuso de Brasília fixo (UTC-3, sem horário de verão desde 2019). O container
@@ -175,6 +177,44 @@ CHAVES_EDITAVEIS_PAINEL = {
     "MODO_HEADLESS": "booleano",
 }
 
+def _relido_do_env(chave, texto):
+    """O que o python-dotenv devolve para a linha `chave=texto`."""
+    return dotenv_values(stream=io.StringIO(f"{chave}={texto}\n"),
+                         interpolate=False).get(chave)
+
+
+def _valor_para_env(chave, valor):
+    """O valor como ele vai para o `.env` — entre aspas só se precisar, e
+    CONFERIDO pelo próprio parser antes de ir.
+
+    Medido em 16/10/2026 com o python-dotenv 1.2.2: gravado cru, `x #y` volta
+    como `x` (o ` #` é comentário) e `a${HOME}b` volta com o HOME expandido.
+    A senha do OTRS é digitada pelo painel; qualquer uma das duas a trocaria
+    em silêncio, e o robô passaria a errar o login sem que nada apontasse a
+    causa.
+
+    A ordem dos candidatos não é arbitrária: o `docker compose` também lê
+    este arquivo (é o `.env` do diretório do projeto) e INTERPOLA valores sem
+    aspas e entre aspas duplas — aspas simples são literais para ele. Por isso
+    um `$` já pula o candidato cru, e as duplas são o último recurso (só para
+    o valor que tem aspa simples E precisa de aspas).
+    """
+    candidatos = [] if "$" in valor else [valor]
+    candidatos.append(f"'{valor}'")
+    candidatos.append('"' + valor.replace("\\", "\\\\").replace('"', '\\"') + '"')
+    for texto in candidatos:
+        if _relido_do_env(chave, texto) == valor:
+            return texto
+    raise ValueError(
+        f"Valor de '{chave}' não sobrevive à releitura do .env em nenhum formato.")
+
+
+# Um `save()` por vez NESTE processo. A API roda as rotas síncronas num pool
+# de threads, e o `save()` é ler-modificar-gravar: duas gravações simultâneas
+# liam o mesmo `.env`, e a segunda a terminar apagava a mudança da primeira.
+_TRAVA_SAVE = threading.Lock()
+
+
 def _tem_quebra_de_linha(valor):
     """True se o valor puder virar uma LINHA NOVA no `.env`.
 
@@ -267,7 +307,9 @@ class ConfigManager:
 
     def load(self):
         if os.path.exists(self.filepath):
-            load_dotenv(self.filepath, override=True)
+            # `interpolate=False`: um `${...}` dentro de uma senha é texto, não
+            # variável. Ver `_valor_para_env`.
+            load_dotenv(self.filepath, override=True, interpolate=False)
         for key in self.config:
             val = os.getenv(key)
             if val is not None:
@@ -292,6 +334,17 @@ class ConfigManager:
                     f"Valor de '{chave}' contém quebra de linha e não pode ir para o .env."
                 )
 
+        # Antes da trava e do disco: um valor irrepresentável levanta aqui e
+        # o `.env` nem é aberto.
+        formatados = {k: _valor_para_env(k, v) for k, v in self.config.items()}
+        # Import local: `core.arquivos` importa este módulo.
+        from core.arquivos import _escrever_atomico
+
+        with _TRAVA_SAVE:
+            self._gravar(formatados, _escrever_atomico)
+        os.environ.update(self.config)
+
+    def _gravar(self, formatados, escrever):
         lines = []
         written_keys = set()
         if os.path.exists(self.filepath):
@@ -305,16 +358,16 @@ class ConfigManager:
                 parts = stripped.split("=", 1)
                 key = parts[0].strip()
                 if key in self.config:
-                    new_lines.append(f"{key}={self.config[key]}\n")
+                    new_lines.append(f"{key}={formatados[key]}\n")
                     written_keys.add(key)
                     continue
             new_lines.append(line)
 
-        for key, val in self.config.items():
+        for key in self.config:
             if key not in written_keys:
                 if new_lines and not new_lines[-1].endswith("\n"):
                     new_lines.append("\n")
-                new_lines.append(f"{key}={val}\n")
+                new_lines.append(f"{key}={formatados[key]}\n")
 
         # Grava num arquivo temporário e troca com `os.replace` (atômico no
         # mesmo filesystem) em vez de truncar `self.filepath` direto com "w".
@@ -324,8 +377,11 @@ class ConfigManager:
         # a URL do OTRS. `os.replace` só troca o conteúdo depois que o arquivo
         # novo está inteiro no disco; um crash no meio deixa o `.env` antigo
         # intacto.
-        tmp_path = f"{self.filepath}.tmp{os.getpid()}"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            f.writelines(new_lines)
-        os.replace(tmp_path, self.filepath)
-        os.environ.update(self.config)
+        #
+        # Pelo `_escrever_atomico` desde 16/10/2026. O temporário daqui era
+        # `.tmp<pid>`, IGUAL para todas as threads da API: duas gravações
+        # simultâneas escreviam no mesmo arquivo e o `os.replace` de uma
+        # publicava o conteúdo pela metade da outra. E não havia `fsync`, então
+        # uma queda de energia podia publicar um `.env` vazio — com ele, a
+        # senha do OTRS.
+        escrever(self.filepath, "".join(new_lines).encode("utf-8"))
