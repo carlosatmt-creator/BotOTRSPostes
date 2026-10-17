@@ -45,13 +45,17 @@ def test_gravacoes_simultaneas_nao_corrompem_o_env(core, ambiente, tmp_path):
     `.tmp<pid>`, igual para todas, uma gravação publicava a outra pela metade
     — ou estourava ao achar o temporário já movido."""
     erros = []
+    # Montados ANTES das threads: o `__init__` lê o `.env`, e no Windows ler
+    # enquanto outra thread faz `os.replace` dá PermissionError — semântica do
+    # sistema de arquivos daqui, não do código (produção é Linux). O que este
+    # teste mede é a concorrência entre GRAVAÇÕES.
+    gerentes = [core.ConfigManager() for _ in range(6)]
 
     def gravar(n):
         try:
             for i in range(15):
-                c = core.ConfigManager()
-                c.set("WHATSAPP_DESTINO", f"{n}-{i}")
-                c.save()
+                gerentes[n].set("WHATSAPP_DESTINO", f"{n}-{i}")
+                gerentes[n].save()
         except Exception as e:      # noqa: BLE001 - o teste quer ver qualquer uma
             erros.append(repr(e))
 

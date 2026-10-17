@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import sqlite3
+import time
 from datetime import datetime
 
 from core.config import LOG_DIR, BASE_DIR, FUSO_BRASIL, agora_br
@@ -1076,19 +1077,36 @@ def marcar_para_revisao(ag_id, motivo):
         )
     logger.warning(f"Agendamento #{ag_id} marcado para revisão: {motivo}")
 
-def limpar_anexos_agendamentos_orfaos():
+# Um anexo mais novo que isto nunca é órfão. `criar_agendamento()` MOVE o
+# arquivo para a pasta antes do INSERT; uma limpeza em outro processo nesse
+# intervalo veria um arquivo que ninguém referencia e apagaria a foto de um
+# agendamento que estava nascendo. `os.replace` preserva o mtime do upload,
+# então "mais novo que 1h" cobre a janela com folga.
+ANEXO_ORFAO_IDADE_MINIMA_S = 3600
+
+def limpar_anexos_agendamentos_orfaos(agora=None):
     """Remove arquivos de agendamentos_anexos/ que ninguém mais referencia.
 
     Rede de segurança para restos de agendamento encerrado cuja limpeza falhou.
-    Só apaga o que NÃO está referenciado por agendamento em aberto - por isso
-    não tem prazo em horas, diferente da varredura de temp_uploads/.
+    Roda no arranque de cada processo (`configurar_logging`) desde 17/10/2026 —
+    antes estava exportada e ninguém a chamava.
+
+    "Referenciado" inclui o agendamento em ERRO que ainda pode ser REABERTO
+    (sem `chamado_pai`): reabrir existe para tentar de novo com a mesma foto,
+    e apagá-la aqui faria o chamado sair sem a localização que a equipe de
+    campo usa. Foi o que impediu de ligar esta função antes de corrigir isso.
     """
     removidos = 0
+    agora = agora if agora is not None else time.time()
     try:
         if not os.path.isdir(AGENDAMENTOS_ANEXOS_DIR):
             return 0
         em_uso = set()
-        for ag in listar_agendamentos(somente_abertos=True):
+        for ag in listar_agendamentos():
+            reabrivel = (ag.get("status") in AG_STATUS_REABRIVEIS
+                         and not (ag.get("chamado_pai") or "").strip())
+            if ag.get("status") not in AG_STATUS_ABERTOS and not reabrivel:
+                continue
             for caminho in json.loads(ag.get("arquivos_json") or "[]"):
                 em_uso.add(os.path.basename(caminho))
         for nome in os.listdir(AGENDAMENTOS_ANEXOS_DIR):
@@ -1096,6 +1114,8 @@ def limpar_anexos_agendamentos_orfaos():
                 continue
             try:
                 caminho = os.path.join(AGENDAMENTOS_ANEXOS_DIR, nome)
+                if agora - os.path.getmtime(caminho) < ANEXO_ORFAO_IDADE_MINIMA_S:
+                    continue
                 if os.path.isfile(caminho):
                     os.remove(caminho)
                     removidos += 1

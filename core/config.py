@@ -128,6 +128,9 @@ def configurar_logging(console=False):
 
     limpar_logs_antigos()
     uploads_removidos = limpar_uploads_antigos()
+    # Import local: `core.banco` importa este módulo.
+    from core.banco import limpar_anexos_agendamentos_orfaos
+    limpar_anexos_agendamentos_orfaos()
     log_file = os.path.join(LOG_DIR, f"bot_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log")
     # RotatingFileHandler com teto de tamanho: um log verboso descontrolado já
     # gerou um arquivo de >18GB e lotou o disco do servidor (100% cheio,

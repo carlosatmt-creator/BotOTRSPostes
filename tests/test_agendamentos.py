@@ -6,6 +6,7 @@ que a criação da tabela nova não estraga um banco que já tem dados.
 """
 import json
 import os
+import time
 import sqlite3
 import threading
 from datetime import timedelta
@@ -138,7 +139,7 @@ def test_limpeza_remove_orfao_e_preserva_o_de_agendamento_aberto(core, dados_val
     with open(orfao, "wb") as f:
         f.write(b"x")
 
-    core.limpar_anexos_agendamentos_orfaos()
+    core.limpar_anexos_agendamentos_orfaos(agora=time.time() + 7200)
 
     assert not os.path.exists(orfao)
     assert os.path.isfile(em_uso), "anexo de agendamento aberto não pode ser removido"
@@ -897,3 +898,36 @@ def test_reabrir_tira_do_alerta_de_chamado_nao_aberto(core, dados_validos):
     core.reabrir_agendamento(ag_id)
 
     assert core.agendamentos_com_erro(core.agora_br() - timedelta(hours=24)) == []
+
+
+def _orfao(anexos_dir, nome="ninguem_referencia.png"):
+    os.makedirs(anexos_dir, exist_ok=True)
+    caminho = os.path.join(anexos_dir, nome)
+    with open(caminho, "wb") as f:
+        f.write(b"x")
+    return caminho
+
+
+def test_anexo_recem_chegado_nao_e_orfao(core, anexos_dir):
+    """`criar_agendamento()` move o arquivo ANTES do INSERT: no intervalo ele
+    não é referenciado por ninguém, e uma limpeza em outro processo o apagaria."""
+    recem = _orfao(anexos_dir)
+
+    core.limpar_anexos_agendamentos_orfaos()
+
+    assert os.path.isfile(recem)
+
+
+def test_erro_reabrivel_guarda_a_foto_e_o_com_pai_libera(core, dados_validos, anexo, anexos_dir):
+    """Reabrir existe para tentar de novo COM a mesma foto. Só o erro que já
+    tem `chamado_pai` (que `reabrir_agendamento()` recusa) a libera."""
+    ag_id, _ = _cria(core, dados_validos, anexos=[anexo])
+    foto = os.path.join(anexos_dir, "foto_local.png")
+    core._finalizar_agendamento(ag_id, core.AG_ERRO, erro="falhou sem criar nada")
+
+    core.limpar_anexos_agendamentos_orfaos(agora=time.time() + 7200)
+    assert os.path.isfile(foto), "a foto de um agendamento reabrível sumiu"
+
+    core._finalizar_agendamento(ag_id, core.AG_ERRO, "2026080100123", None, erro="sem filho")
+    core.limpar_anexos_agendamentos_orfaos(agora=time.time() + 7200)
+    assert not os.path.exists(foto)

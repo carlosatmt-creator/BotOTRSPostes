@@ -5,6 +5,8 @@ registra que foi chamado. É isso que permite exercitar a política de atraso, a
 proteção contra chamado duplicado e a recuperação de execução interrompida sem
 abrir chamado nenhum.
 """
+import json
+import os
 import threading
 
 
@@ -372,3 +374,42 @@ def test_finalizar_nao_sobrescreve_executado(core, dados_validos):
     ag = core.obter_agendamento(ag_id)
     assert ag["status"] == core.AG_EXECUTADO
     assert ag["chamado_pai"] == "PAI1" and ag["ultimo_erro"] is None
+
+
+def test_a_regional_sai_do_cidades_json_da_hora_de_executar(core, executor_mod, robo,
+                                                             dados_validos, monkeypatch):
+    """É pela regional que o robô escolhe a fila do FILHO. Corrigir a regional
+    de uma cidade pela aba Configurações não alcançava o que já estava
+    agendado: o chamado ia para a equipe da regional antiga."""
+    vistas = []
+
+    class RoboQueOlhaARegional(robo):
+        def executar(self, dados, conferir_duplicata=False):
+            vistas.append(dados.get("regiao"))
+            return super().executar(dados, conferir_duplicata)
+
+    monkeypatch.setattr(executor_mod, "OTRSRobot", RoboQueOlhaARegional)
+    obra = dados_validos["data"]
+    ag_id = core.criar_agendamento(core.agora_br(), dict(dados_validos, regiao="REGIONAL ANTIGA"),
+                                   [], False, obra)
+
+    core.executar_agendamento(None, core.obter_agendamento(ag_id))
+
+    assert vistas == [core.obter_regiao_cidade("OnNet", dados_validos["cidade"])]
+    assert vistas[0] and vistas[0] != "REGIONAL ANTIGA"
+
+
+def test_falha_depois_do_pai_libera_os_anexos(core, executor_mod, robo, dados_validos,
+                                              tmp_path):
+    """Com pai, o agendamento não se reabre: a foto já está no corpo do pai no
+    OTRS, e deixá-la em `agendamentos_anexos/` era lixo que só crescia."""
+    foto = tmp_path / "temp_uploads" / "foto.png"
+    foto.write_bytes(b"x")
+    ag_id = core.criar_agendamento(core.agora_br(), dados_validos, [str(foto)], False,
+                                   dados_validos["data"])
+    guardado = json.loads(core.obter_agendamento(ag_id)["arquivos_json"])[0]
+    robo.desfecho = (False, "PAI001", None)
+
+    core.executar_agendamento(None, core.obter_agendamento(ag_id))
+
+    assert not os.path.exists(guardado)

@@ -15,7 +15,7 @@ from core.banco import (AG_ERRO, AG_EXECUTADO, AG_PENDENTE, _finalizar_agendamen
                         reivindicar_agendamento,
                         salvar_chamado_historico, verificacao_mais_recente,
                         destravar_execucoes_interrompidas)
-from core.cidades import recarregar_cidades_se_mudou
+from core.cidades import obter_regiao_cidade, recarregar_cidades_se_mudou
 from core.config import LOG_DIR, agora_br
 from core.robo import ChamadoJaExiste, OTRSRobot
 from core.saude import (alertar_chamados_sem_aviso,
@@ -132,6 +132,14 @@ def executar_agendamento(config, ag, status_cb=None):
             avisar(f"❌ Validação falhou na hora de executar: {msg}")
             _finalizar_agendamento(ag["id"], AG_ERRO, erro=f"Validação: {msg}")
             return False, None, None
+        # A regional sai do `cidades.json` de AGORA, não da hora de agendar: é
+        # por ela que o robô escolhe a fila do filho. Corrigir a regional de
+        # uma cidade pela aba Configurações não alcançava o que já estava
+        # agendado — o chamado ia para a equipe da regional antiga.
+        regiao_atual = obter_regiao_cidade(dados.get("empresa"), dados.get("cidade"))
+        if regiao_atual and regiao_atual != dados.get("regiao"):
+            avisar(f"🔁 Regional atualizada: {dados.get('regiao') or '—'} → {regiao_atual}")
+            dados["regiao"] = regiao_atual
 
         lock_obtido, dono = adquirir_lock_automacao(quem=quem_da_trava)
     except Exception as e:
@@ -217,6 +225,10 @@ def executar_agendamento(config, ag, status_cb=None):
             registrar_ticket_ids(ids_colhidos)
             _finalizar_agendamento(ag["id"], AG_ERRO, chamado_pai, None,
                                    erro="Falhou após criar o chamado pai (sem filho)")
+            # Com pai, `reabrir_agendamento()` recusa: estes anexos não serão
+            # usados de novo por aqui, e a foto já está no corpo do pai no
+            # OTRS, de onde se divide o filho à mão.
+            _remover_anexos_agendamento(ag["id"])
             avisar(f"❌ Falhou após criar o pai {chamado_pai}; registrado no histórico sem filho.")
         else:
             _finalizar_agendamento(ag["id"], AG_ERRO, erro="A automação falhou (ver log)")
