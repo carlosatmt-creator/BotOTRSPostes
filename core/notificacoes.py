@@ -30,6 +30,15 @@ def normalizar_numero_whatsapp(numero):
     """Deixa só os dígitos. '(34) 91234-5678' e '5534912345678' viram o mesmo."""
     return re.sub(r"\D", "", numero or "")
 
+def numero_whatsapp_valido(numero):
+    """55 + DDD + número (12 ou 13 dígitos), já normalizado — ou "".
+
+    A mesma regra que a validação já aplicava aos supervisores; a cópia fixa
+    ficava de fora, e é ela que recebe os ALERTAS do servidor.
+    """
+    num = normalizar_numero_whatsapp(numero)
+    return num if num.startswith("55") and 12 <= len(num) <= 13 else ""
+
 def carregar_notificacoes():
     """Lê notificacoes.json. Se não existir, devolve o padrão (comportamento antigo)."""
     padrao = _config_notificacoes_padrao()
@@ -109,8 +118,15 @@ def validar_notificacoes(dados):
         erros.append(f"Atribuição para supervisor inexistente: {', '.join(orfaos)}.")
 
     copia = dados.get("copia_fixa") or {}
-    if copia.get("ativo") and not normalizar_numero_whatsapp(copia.get("numero")):
+    num_copia = normalizar_numero_whatsapp(copia.get("numero"))
+    if copia.get("ativo") and not num_copia:
         erros.append("A cópia fixa está ligada mas sem número.")
+    elif num_copia and not numero_whatsapp_valido(num_copia):
+        # Mesmo desligada: `destino_de_alertas()` usa este número para os
+        # alertas do servidor, e um número errado ali faz o alerta de "chamado
+        # NÃO foi aberto" sumir no vazio.
+        erros.append(
+            f"Número da cópia fixa parece inválido ({num_copia}): use 55 + DDD + número.")
 
     return list(dict.fromkeys(erros))   # sem repetir a mesma queixa
 

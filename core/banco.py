@@ -411,7 +411,9 @@ def chamados_sem_aviso(desde):
                 "chamado": chamado, "quando": quando,
                 "destinatarios": tentativas, "erro": (erro or "").strip(),
             })
-    sem_aviso.sort(key=lambda r: r["quando"], reverse=True)
+    # `chamado` desempata: dois registros no mesmo segundo trocavam de "último"
+    # ao acaso, e o cooldown compara justamente o último.
+    sem_aviso.sort(key=lambda r: (r["quando"], r["chamado"]), reverse=True)
     return sem_aviso
 
 def verificacao_mais_recente():
@@ -700,7 +702,7 @@ def agendamentos_com_erro(desde, agora=None):
     with _conexao_agendamentos() as conn:
         conn.row_factory = sqlite3.Row
         cur = conn.execute(
-            "SELECT * FROM agendamentos WHERE status = ? ORDER BY executado_em DESC",
+            "SELECT * FROM agendamentos WHERE status = ? ORDER BY executado_em DESC, id DESC",
             (AG_ERRO,),
         )
         linhas = [_linha_agendamento(r) for r in cur.fetchall()]

@@ -228,9 +228,23 @@ def notificar_supervisor_whatsapp(config, dados, chamado_filho, caminhos_imagens
             try:
                 avisar(f"📲 Enviando WhatsApp para {rotulo}...")
                 cliente.enviar_texto(numero, texto)
+                # O TEXTO é o aviso: traz cidade, data e o link do chamado. O
+                # anexo vai num envio separado, e falhar nele não desfaz o que
+                # já chegou. Até 17/10/2026 os dois dividiam um `try`, e um
+                # anexo recusado gravava o destinatário como NÃO avisado — com
+                # um supervisor só, o `/saude` acusava "ninguém foi avisado"
+                # (503 + alerta) sobre um supervisor que leu a mensagem.
+                com_anexo, erro_anexo = False, None
                 if anexo:
-                    tipo = cliente.enviar_midia(numero, anexo, f"Anexo {chamado_filho or '?'}")
-                    logger.info(f"Anexo enviado a {rotulo} como {tipo}: {os.path.basename(anexo)}")
+                    try:
+                        tipo = cliente.enviar_midia(numero, anexo, f"Anexo {chamado_filho or '?'}")
+                        logger.info(f"Anexo enviado a {rotulo} como {tipo}: {os.path.basename(anexo)}")
+                        com_anexo = True
+                    except Exception as e:
+                        logger.warning(f"⚠️ Texto entregue a {rotulo}, mas o anexo falhou: {e}",
+                                       exc_info=True)
+                        avisar(f"⚠️ {rotulo} recebeu o texto, mas não o anexo: {e}")
+                        erro_anexo = f"Texto entregue; falha no anexo: {type(e).__name__}: {e}"
                 enviados += 1
                 avisar(f"✅ WhatsApp enviado para {rotulo}.")
                 # Registra por DESTINATÁRIO, não por chamado: quando um número
@@ -238,7 +252,7 @@ def notificar_supervisor_whatsapp(config, dados, chamado_filho, caminhos_imagens
                 # justamente quem ficou sem o aviso.
                 registrar_notificacao(
                     chamado_filho, dados.get("cidade"), dados.get("regiao"),
-                    rotulo, numero, sucesso=True, com_anexo=bool(anexo),
+                    rotulo, numero, sucesso=True, com_anexo=com_anexo, erro=erro_anexo,
                 )
             except Exception as e:
                 logger.warning(f"⚠️ Falha ao enviar WhatsApp para {rotulo}: {e}", exc_info=True)

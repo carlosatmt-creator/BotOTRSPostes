@@ -529,3 +529,96 @@ def test_disco_normalizado_ainda_esquece_o_cooldown_do_disco(core, disco_em, env
     disco_em(95)                       # encheu de novo: avisa na hora
     core.alertar_se_preciso(None, enviar=enviados)
     assert len(enviados) == 2, "o segundo enchimento tinha que avisar na hora"
+
+
+def test_falha_nova_fura_o_cooldown_da_anterior(core, backup_recente, enviados):
+    """O cooldown é para não REPETIR o aviso, não para calar o seguinte: o #10
+    alertava às 8h e o #11, falhando às 10h, não chegava a ninguém."""
+    _agendamento_que_falhou(core, ha_horas=0)
+    core.alertar_execucoes_que_falharam(None, enviar=enviados)
+
+    segundo = _agendamento_que_falhou(core, ha_horas=0)
+    core.alertar_execucoes_que_falharam(None, enviar=enviados)
+
+    assert len(enviados) == 2
+    assert f"#{segundo}" in enviados[1][1]
+
+
+def test_o_texto_do_alerta_conta_o_que_a_lista_conta(core, backup_recente, enviados):
+    """A lista inclui falha antiga com obra por vir; "nas últimas 24h" mentia."""
+    _agendamento_que_falhou(core, ha_horas=0)
+    msg = core.alertar_execucoes_que_falharam(None, enviar=enviados)
+
+    assert "ou obra ainda por vir" in msg
+
+
+def test_alerta_nao_vai_para_numero_invalido(core, saude_mod, monkeypatch):
+    """Um número inválido na cópia fixa escondia o WHATSAPP_DESTINO."""
+    core.salvar_notificacoes({
+        "enviar_supervisor": True, "supervisores": {}, "por_regional": {},
+        "por_cidade": {}, "copia_fixa": {"ativo": True, "numero": "349999"},
+    })
+    monkeypatch.setenv("WHATSAPP_DESTINO", "5534988887777")
+
+    assert saude_mod.destino_de_alertas() == "5534988887777"
+
+
+def test_heartbeat_nunca_e_lido_pela_metade(core, saude_mod):
+    """O `/saude` lê o heartbeat de OUTRO container. Com `open(..., "w")` o
+    arquivo ficava vazio por um instante a cada 15s, e quem lesse ali via
+    "executor sem sinal" — 503."""
+    import json
+    import threading
+    core.registrar_heartbeat()
+    parar, vazios = threading.Event(), []
+
+    def ler():
+        while not parar.is_set():
+            try:
+                with open(saude_mod.HEARTBEAT_FILE, encoding="utf-8") as f:
+                    json.loads(f.read())
+            except json.JSONDecodeError:
+                vazios.append(1)
+            except OSError:
+                pass   # no Windows, abrir durante o `os.replace` pode falhar
+
+    leitor = threading.Thread(target=ler)
+    leitor.start()
+    for _ in range(400):
+        core.registrar_heartbeat()
+    parar.set()
+    leitor.join()
+
+    assert vazios == []
+
+
+def test_reaberto_que_falha_de_novo_tambem_avisa(core, backup_recente, enviados):
+    """Reabrir mantém o id. Comparar só o id calaria a segunda falha do mesmo
+    agendamento — que é outro chamado não aberto, tanto quanto o de outro."""
+    ag_id = _agendamento_que_falhou(core, ha_horas=1)
+    core.alertar_execucoes_que_falharam(None, enviar=enviados)
+
+    core.reabrir_agendamento(ag_id)
+    core._finalizar_agendamento(ag_id, core.AG_ERRO, erro="falhou de novo")
+    core.alertar_execucoes_que_falharam(None, enviar=enviados)
+
+    assert len(enviados) == 2
+
+
+def test_falha_nova_no_mesmo_segundo_tambem_avisa(core, backup_recente, enviados):
+    """`executado_em` tem resolução de segundo. Sem o `id` de desempate, duas
+    falhas no mesmo segundo trocavam de "última" ao acaso, e o cooldown —
+    que compara justamente a última — podia calar a nova."""
+    import sqlite3
+    from core import banco as _b
+    primeiro = _agendamento_que_falhou(core, ha_horas=0)
+    core.alertar_execucoes_que_falharam(None, enviar=enviados)
+    segundo = _agendamento_que_falhou(core, ha_horas=0)
+    with sqlite3.connect(_b.HISTORICO_DB_PATH) as conn:
+        conn.execute("UPDATE agendamentos SET executado_em ="
+                     " (SELECT executado_em FROM agendamentos WHERE id = ?) WHERE id = ?",
+                     (primeiro, segundo))
+
+    core.alertar_execucoes_que_falharam(None, enviar=enviados)
+
+    assert len(enviados) == 2 and f"#{segundo}" in enviados[1][1]

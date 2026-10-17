@@ -22,8 +22,9 @@ from datetime import datetime, timedelta
 from core.banco import (agendamentos_a_executar, agendamentos_com_erro,
                         chamados_sem_aviso,
                         verificacao_mais_recente)
+from core.arquivos import gravar_json_atomico
 from core.config import FUSO_BRASIL, LOG_DIR, agora_br
-from core.notificacoes import carregar_notificacoes, normalizar_numero_whatsapp
+from core.notificacoes import carregar_notificacoes, numero_whatsapp_valido
 
 logger = logging.getLogger(__name__)
 
@@ -115,9 +116,12 @@ def registrar_heartbeat():
     Falhar em gravar o carimbo não pode derrubar o laço: o trabalho dele é
     abrir chamado, não se reportar.
     """
+    # Atômico: o `open(..., "w")` truncava o arquivo antes de escrever, e o
+    # `/saude` (outro container) que lesse nesse instante via um JSON vazio —
+    # "executor sem sinal", 503. A cada 15s, para sempre.
     try:
-        with open(HEARTBEAT_FILE, "w", encoding="utf-8") as f:
-            json.dump({"em": agora_br().isoformat(), "pid": os.getpid()}, f)
+        gravar_json_atomico(HEARTBEAT_FILE, {"em": agora_br().isoformat(), "pid": os.getpid()},
+                            com_backup=False)
     except OSError as e:
         logger.warning(f"⚠️ Não foi possível gravar o sinal de vida do executor: {e}")
 
@@ -336,13 +340,21 @@ def _estado_do_alerta():
         return {}
 
 
-def _no_cooldown(estado, chave):
+def _no_cooldown(estado, chave, campo_ultimo=None, ultimo=None):
     """Este motivo já foi alertado há menos de `ALERTA_COOLDOWN_H`?
 
     O cooldown é POR MOTIVO: disco cheio não pode calar o aviso de execução que
     falhou. Foram problemas diferentes desde o começo — o arquivo é que era um
     só, por ter nascido quando só havia disco.
+
+    E não vale para um item NOVO (`ultimo` diferente do que foi alertado). O
+    cooldown existe para não repetir o mesmo aviso; até 17/10/2026 ele calava
+    também o seguinte: o #10 falhava às 8h e alertava, o #11 falhava às 10h e
+    ninguém ficava sabendo que mais um chamado não tinha sido aberto.
     """
+    if campo_ultimo and isinstance(estado.get(chave), dict):
+        if str(estado[chave].get(campo_ultimo)) != str(ultimo):
+            return False
     carimbo = (estado.get(chave) or {}).get("alertado_em") if isinstance(estado.get(chave), dict) else None
     # Compatibilidade com o formato antigo (chave `alertado_em` na raiz), que
     # existe nos servidores que já rodaram versões anteriores.
@@ -360,8 +372,7 @@ def _marcar_alertado(chave, extra=None):
     estado = _estado_do_alerta()
     estado.pop("alertado_em", None)   # migra o formato antigo na primeira escrita
     estado[chave] = {"alertado_em": agora_br().isoformat(), **(extra or {})}
-    with open(ALERTA_DISCO_FILE, "w", encoding="utf-8") as f:
-        json.dump(estado, f, ensure_ascii=False)
+    gravar_json_atomico(ALERTA_DISCO_FILE, estado, com_backup=False)
 
 
 def _limpar_motivo(chave):
@@ -378,8 +389,7 @@ def _limpar_motivo(chave):
     estado.pop(chave, None)
     estado.pop("alertado_em", None)   # formato antigo, só do disco
     try:
-        with open(ALERTA_DISCO_FILE, "w", encoding="utf-8") as f:
-            json.dump(estado, f, ensure_ascii=False)
+        gravar_json_atomico(ALERTA_DISCO_FILE, estado, com_backup=False)
     except OSError:
         return False
     return True
@@ -403,7 +413,10 @@ def alertar_execucoes_que_falharam(config, enviar=None):
             # avise na hora, em vez de esperar as seis horas de uma anterior.
             _limpar_motivo("execucao")
             return None
-        if _no_cooldown(estado, "execucao"):
+        # `id@executado_em`, não só o id: um agendamento REABERTO que falha de
+        # novo mantém o id, e é uma falha nova tanto quanto a de outro.
+        chave_ultimo = f"{erros[0]['id']}@{erros[0].get('executado_em')}"
+        if _no_cooldown(estado, "execucao", "ultimo_chave", chave_ultimo):
             return None
 
         numero = destino_de_alertas()
@@ -418,8 +431,11 @@ def alertar_execucoes_que_falharam(config, enviar=None):
         dados = json.loads(ag.get("dados_json") or "{}")
         mensagem = (
             f"🚨 *Bot OTRS — chamado NÃO foi aberto*\n\n"
-            f"A automação falhou em *{len(erros)}* agendamento(s) nas últimas "
-            f"{AG_ERRO_JANELA_H}h.\n\n"
+            # "ou obra ainda por vir": a lista não é só das últimas horas —
+            # uma falha antiga com obra futura segue nela, e dizer "nas
+            # últimas 24h" contava um número que não batia com o texto.
+            f"A automação tem *{len(erros)}* agendamento(s) em erro (falha nas "
+            f"últimas {AG_ERRO_JANELA_H}h, ou obra ainda por vir).\n\n"
             f"Último: *#{ag['id']}* — {dados.get('cidade', 'cidade não registrada')}, "
             f"obra em {ag.get('data_obra') or 'data não registrada'}\n"
             f"Motivo: {(ag.get('ultimo_erro') or 'não registrado')[:200]}\n\n"
@@ -429,7 +445,8 @@ def alertar_execucoes_que_falharam(config, enviar=None):
             from core.whatsapp import EvolutionWhatsApp
             enviar = EvolutionWhatsApp(config).enviar_texto
         enviar(numero, mensagem)
-        _marcar_alertado("execucao", {"quantidade": len(erros), "ultimo_id": ag["id"]})
+        _marcar_alertado("execucao", {"quantidade": len(erros), "ultimo_id": ag["id"],
+                                      "ultimo_chave": chave_ultimo})
         logger.warning(f"[saude] alerta de execução enviado ({len(erros)} erro(s)).")
         return mensagem
     except Exception:
@@ -458,7 +475,7 @@ def alertar_chamados_sem_aviso(config, enviar=None):
             # PRÓXIMA falha avise na hora, sem herdar a espera de uma anterior.
             _limpar_motivo("sem_aviso")
             return None
-        if _no_cooldown(estado, "sem_aviso"):
+        if _no_cooldown(estado, "sem_aviso", "ultimo", sem_aviso[0]["chamado"]):
             return None
 
         numero = destino_de_alertas()
@@ -502,8 +519,10 @@ def destino_de_alertas():
     uma coisa para alguém esquecer de preencher.
     """
     copia = (carregar_notificacoes() or {}).get("copia_fixa") or {}
-    numero = normalizar_numero_whatsapp(copia.get("numero"))
-    return numero or normalizar_numero_whatsapp(os.getenv("WHATSAPP_DESTINO"))
+    # Só número VÁLIDO. Um inválido na cópia fixa escondia o WHATSAPP_DESTINO,
+    # e o alerta ia para um número que a Evolution recusa.
+    numero = numero_whatsapp_valido(copia.get("numero"))
+    return numero or numero_whatsapp_valido(os.getenv("WHATSAPP_DESTINO"))
 
 
 def alertar_se_preciso(config, enviar=None):

@@ -296,3 +296,39 @@ def test_tabela_nasce_em_banco_que_ja_existia(core, banco_mod):
     core.registrar_notificacao("222", "Patos de Minas", "Alto Paranaíba",
                                "Fulano", "5534911111111", sucesso=True)
     assert len(core.listar_notificacoes()) == 1
+
+
+def test_anexo_que_falha_nao_desfaz_o_texto_entregue(core, dados_validos, dois_destinos,
+                                                     cliente_falso, config_falso,
+                                                     temp_uploads, monkeypatch):
+    """O texto é o aviso (cidade, data, link). Com os dois no mesmo `try`, um
+    anexo recusado gravava o supervisor como NÃO avisado e, com um só
+    destinatário, o `/saude` acusava "ninguém foi avisado" sobre quem leu."""
+    import os
+    foto = os.path.join(temp_uploads, "local.png")
+    with open(foto, "wb") as f:
+        f.write(b"\x89PNG")
+
+    def midia_quebrada(self, numero, caminho, legenda):
+        raise RuntimeError("413 arquivo grande demais")
+
+    monkeypatch.setattr(cliente_falso, "enviar_midia", midia_quebrada)
+
+    assert core.notificar_supervisor_whatsapp(config_falso, dados_validos,
+                                              "2026080100009", [foto]) is True
+    envios = core.listar_notificacoes()
+    assert all(e["sucesso"] == 1 and e["com_anexo"] == 0 for e in envios)
+    assert all("Texto entregue" in (e["erro"] or "") for e in envios)
+    from datetime import timedelta
+    assert core.chamados_sem_aviso(core.agora_br() - timedelta(hours=1)) == []
+
+
+def test_numero_da_copia_fixa_invalido_e_recusado(core):
+    """A cópia fixa recebe os ALERTAS do servidor, e era a única sem a regra
+    de 55 + DDD que os supervisores já tinham."""
+    erros = core.validar_notificacoes({
+        "enviar_supervisor": True, "supervisores": {}, "por_regional": {},
+        "por_cidade": {}, "copia_fixa": {"ativo": False, "numero": "34 9999-1234"},
+    })
+
+    assert any("cópia fixa" in e and "inválido" in e for e in erros), erros

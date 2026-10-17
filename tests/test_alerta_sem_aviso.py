@@ -202,3 +202,19 @@ def test_reconhecer_um_chamado_nao_afeta_outro(core, registrar):
 
     restantes = core.chamados_sem_aviso(_janela(core))
     assert [c["chamado"] for c in restantes] == ["2026081762000777"]
+
+
+def test_chamado_novo_sem_aviso_fura_o_cooldown(core, registrar, monkeypatch):
+    """O cooldown evita repetir o aviso do MESMO chamado; um chamado novo que
+    também não avisou ninguém é outra equipe sem saber da obra."""
+    from core import saude
+    monkeypatch.setattr(saude, "destino_de_alertas", lambda: "5534999999999")
+    enviados = []
+
+    registrar("2026081162000489", [("Supervisor Rafael", False)])
+    saude.alertar_chamados_sem_aviso(config=None, enviar=lambda n, t: enviados.append(t))
+    registrar("2026081162000512", [("Supervisor Rafael", False)])
+    saude.alertar_chamados_sem_aviso(config=None, enviar=lambda n, t: enviados.append(t))
+
+    assert len(enviados) == 2
+    assert "2026081162000512" in enviados[1]
