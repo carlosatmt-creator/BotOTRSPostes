@@ -7,6 +7,7 @@ import logging
 import os
 import secrets
 import threading
+import time
 from datetime import datetime, timedelta
 
 from core.config import BASE_DIR, LOG_DIR, agora_br
@@ -81,6 +82,9 @@ AUTOMACAO_LOCK_FILE = os.path.join(LOG_DIR, ".automacao_em_andamento.json")
 # do container, erro fatal) e liberamos - senão uma falha travaria o app para
 # sempre, o que seria pior que o problema original.
 AUTOMACAO_LOCK_TIMEOUT_MIN = 15
+# Trava ilegível mais nova que isto é a de alguém que acabou de criá-la e ainda
+# está escrevendo — ver `adquirir_lock_automacao`.
+AUTOMACAO_LOCK_ILEGIVEL_IDADE_S = 5
 
 def _ler_lock_automacao():
     try:
@@ -128,6 +132,17 @@ def adquirir_lock_automacao(quem="operador"):
             except (ValueError, TypeError):
                 logger.warning("⚠️ Trava de automação com data inválida; liberando.")
         else:
+            # Ilegível pode ser só RECÉM-CRIADA: o `O_EXCL` lá embaixo cria o
+            # arquivo e só depois escreve o JSON. Quem lesse nesse intervalo
+            # via um arquivo vazio, apagava a trava do outro e adquiria também
+            # — dois donos, o que a trava existe para impedir. Arquivo novo
+            # demais é tratado como ocupado; corrompido de verdade envelhece.
+            try:
+                idade = time.time() - os.path.getmtime(AUTOMACAO_LOCK_FILE)
+            except OSError:
+                idade = None
+            if idade is not None and idade < AUTOMACAO_LOCK_ILEGIVEL_IDADE_S:
+                return False, None
             logger.warning("⚠️ Trava de automação ilegível/corrompida; liberando.")
         if obsoleta:
             # Precisa apagar de fato: o O_EXCL abaixo falha se o arquivo existir,
@@ -257,6 +272,12 @@ _LOCKOUT_TRAVA = threading.Lock()
 def _registrar_tentativa_falha_painel():
     with _LOCKOUT_TRAVA:
         estado = _ler_lockout()
+        # Bloqueio que já venceu zera a conta. Sem isto o contador ficava em 5
+        # depois dos 15 minutos, e UM erro de digitação trancava de novo por
+        # mais 15 — o operador nunca voltava a ter as cinco tentativas.
+        if estado.get("bloqueado_ate") and not _painel_esta_bloqueado()[0]:
+            estado["tentativas"] = 0
+            estado["bloqueado_ate"] = None
         estado["tentativas"] = estado.get("tentativas", 0) + 1
         if estado["tentativas"] >= LOCKOUT_MAX_TENTATIVAS:
             estado["bloqueado_ate"] = (agora_br() + timedelta(minutes=LOCKOUT_DURACAO_MINUTOS)).isoformat()
