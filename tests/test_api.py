@@ -653,3 +653,20 @@ def test_reabrir_exige_token(cliente, corpo_valido, core):
                      headers={"X-API-Key": "errado"})
     assert r.status_code == 401
     assert core.obter_agendamento(ag_id)["status"] == core.AG_ERRO
+
+
+def test_um_carimbo_malformado_nao_derruba_a_lista_de_agendamentos(cliente, core, agendar):
+    """Um registro com `executar_em` ilegível fazia `GET /agendamentos`
+    inteiro responder 500, e a aba Agendados sumia por causa de uma linha."""
+    bom = agendar(dias_para_executar=2, dias_ate_a_obra=5)
+    ruim = agendar(dias_para_executar=3, dias_ate_a_obra=5)
+    import core.banco as banco_mod
+    with banco_mod._conexao_agendamentos() as conn:
+        conn.execute("UPDATE agendamentos SET executar_em = 'lixo' WHERE id = ?", (ruim,))
+
+    resposta = cliente.get("/agendamentos")
+
+    assert resposta.status_code == 200
+    por_id = {a["id"]: a for a in resposta.json()}
+    assert por_id[ruim]["executar_em"] is None
+    assert por_id[bom]["executar_em"]

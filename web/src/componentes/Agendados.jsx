@@ -13,7 +13,8 @@ import {
   Linha, NumeroChamado, Rotulo, Selo, TD, TH, Vazio,
 } from '../ui.jsx'
 
-const quando = (iso) => new Date(iso).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
+// `iso` pode vir nulo: a API devolve null para carimbo malformado em vez de 500.
+const quando = (iso) => (iso ? new Date(iso).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '?')
 
 // A COR carrega a informação aqui: quem varre a lista acha o vermelho sem ler.
 const ROTULO = {
@@ -75,8 +76,8 @@ export default function Agendados({ aoMudar }) {
       // tinha campo de edição pendente para atualizar.
       let novo = atual
       for (const ag of lista) {
-        const dia = ag.executar_em.slice(0, 10)
-        const hora = ag.executar_em.slice(11, 16)
+        const dia = (ag.executar_em || '').slice(0, 10)
+        const hora = (ag.executar_em || '').slice(11, 16)
         if (!novo[ag.id] || novo[ag.id].origem !== ag.executar_em) {
           if (novo === atual) novo = { ...atual }
           novo[ag.id] = { dia, hora, origem: ag.executar_em }
@@ -234,8 +235,8 @@ export default function Agendados({ aoMudar }) {
                       definirEdicao((e) => ({
                         ...e,
                         [ag.id]: {
-                          dia: ag.executar_em.slice(0, 10),
-                          hora: ag.executar_em.slice(11, 16),
+                          dia: (ag.executar_em || '').slice(0, 10),
+                          hora: (ag.executar_em || '').slice(11, 16),
                           origem: ag.executar_em,
                         },
                       }))

@@ -187,7 +187,9 @@ class NovoAgendamento(BaseModel):
 class RespostaAgendamento(BaseModel):
     id: int
     status: str
-    executar_em: datetime
+    # Opcional: um carimbo malformado num registro derrubava `GET /agendamentos`
+    # INTEIRO com 500, e a aba Agendados sumia por causa de uma linha.
+    executar_em: Optional[datetime]
     data_obra: Optional[str]
     empresa: Optional[str]
     cidade: Optional[str]
@@ -238,7 +240,7 @@ def _para_resposta(ag: dict) -> RespostaAgendamento:
     return RespostaAgendamento(
         id=ag["id"],
         status=ag["status"],
-        executar_em=datetime.fromisoformat(ag["executar_em"]),
+        executar_em=_data_ou_nada(ag.get("executar_em")),
         data_obra=ag.get("data_obra"),
         empresa=dados.get("empresa"),
         cidade=dados.get("cidade"),
