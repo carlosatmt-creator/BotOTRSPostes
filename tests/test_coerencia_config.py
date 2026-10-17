@@ -993,3 +993,17 @@ def test_o_token_do_tunel_nao_esta_no_compose_versionado():
         "o cloudflared perdeu o env_file e passaria a depender de variavel "
         "interpolada do .env da aplicacao"
     )
+
+
+def test_a_tela_reconhece_a_mensagem_do_guarda_de_duplicata():
+    """A aba Agendados esconde o "Reabrir" do erro de `ChamadoJaExiste` pelo
+    INÍCIO da mensagem que o executor grava. Se um dos dois mudar o texto, o
+    botão volta a aparecer e reabrir vira um laço de volta ao mesmo erro."""
+    import re
+    from pathlib import Path
+    raiz = Path(__file__).resolve().parent.parent
+    js = (raiz / "web" / "src" / "agendados-dados.js").read_text(encoding="utf-8")
+    prefixo = re.search(r"PREFIXO_JA_EXISTE = '([^']+)'", js).group(1)
+    executor = (raiz / "core" / "executor.py").read_text(encoding="utf-8")
+
+    assert f'"{prefixo} no OTRS "' in executor

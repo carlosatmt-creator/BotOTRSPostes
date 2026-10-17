@@ -104,15 +104,17 @@ export default function Agendados({ aoMudar }) {
       definirErro('A nova data/hora precisa ser no futuro.')
       return
     }
-    await agir((id) => api.remarcar(id, novo.toISOString()), ag.id)
-    definirRemarcando(null)
+    if (await agir((id) => api.remarcar(id, novo.toISOString()), ag.id)) definirRemarcando(null)
   }
 
   /** Reabre um agendamento que falhou: sem data = agora, com data = remarcado. */
   async function reabrir(ag, comData) {
     if (!comData) {
-      await agir((id) => api.reabrir(id), ag.id)
-      definirReabrindo(null)
+      // "Abrir agora" executa já: acompanha, como o "Criar agora".
+      if (await agir((id) => api.reabrir(id), ag.id)) {
+        definirReabrindo(null)
+        definirAcompanhando(ag.id)
+      }
       return
     }
     const { dia, hora } = edicao[ag.id] || {}
@@ -124,19 +126,24 @@ export default function Agendados({ aoMudar }) {
       definirErro('A data/hora precisa ser no futuro. Para executar imediatamente, use “Abrir agora”.')
       return
     }
-    await agir((id) => api.reabrir(id, novo.toISOString()), ag.id)
-    definirReabrindo(null)
+    if (await agir((id) => api.reabrir(id, novo.toISOString()), ag.id)) definirReabrindo(null)
   }
 
+  /** Devolve se deu certo: quem chama só fecha o formulário (ou abre o
+   *  acompanhamento) no sucesso. Antes não devolvia nada, e um "Criar agora"
+   *  recusado com 409 abria o painel de execução de algo que não ia rodar;
+   *  um remarcar recusado fechava o formulário e perdia o que foi digitado. */
   async function agir(acao, id) {
     try {
       await acao(id)
       await carregar()
       aoMudar?.()
+      return true
     } catch (e) {
       // A API responde 409 explicando (ex.: "está sendo executado agora e não
       // pode ser cancelado"). Mostrar o texto dela é melhor que traduzir.
       definirErro(e.message)
+      return false
     }
   }
 
@@ -189,8 +196,7 @@ export default function Agendados({ aoMudar }) {
                         sendo o executor, um robô por vez. */}
                     <Botao variante="primario" tamanho="sm" icone={Play}
                            onClick={async () => {
-                             await agir(api.executarAgora, ag.id)
-                             definirAcompanhando(ag.id)
+                             if (await agir(api.executarAgora, ag.id)) definirAcompanhando(ag.id)
                            }}>Criar agora</Botao>
                     <Botao variante="secundario" tamanho="sm" icone={CalendarClock}
                            onClick={() => { definirRemarcando(ag.id); definirErro(null) }}>

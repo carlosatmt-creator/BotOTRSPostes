@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
-  ABERTOS, motivoParaNaoReabrir, particionarAgendamentos, podeReabrir,
+  ABERTOS, MAX_FALHAS_SEGUIDAS, PREFIXO_JA_EXISTE, continuaAcompanhando, motivoParaNaoReabrir, particionarAgendamentos, podeReabrir,
 } from './agendados-dados.js'
 
 /** Um agendamento com o mínimo que a partição olha. */
@@ -115,5 +115,26 @@ describe('reabrir agendamento que falhou', () => {
     // A tabela de encerrados renderiza durante a recarga da lista.
     expect(podeReabrir(undefined)).toBe(false)
     expect(podeReabrir(null)).toBe(false)
+  })
+})
+
+describe('reabrir o que o guarda de duplicata barrou', () => {
+  const comErro = (extras = {}) => ({ id: 1, status: 'erro', chamado_pai: null, ...extras })
+
+  it('não oferece reabrir: seria um laço de volta ao mesmo erro', () => {
+    const ag = comErro({ ultimo_erro: `${PREFIXO_JA_EXISTE} no OTRS (2026101662000733). Confira antes de abrir outro.` })
+    expect(podeReabrir(ag)).toBe(false)
+    expect(motivoParaNaoReabrir(ag)).toMatch(/agendamento novo/)
+  })
+
+  it('erro comum continua reabrível', () => {
+    expect(podeReabrir(comErro({ ultimo_erro: 'A automação falhou (ver log)' }))).toBe(true)
+  })
+})
+
+describe('acompanhamento de execução', () => {
+  it('insiste até o limite e então para', () => {
+    expect(continuaAcompanhando(MAX_FALHAS_SEGUIDAS - 1)).toBe(true)
+    expect(continuaAcompanhando(MAX_FALHAS_SEGUIDAS)).toBe(false)
   })
 })

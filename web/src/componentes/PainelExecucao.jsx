@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api.js'
+import { continuaAcompanhando, MAX_FALHAS_SEGUIDAS } from '../agendados-dados.js'
 import {
   AlertCircle, AlertTriangle, Bot, CheckCircle2, ClipboardList, Hourglass,
   Paperclip, Play, Scissors, Search, X, XCircle,
@@ -51,6 +52,12 @@ function Passo({ texto }) {
 export default function PainelExecucao({ id, aoFechar }) {
   const [estado, definirEstado] = useState(null)
   const [erro, definirErro] = useState(null)
+  // `desistiu`: as tentativas se esgotaram e o polling PAROU. Até 17/10/2026
+  // a tela não sabia disso e seguia dizendo "Continuando a tentar…" com a
+  // barra de "Em andamento" animada, para sempre — mentindo duas vezes.
+  // `rodada` só existe para o botão "Retomar" reiniciar o efeito.
+  const [desistiu, definirDesistiu] = useState(false)
+  const [rodada, definirRodada] = useState(0)
 
   useEffect(() => {
     let vivo = true
@@ -62,6 +69,7 @@ export default function PainelExecucao({ id, aoFechar }) {
         const novo = await api.execucao(id)
         if (!vivo) return
         falhasSeguidas = 0
+        definirDesistiu(false)
         definirEstado(novo)
         // Uma consulta que deu certo apaga o erro de uma falha anterior — sem
         // isto a tela ficava presa no aviso de erro para sempre, mesmo depois
@@ -78,12 +86,15 @@ export default function PainelExecucao({ id, aoFechar }) {
         // aqui não significa que ele parou. Desistir de primeira faria a tela
         // dizer "falhou" para sempre enquanto o chamado continua sendo criado
         // do mesmo jeito. Por isso insiste um pouco antes de desistir de vez.
-        if (falhasSeguidas < 5) timer = setTimeout(consultar, 2000)
+        if (continuaAcompanhando(falhasSeguidas)) timer = setTimeout(consultar, 2000)
+        else definirDesistiu(true)
       }
     }
     consultar()
     return () => { vivo = false; clearTimeout(timer) }
-  }, [id])
+  }, [id, rodada])
+
+  const retomar = () => { definirDesistiu(false); definirErro(null); definirRodada((n) => n + 1) }
 
   // Erro SEM nenhum estado conhecido ainda (a primeira consulta falhou, ou as
   // tentativas seguintes se esgotaram): não há nada além do erro para mostrar.
@@ -91,6 +102,11 @@ export default function PainelExecucao({ id, aoFechar }) {
     return (
       <Aviso tom="erro" icone={AlertCircle}>
         Não consegui acompanhar a execução: {erro}
+        {desistiu && (
+          <div className="mt-2">
+            <Botao variante="secundario" tamanho="sm" onClick={retomar}>Tentar de novo</Botao>
+          </div>
+        )}
       </Aviso>
     )
   }
@@ -106,9 +122,19 @@ export default function PainelExecucao({ id, aoFechar }) {
           progresso, resultado) em vez de trocá-la por um card de erro — o
           robô continua rodando no executor, então sumir com o que já se sabe
           seria uma informação a menos, não a mais. */}
-      {erro && (
+      {erro && !desistiu && (
         <Aviso tom="erro" icone={AlertCircle}>
           Não consegui atualizar agora ({erro}). Continuando a tentar…
+        </Aviso>
+      )}
+      {desistiu && (
+        <Aviso tom="erro" icone={AlertCircle}>
+          Perdi o contato com o servidor depois de {MAX_FALHAS_SEGUIDAS} tentativas ({erro}).
+          A execução continua no servidor; o que parou foi esta tela de acompanhá-la — o
+          que aparece abaixo é o último estado visto.
+          <div className="mt-2">
+            <Botao variante="secundario" tamanho="sm" onClick={retomar}>Retomar acompanhamento</Botao>
+          </div>
         </Aviso>
       )}
       <div className="flex items-center justify-between gap-3 border-b border-zinc-800/80 pb-3">
@@ -135,7 +161,9 @@ export default function PainelExecucao({ id, aoFechar }) {
           {/* Barra INDETERMINADA de propósito: o robô relata passos, não
               percentuais, e uma barra que anda sozinha inventaria um número
               que o sistema não sabe. Ela diz "está vivo", que é o que falta. */}
-          <Progresso rotulo="Em andamento" />
+          {/* Sem a barra animada quando o acompanhamento parou: ela diria
+              "está vivo" sobre algo que esta tela já não sabe. */}
+          {!desistiu && <Progresso rotulo="Em andamento" />}
           <div className="bg-zinc-950 border border-zinc-800 rounded-lg p-3">
             <Passo texto={estado.progresso || 'iniciando…'} />
           </div>

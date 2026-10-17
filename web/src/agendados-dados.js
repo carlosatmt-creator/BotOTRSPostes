@@ -40,6 +40,13 @@ export function particionarAgendamentos(lista) {
  * OTRS deixa `chamado_pai` preenchido, e reabrir criaria um segundo chamado
  * para a mesma solicitação. Chamado duplicado não tem desfazer.
  */
+/**
+ * Início da mensagem que o executor grava quando o guarda de duplicata acha
+ * chamado com o mesmo assunto (`ChamadoJaExiste`). Há teste no Python
+ * exigindo que o executor e este arquivo usem o MESMO texto.
+ */
+export const PREFIXO_JA_EXISTE = 'Ja existe chamado com este assunto'
+
 export function motivoParaNaoReabrir(ag) {
   if (ag?.status !== 'erro') return 'Só agendamento encerrado com erro pode ser reaberto.'
   if (ag.chamado_pai) {
@@ -47,8 +54,28 @@ export function motivoParaNaoReabrir(ag) {
       + 'Reabrir abriria um segundo chamado para a mesma solicitação — '
       + 'confira o pai no OTRS e, se o filho faltar, abra-o a partir dele.'
   }
+  // Barrado pelo guarda de duplicata: o erro não grava `chamado_pai`, então
+  // passava pela regra acima — e reabrir era um laço. A reabertura conta
+  // como retentativa, o guarda roda de novo, acha o mesmo chamado e devolve
+  // ao erro. Um agendamento NOVO nasce sem tentativa e não passa pelo guarda:
+  // é a saída quando o encontrado é só um homônimo.
+  if ((ag.ultimo_erro || '').startsWith(PREFIXO_JA_EXISTE)) {
+    return 'O OTRS já tem chamado com este assunto, e reabrir esbarraria no mesmo '
+      + 'guarda e voltaria ao erro. Se o chamado encontrado é desta obra, dispense; '
+      + 'se é outro com assunto parecido, crie um agendamento novo.'
+  }
   return null
 }
 
 /** Atalho de leitura para a tela decidir se mostra os botões. */
 export const podeReabrir = (ag) => motivoParaNaoReabrir(ag) === null
+
+/**
+ * Quantas falhas SEGUIDAS o acompanhamento de uma execução aguenta antes de
+ * parar de consultar. O robô roda no executor, à parte: rede caindo aqui não
+ * quer dizer que ele parou, por isso insiste um pouco antes de desistir.
+ */
+export const MAX_FALHAS_SEGUIDAS = 5
+
+/** Depois de `falhas` seguidas, ainda vale tentar de novo? */
+export const continuaAcompanhando = (falhas) => falhas < MAX_FALHAS_SEGUIDAS
