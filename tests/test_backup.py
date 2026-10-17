@@ -232,11 +232,38 @@ def test_carimbo_ilegivel_fica_no_banco(tmp_path):
     with sqlite3.connect(caminho) as conn:
         conn.execute(
             "CREATE TABLE chamados (id INTEGER PRIMARY KEY, data_criacao TEXT,"
-            " assunto TEXT, status_pai TEXT, status_filho TEXT)")
-        conn.execute("INSERT INTO chamados (data_criacao, assunto, status_pai,"
-                     " status_filho) VALUES ('data estranha', 'sem data', 'Fechado', 'Fechado')")
+            " assunto TEXT, chamado_pai TEXT, chamado_filho TEXT,"
+            " status_pai TEXT, status_filho TEXT)")
+        conn.execute("INSERT INTO chamados (data_criacao, assunto, chamado_pai, chamado_filho,"
+                     " status_pai, status_filho) VALUES ('data estranha', 'sem data',"
+                     " '1', '2', 'Fechado', 'Fechado')")
 
     destino = tmp_path / "backups"
     destino.mkdir()
     assert bkp.podar_historico(str(caminho), str(destino), meses=1) == 0
     assert _assuntos(caminho) == ["sem data"]
+
+
+def test_poda_so_leva_o_que_esta_fechado_dos_dois_lados(tmp_path):
+    """"Diferente de Aberto" podava `Desconhecido` (leitura que falhou) e NULL,
+    que `numeros_para_verificar()` ainda consulta — sumiriam calados."""
+    caminho = tmp_path / "historico.db"
+    with sqlite3.connect(caminho) as conn:
+        conn.execute(
+            "CREATE TABLE chamados (id INTEGER PRIMARY KEY, data_criacao TEXT,"
+            " assunto TEXT, chamado_pai TEXT, chamado_filho TEXT,"
+            " status_pai TEXT, status_filho TEXT)")
+        velho = "01/01/2020 10:00:00"
+        conn.executemany(
+            "INSERT INTO chamados (data_criacao, assunto, chamado_pai, chamado_filho,"
+            " status_pai, status_filho) VALUES (?, ?, ?, ?, ?, ?)", [
+                (velho, "fechado", "1", "2", "Fechado", "Fechado"),
+                (velho, "sem filho", "3", None, "Fechado", None),
+                (velho, "desconhecido", "4", "5", "Fechado", "Desconhecido"),
+                (velho, "nunca lido", "6", "7", None, None),
+            ])
+    destino = tmp_path / "backups"
+    destino.mkdir()
+
+    assert bkp.podar_historico(str(caminho), str(destino), meses=1) == 2
+    assert sorted(_assuntos(caminho)) == ["desconhecido", "nunca lido"]

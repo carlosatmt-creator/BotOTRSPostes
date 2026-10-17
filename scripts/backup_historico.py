@@ -163,6 +163,30 @@ def _data_do_registro(data_criacao):
         return None
 
 
+def _gravar_json_atomico(caminho, dados):
+    """Temporário único + fsync + `os.replace`.
+
+    O marcador é lido pelo `/saude` de OUTRO container; gravado com
+    `open(..., "w")` ele ficava vazio por um instante, e quem lesse ali via
+    "backup ilegível" — 503 por backup atrasado logo depois de um backup bom.
+    Local, e não o `core.arquivos`, porque este script roda solto, sem `core`
+    no caminho de import.
+    """
+    temporario = f"{caminho}.{os.getpid()}.{time.time_ns()}.tmp"
+    try:
+        with open(temporario, "w", encoding="utf-8") as fh:
+            json.dump(dados, fh, ensure_ascii=False, indent=2)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(temporario, caminho)
+    except Exception:
+        try:
+            os.remove(temporario)
+        except OSError:
+            pass
+        raise
+
+
 def podar_historico(origem, destino_dir, meses=HISTORICO_MESES):
     """Move solicitações antigas do banco para um arquivo morto em JSONL.
 
@@ -189,9 +213,13 @@ def podar_historico(origem, destino_dir, meses=HISTORICO_MESES):
         conn.row_factory = sqlite3.Row
         candidatos = [
             dict(linha) for linha in conn.execute(
+                # Cada lado: sem número, ou FECHADO. Até 17/10/2026 era
+                # "diferente de Aberto", e isso podava `Desconhecido` (leitura
+                # que falhou) e NULL — chamados que `numeros_para_verificar()`
+                # ainda consulta, e que deixariam de ser vistos calados.
                 "SELECT rowid AS _rowid, * FROM chamados"
-                " WHERE COALESCE(status_pai,'') != 'Aberto'"
-                "   AND COALESCE(status_filho,'') != 'Aberto'"
+                " WHERE (COALESCE(chamado_pai,'') = '' OR status_pai = 'Fechado')"
+                "   AND (COALESCE(chamado_filho,'') = '' OR status_filho = 'Fechado')"
             )
         ]
         velhos = []
@@ -271,8 +299,7 @@ def fazer_backup(origem=ORIGEM, destino_dir=DESTINO, manter=MANTER):
     # atrasado. O disco dos backups só é montado neste container.
     for pasta in {destino_dir, os.path.dirname(os.path.abspath(origem))}:
         try:
-            with open(os.path.join(pasta, MARCADOR), "w", encoding="utf-8") as fh:
-                json.dump(resumo, fh, ensure_ascii=False, indent=2)
+            _gravar_json_atomico(os.path.join(pasta, MARCADOR), resumo)
         except OSError:
             logger.warning(f"[backup] não consegui gravar o marcador em {pasta}")
     return resumo
