@@ -5,6 +5,59 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.56.0] — 2026-10-17 — auditoria: os defeitos de quem fica sem saber
+
+Uma auditoria em cinco fases. Quase todos os defeitos tinham a mesma forma: **alguém deixava de saber de alguma coisa** — de um chamado não aberto, de um filho que não nasceu, de um supervisor sem aviso, de uma senha trocada que o robô não via. Cada correção tem teste, e cada teste foi provado quebrando o código de propósito e vendo-o ficar vermelho (as poucas mutações neutras ficaram registradas com o motivo). Seis sugestões da auditoria foram **recusadas ou corrigidas antes de entrar**, porque medindo elas pioravam o que diziam consertar — estão em "Decisões".
+
+### Corrigido — chamados e robô
+
+- **Filho que nunca apareceu virava EXECUTADO.** Quando o aviso de criação do filho não aparecia, o robô devolvia sucesso: agendamento executado, anexos apagados, WhatsApp com "?". Agora ele pergunta à busca do OTRS; se ela confirmar o filho com segurança, segue com o número certo, senão vira erro com o pai preservado (503 + WhatsApp).
+- **Dropdown que não carregou virava "item inexistente"** e matava a criação numa lentidão passageira do AJAX. Agora é repetido.
+- **Senha trocada pelo painel não chegava ao robô** até reiniciar o `otrs_executor`, enquanto a tela dizia o contrário. O executor relê o `.env` antes de cada execução.
+- **Valores do `.env` voltavam trocados**: `x #y` virava `x` e `${HOME}` era expandido. O `save()` agora põe aspas quando precisa e confere a releitura antes de gravar; é atômico, com `fsync` e trava contra gravação simultânea.
+- **Empresa desconhecida passava na validação** caindo nas cidades da OnNet, e só era recusada depois do login no OTRS.
+- **A regional ficava congelada na hora de agendar**: corrigir a regional de uma cidade não alcançava o que já estava agendado.
+- **O horário sugerido lia duração e número de OS como hora**: "4 horas (13:00 às 17:00)" sugeria 04:00; "OS 1014: 08:00", 14:08.
+
+### Corrigido — status, alertas e saúde
+
+- **Do 31º chamado em diante, ninguém era consultado** enquanto os 30 primeiros seguissem abertos. A fila agora é de quem foi verificado há mais tempo, e o corte não parte um par pai/filho (ver "Decisões").
+- **O cooldown de 6h calava a falha SEGUINTE**: o #10 alertava, o #11 falhando duas horas depois não chegava a ninguém. Item novo fura o cooldown — inclusive o agendamento reaberto que falha de novo.
+- **Anexo recusado marcava o supervisor como não avisado**, e com um supervisor só o `/saude` acusava "ninguém foi avisado" sobre quem leu a mensagem.
+- **Heartbeat e marcador de backup eram gravados truncando o arquivo**, e o `/saude` que lesse no instante errado respondia 503. Atômicos agora.
+- A mensagem de alerta dizia "nas últimas 24h" contando falhas antigas com obra por vir; o número da cópia fixa, que recebe os alertas, não passava pela regra de 55 + DDD.
+
+### Corrigido — dados e segurança
+
+- **A poda do histórico apagava chamado ainda consultado** (`Desconhecido` e nunca lido). Agora só leva o que está fechado dos dois lados.
+- **`limpar_logs_antigos` apagaria o banco do servidor de rollback** depois de 10 dias; só toca os próprios arquivos.
+- **O guarda de duplicata não rodava depois de um crash** (o destrave não contava a tentativa), e a finalização vinha depois do WhatsApp, numa janela de 20s em que um crash reexecutava o agendamento.
+- **Os anexos órfãos nunca eram limpos** — a função existia e ninguém a chamava. Ligá-la exigiu antes poupar o erro que pode ser reaberto, e o arquivo recém-chegado.
+- **Conexões SQLite** fechavam por acidente do CPython e esperavam só 5s.
+- **Requisição anônima ao proxy levava os dois segredos** para a rota livre, e o corpo era lido sem teto.
+- O bloqueio do painel vencido trancava de novo no primeiro erro; a trava de automação recém-criada podia ser tomada por outro processo.
+
+### Corrigido — tela
+
+- **Ação recusada seguia como sucesso**: "Criar agora" recusado abria o painel de execução; remarcar recusado perdia o que foi digitado.
+- **"Reabrir" o que o guarda de duplicata barrou era um laço** de volta ao mesmo erro. O botão some e a tela aponta a saída real: um agendamento novo.
+- **O painel de execução seguia "Em andamento"** para sempre depois de perder contato. Agora diz que parou e oferece retomar.
+- O 2º agendamento seguido ficava sem data e hora; um carimbo malformado derrubava a lista de agendados inteira; links só `http(s)`; fórmula de planilha atrás de espaço.
+
+### Corrigido — deploy
+
+- **O executor era reiniciado com base numa fila lida minutos antes**, e fila vazia não cobria a consulta de status, que segura a trava sem estar na fila. O passo 6 reconfere as duas coisas na hora.
+- O guarda do `--alvo zimaos` bloqueava o failover que existe para atender; o template do Kuma não ia junto; o CI não passava o pyflakes em `scripts/`.
+
+### Decisões que valem mais que o código
+
+- **`Title` na busca do OTRS é SUBSTRING, não igualdade** — medido; a entrada da 1.55.0 dizia o contrário. Para o guarda de duplicata isso é a direção segura (homônimo vira falso positivo, alguém confere), e por isso ele **não** filtra pela coluna "Assunto" do CSV, como a auditoria sugeria: no pai ela vem como `[Ticket#…] título`, e filtrar rejeitaria o pai verdadeiro no crash mais comum, abrindo o segundo.
+- **Ordenar a fila de status só pelo carimbo não bastava.** O carimbo é por registro (pai e filho dividem um): com 31 abertos o mesmo filho ficava de fora em toda rodada. A correção que entrou corta sem partir registro.
+- **Sem cache de schema do SQLite.** Conferir custa ~0,13 ms por conexão (medido) e é o que faz um backup restaurado com o processo rodando ganhar as colunas que lhe faltam.
+- **`interpolate=False` sozinho não resolvia o `.env`**: o ` #` também cortava valor, e só aspas resolvem. `$` vai entre aspas simples porque o `docker compose` lê o mesmo arquivo e interpola.
+- **A limpeza de anexos não podia ser só ligada**: sem poupar o erro reabrível, ela apagaria a foto da localização de quem ainda ia tentar de novo.
+- O `X-Painel-Token` restrito a admin ficou de fora: a aba Histórico de um operador usa `/notificacoes/enviadas`. É decisão de produto, não conserto.
+
 ## [1.55.0] — 2026-10-15 — retentativa não abre mais o segundo chamado
 
 Fecha uma janela estreita e cara: se o Selenium estoura **entre** submeter o chamado pai e ler o número dele, o chamado existe no OTRS e o banco não sabe. O agendamento vira `AG_ERRO` com `chamado_pai` vazio — e `reabrir_agendamento()` libera, porque o guarda dele é exatamente "não tem `chamado_pai`". Reabrir ali abria o **segundo** chamado, numa fila que equipe de campo atende.
