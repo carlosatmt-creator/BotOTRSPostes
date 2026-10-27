@@ -1738,6 +1738,7 @@ def test_consultar_status_le_o_selo_de_cada_chamado(monkeypatch, esperas):
     assert robo.ticket_ids_lidos == {"111": "4321"}, \
         "o TicketID é colhido de graça na mesma página; sem ele o link direto não existe"
     assert driver.quits == 1, "a consulta precisa encerrar o navegador que abriu"
+    assert robo.login_recusado is False, "login que passou não pode adiar a próxima consulta"
 
 
 def test_consultar_status_um_chamado_ruim_nao_aborta_a_varredura(monkeypatch, esperas):
@@ -1848,6 +1849,9 @@ def test_consultar_status_com_login_falho_devolve_vazio_e_encerra(monkeypatch, e
     assert robo.consultar_status_chamados(["111"]) == {}
     assert driver.visitados == []
     assert driver.quits == 1, "o Chrome ficaria zumbi depois de um login falho"
+    # É o que deixa o executor separar "senha errada" de "nada achado" e
+    # esperar o próximo horário em vez de tentar logar a cada ciclo.
+    assert robo.login_recusado is True
 
 
 def test_filho_que_nunca_apareceu_so_falha_depois_de_perguntar():

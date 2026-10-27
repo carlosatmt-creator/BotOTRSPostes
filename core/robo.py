@@ -1047,6 +1047,12 @@ class OTRSRobot:
         """
         resultados = {}
         self.ticket_ids_lidos = {}
+        # Distingue "o login foi recusado" de "nenhum chamado foi achado" — os
+        # dois devolvem `{}`. Quem chama precisa saber: repetir um login que
+        # falhou a cada ciclo do executor é o caminho para o OTRS bloquear a
+        # conta do robô por tentativas. Por atributo pelo mesmo motivo do
+        # `ticket_ids_lidos`: o contrato do retorno não muda.
+        self.login_recusado = False
         if not numeros:
             return resultados
 
@@ -1083,6 +1089,7 @@ class OTRSRobot:
                 base_index = self._fazer_login(wait_login, url_sistema, usuario, senha)
             except TimeoutException:
                 self.log_status("❌ Falha no login ao consultar status. Verifique as credenciais.")
+                self.login_recusado = True
                 return resultados
 
             # Quem não está no conjunto pode ir pela busca; `None` = todos

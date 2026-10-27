@@ -517,6 +517,34 @@ def _consumir_pedido_de_status():
     logger.info("[status] atendendo pedido manual de atualização.")
     return True
 
+# Quando a consulta de status teve o LOGIN recusado pela última vez. Sem isto,
+# nada era carimbado em `status_verificado_em`, `deve_consultar_status()` seguia
+# verdadeiro, e o executor tentava logar de novo a cada ciclo (~15-30s). Em
+# 27/10/2026 a senha do robô foi trocada no OTRS e foram dezenas de tentativas
+# seguidas — o caminho para o Znuny bloquear a conta, que é a MESMA que abre
+# chamado. Arquivo, e não memória, para um restart do container não zerar a
+# espera e voltar a martelar.
+STATUS_LOGIN_RECUSADO_FILE = os.path.join(LOG_DIR, ".status_login_recusado.json")
+
+
+def _registrar_login_recusado():
+    """Carimba a recusa. Nunca levanta: perder o carimbo só encurta a espera."""
+    try:
+        with open(STATUS_LOGIN_RECUSADO_FILE, "w", encoding="utf-8") as f:
+            json.dump({"em": agora_br().isoformat()}, f)
+    except OSError as e:
+        logger.warning(f"⚠️ Não foi possível registrar o login recusado: {e}")
+
+
+def _login_recusado_em():
+    """Momento do último login recusado na consulta de status, ou None."""
+    try:
+        with open(STATUS_LOGIN_RECUSADO_FILE, encoding="utf-8") as f:
+            return datetime.fromisoformat(json.load(f)["em"])
+    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+        return None
+
+
 def _ciclo_status(config, forcado=False):
     """Consulta o estado dos chamados abertos no OTRS. Devolve quantos leu.
 
@@ -524,8 +552,15 @@ def _ciclo_status(config, forcado=False):
     para a criação de chamado sempre — se a trava estiver ocupada, desiste e
     tenta na próxima. Uma consulta atrasada não custa nada; um chamado atrasado
     custa.
+
+    Login recusado conta como horário COBERTO: a próxima tentativa automática
+    fica para o próximo horário de `OTRS_STATUS_HORARIOS` (no mínimo 1h, já que
+    são horas cheias). O pedido manual fura a espera — quem acabou de corrigir
+    a senha não pode esperar horas para ver se deu certo. A criação de chamado
+    não passa por aqui e segue tentando normalmente.
     """
-    if not forcado and not deve_consultar_status(verificacao_mais_recente()):
+    tentativas = [m for m in (verificacao_mais_recente(), _login_recusado_em()) if m]
+    if not forcado and not deve_consultar_status(max(tentativas, default=None)):
         return 0
 
     numeros = numeros_para_verificar(somente_pendentes=True,
@@ -562,6 +597,13 @@ def _ciclo_status(config, forcado=False):
         estados = robot.consultar_status_chamados(
             numeros, ao_progredir=registrar_progresso_da_consulta,
             precisam_ticket_id=numeros_sem_ticket_id())
+        if getattr(robot, "login_recusado", False):
+            _registrar_login_recusado()
+            logger.warning(
+                "[status] login no OTRS recusado; próxima consulta automática "
+                "só no próximo horário previsto. Confira USUARIO/SENHA."
+            )
+            return 0
         alterados = atualizar_status_no_historico(estados)
         # Colhido de graça na mesma passada. Só preenche o que está vazio, então
         # depois que a criação passar a gravar o ID isto vira no-op — e segue

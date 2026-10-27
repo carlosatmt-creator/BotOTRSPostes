@@ -57,6 +57,8 @@ class RoboConsulta:
     consultas = []
     estados = {}
     explode = False
+    # Imita o robô real com a senha errada: devolve `{}` e marca o atributo.
+    recusa_login = False
     # O conjunto que o executor mandou na última consulta. Guardado para que o
     # teste possa exigir que ele SEJA passado: sem o conjunto, o robô real
     # manda todo chamado para a tela e a consulta volta a custar ~4s cada.
@@ -71,6 +73,9 @@ class RoboConsulta:
         RoboConsulta.precisaram_ticket_id = precisam_ticket_id
         if RoboConsulta.explode:
             raise RuntimeError("OTRS fora do ar")
+        if RoboConsulta.recusa_login:
+            self.login_recusado = True
+            return {}
         # Exercita o callback como o robô real faz: um por chamado, ANTES de
         # ler cada um. Sem isto o caminho do progresso ficaria sem teste.
         for pos, _ in enumerate(numeros, start=1):
@@ -84,6 +89,7 @@ def robo_consulta(executor_mod, monkeypatch):
     RoboConsulta.consultas = []
     RoboConsulta.estados = {}
     RoboConsulta.explode = False
+    RoboConsulta.recusa_login = False
     monkeypatch.setattr(executor_mod, "OTRSRobot", RoboConsulta)
     return RoboConsulta
 
@@ -527,6 +533,70 @@ def test_pedido_some_mesmo_se_a_consulta_falhar(core, com_chamados, robo_consult
     assert executor_mod._consumir_pedido_de_status() is True
     executor_mod._ciclo_status(config=None, forcado=True)
     assert executor_mod._consumir_pedido_de_status() is False
+
+
+# --------------------------------------------------------------------------
+# Login recusado não vira martelada
+# --------------------------------------------------------------------------
+# 27/10/2026: a senha do robô foi trocada no OTRS. O login falho devolvia `{}`,
+# nada era carimbado, e o ciclo seguinte (~15-30s depois) achava que o horário
+# continuava descoberto — dezenas de logins recusados seguidos, na conta que
+# também abre chamado.
+def test_login_recusado_espera_o_proximo_horario(core, com_chamados, robo_consulta,
+                                                 executor_mod, relogio):
+    """Dois ciclos seguidos com login falho fazem UMA tentativa só."""
+    robo_consulta.recusa_login = True
+    relogio(SEG_0830)
+    assert executor_mod._ciclo_status(config=None) == 0
+    assert len(robo_consulta.consultas) == 1
+    assert core.verificacao_mais_recente() is None, \
+        "nada foi lido: sem isto o teste não exercitaria o defeito de 27/10"
+
+    relogio(_em(2026, 8, 10, 8, 31))
+    executor_mod._ciclo_status(config=None)
+    relogio(SEG_0930)
+    executor_mod._ciclo_status(config=None)
+    assert len(robo_consulta.consultas) == 1, \
+        "login recusado repetido a cada ciclo é o caminho para bloquear a conta"
+
+    # A espera acaba: no próximo horário previsto tenta de novo — senão uma
+    # senha corrigida deixaria o status parado para sempre.
+    robo_consulta.recusa_login = False
+    robo_consulta.estados = {n: "aberto" for n in core.numeros_para_verificar()}
+    relogio(SEG_1030)
+    assert executor_mod._ciclo_status(config=None) == 3
+    assert len(robo_consulta.consultas) == 2
+
+
+def test_pedido_manual_fura_a_espera_do_login_recusado(core, com_chamados,
+                                                      robo_consulta, executor_mod,
+                                                      relogio):
+    """Quem acabou de corrigir a senha clica "Atualizar agora" e quer ver já."""
+    robo_consulta.recusa_login = True
+    relogio(SEG_0830)
+    executor_mod._ciclo_status(config=None)
+    assert len(robo_consulta.consultas) == 1
+
+    robo_consulta.recusa_login = False
+    relogio(_em(2026, 8, 10, 8, 40))
+    core.pedir_atualizacao_de_status(quem="teste")
+    # Como o laço chama: forçado só porque há pedido pendente.
+    executor_mod._ciclo_status(
+        config=None, forcado=core.pedido_de_status_pendente() is not None)
+    assert len(robo_consulta.consultas) == 2, "o pedido manual tem que furar a espera"
+    assert core.pedido_de_status_pendente() is None
+
+
+def test_login_recusado_na_consulta_nao_segura_a_criacao(core, agendar, robo,
+                                                         executor_mod):
+    """A espera é da CONSULTA. Chamado agendado sai mesmo com ela em curso."""
+    executor_mod._registrar_login_recusado()
+    assert executor_mod._login_recusado_em() is not None
+    agendar(dias_para_executar=-1, dias_ate_a_obra=5)
+
+    executados, _ = executor_mod._ciclo_executor(config=None)
+    assert executados == 1
+    assert len(robo.chamadas) == 1
 
 
 def test_sem_pedido_nao_forca_nada(core, executor_mod):
