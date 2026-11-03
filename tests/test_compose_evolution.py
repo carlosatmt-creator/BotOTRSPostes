@@ -37,6 +37,26 @@ def test_as_imagens_tem_tag_fixa():
         assert ":" in img.rsplit("/", 1)[-1], "%s está sem tag nenhuma" % img
 
 
+def test_imagem_construida_aqui_nunca_e_baixada():
+    """`otrsbot/` é binário nosso, construído na VPS (item 6 do topo).
+
+    Sem `pull_policy: never`, faltar a imagem vira tentativa de baixar do Hub
+    uma tag que não existe lá — ou, pior, uma que alguém publique com o mesmo
+    nome. E o patch que a gera tem de estar no repositório: o PR do upstream
+    pode ser reescrito ou apagado, e reconstruir viraria arqueologia.
+    """
+    servicos = re.split(r"\n    (?=[\w-]+:\n)", FONTE[FONTE.index("services:"):FONTE.index("\nnetworks:")])
+    proprias = [s for s in servicos if re.search(r"^\s+image:\s*otrsbot/", s, re.M)]
+    assert proprias, "nenhum serviço usa imagem otrsbot/ — o teste ficou sem objeto"
+    for bloco in proprias:
+        assert re.search(r"^\s+pull_policy:\s*never\s*$", bloco, re.M), (
+            "imagem construída localmente sem pull_policy: never:\n%s" % bloco[:200])
+    patches = re.findall(r"docker/evolution-go/[\w.-]+\.diff", FONTE)
+    assert patches, "o compose não diz mais de que patch a imagem sai"
+    for patch in patches:
+        assert (RAIZ / patch).is_file(), "o compose cita %s, que não existe" % patch
+
+
 def test_o_idle_session_timeout_esta_declarado():
     """Sem ele, todo envio morre com ReadTimeout em ~9 dias.
 

@@ -30,6 +30,31 @@
 #    exatamente o que a migração faz, porque os dados vêm por `pg_dump` lógico.
 #    Como flag do `command` ela passa a ser legível, versionada e idempotente.
 #
+# 6. A IMAGEM É CONSTRUÍDA AQUI, NÃO BAIXADA (desde 03/11/2026). Em 02/11 o
+#    WhatsApp passou a recusar a versão de cliente embutida na 0.7.2
+#    (2.3000.1042386815) com `Client outdated (405)`, e TODO aviso parou — o
+#    último envio OK foi 01/11 10:12. A Evolution até busca a versão nova na
+#    web, mas só a grava em `DeviceProps`, que o WhatsApp lê no PAREAMENTO; o
+#    handshake de uma sessão já pareada manda `BaseClientPayload`, que só
+#    `store.SetWAVersion` altera. É o PR #227 do upstream, ainda não aceito e
+#    sem release com o conserto. A imagem é a tag 0.7.2 + esse patch, guardado
+#    em `docker/evolution-go/pr227-set-wa-version.diff` (o PR pode sumir):
+#
+#        git clone --branch 0.7.2 --depth 1 \
+#            https://github.com/evolution-foundation/evolution-go.git src
+#        cd src && git apply ../pr227-set-wa-version.diff
+#        docker build --build-arg VERSION=0.7.2-wafix227 \
+#            -t otrsbot/evolution-go:0.7.2-wafix227 .
+#
+#    Nome `otrsbot/`, não `evoapicloud/`: é binário NOSSO, e com o nome do
+#    fabricante pareceria uma tag oficial. `pull_policy: never` pelo mesmo
+#    motivo da imagem do executor — sem ela, faltar a imagem viraria tentativa
+#    de baixar do Hub uma tag que não existe lá. VOLTAR é trocar a linha
+#    `image:` para `evoapicloud/evolution-go:0.7.2` (ainda presente na VPS) e
+#    tirar o `pull_policy`. SAIR do patch é trocar pela primeira release
+#    oficial que traga o `SetWAVersion` — conferir no log a linha "Applied
+#    whatsmeow store.SetWAVersion" ou o fim dos 405.
+#
 # 3. NENHUM DADO DE SEGREDO NESTE ARQUIVO. A senha do Postgres e a
 #    `GLOBAL_API_KEY` vêm de `/home/ubuntu/evolution-go.env`, fora do git, com
 #    permissão 600 — mesmo padrão do `cloudflared-otrs.env`. No ZimaOS a senha
@@ -84,7 +109,9 @@ services:
             - /home/ubuntu/evolution-go/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
 
     evolution-go:
-        image: evoapicloud/evolution-go:0.7.2
+        # Construída na VPS: ver o item 6 do topo.
+        image: otrsbot/evolution-go:0.7.2-wafix227
+        pull_policy: never
         container_name: evolution-go
         restart: unless-stopped
         # Duas redes: a própria (para falar com o banco) e a do OTRS (para o
