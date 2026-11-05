@@ -55,14 +55,22 @@ export function CaixaDeMarcar({ checked, onChange, children, id, className = '' 
 }
 
 // --- cartão ----------------------------------------------------------------
+// --- superfície --------------------------------------------------------------
+// Sombra translúcida + um anel de 1px quase invisível, no lugar da borda sólida
+// (v1.57.0). A borda zinc-800 sobre fundo zinc-950 desenhava uma caixa em volta
+// de tudo, e com cartão dentro de aba dentro de cabeçalho a tela virava grade.
+// O anel segura o contorno onde a sombra some (fundo escuro), sem pesar.
+export const SUPERFICIE = 'bg-zinc-900 rounded-2xl ' +
+  'shadow-[0_0_0_1px_rgba(255,255,255,0.05),0_12px_32px_rgba(0,0,0,0.35)]'
+
 export function Cartao({ icone: Icone, titulo, children, acao = null, className = '' }) {
   return (
-    <section className={`bg-zinc-900 border border-zinc-800 rounded-xl p-5 ${className}`}>
+    <section className={`${SUPERFICIE} p-5 ${className}`}>
       {titulo && (
-        <div className="flex items-center justify-between gap-3 border-b border-zinc-800/80 pb-3 mb-4">
+        <div className="flex items-center justify-between gap-3 mb-4">
           <div className="flex items-center gap-2 min-w-0">
             {Icone && <Icone className="w-4 h-4 text-indigo-400 shrink-0" aria-hidden="true" />}
-            <h2 className="font-semibold text-zinc-100 text-sm truncate">{titulo}</h2>
+            <h2 className="font-semibold text-zinc-100 text-[15px] truncate">{titulo}</h2>
           </div>
           {acao}
         </div>
@@ -77,16 +85,18 @@ const BASE_BOTAO = 'inline-flex items-center justify-center gap-2 rounded-lg fon
   'transition-colors disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap'
 
 const VARIANTES = {
-  primario: 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg shadow-indigo-600/20',
-  secundario: 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700',
-  perigo: 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/25',
+  primario: 'bg-indigo-600 hover:bg-indigo-500 text-white',
+  secundario: 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200',
+  perigo: 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-300',
   fantasma: 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60',
 }
 
+// Alturas mínimas de toque: 40px no `sm` (era ~32px), porque a equipe abre a
+// aba Agendados no celular e "Cancelar" ficava colado no "Remarcar".
 const TAMANHOS = {
-  sm: 'text-xs px-3 py-2',
-  md: 'text-sm px-4 py-2.5',
-  lg: 'text-sm px-6 py-3',
+  sm: 'text-[13px] px-3.5 py-2 min-h-10',
+  md: 'text-sm px-4 py-2.5 min-h-11',
+  lg: 'text-sm px-6 py-3 min-h-12',
 }
 
 // `type="button"` como PADRÃO, e não como detalhe: o padrão do HTML é
@@ -111,17 +121,17 @@ export function Botao({ variante = 'secundario', tamanho = 'md', icone: Icone,
 // ler. Por isso cada tom é semântico e nenhum deles é o índigo da marca, que
 // significa "ação", não "estado".
 const TONS = {
-  neutro: 'bg-zinc-800 text-zinc-300 border-zinc-700',
-  ok: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25',
-  aviso: 'bg-amber-500/10 text-amber-400 border-amber-500/25',
-  erro: 'bg-rose-500/10 text-rose-400 border-rose-500/25',
-  info: 'bg-indigo-500/10 text-indigo-300 border-indigo-500/30',
+  neutro: 'bg-zinc-800 text-zinc-300',
+  ok: 'bg-emerald-500/10 text-emerald-300',
+  aviso: 'bg-amber-500/10 text-amber-300',
+  erro: 'bg-rose-500/10 text-rose-300',
+  info: 'bg-indigo-500/10 text-indigo-300',
 }
 
 export function Selo({ tom = 'neutro', icone: Icone, children, className = '' }) {
   return (
-    <span className={`inline-flex items-center gap-1.5 border rounded-full ` +
-                     `px-2 py-0.5 text-xs font-medium ${TONS[tom]} ${className}`}>
+    <span className={`inline-flex items-center gap-1.5 rounded-full ` +
+                     `px-2.5 py-1 text-xs font-medium ${TONS[tom]} ${className}`}>
       {Icone && <Icone className="w-3 h-3 shrink-0" aria-hidden="true" />}
       {children}
     </span>
@@ -151,7 +161,7 @@ export function Aviso({ tom = 'info', icone: Icone, children, className = '' }) 
  *  de lado no celular por causa de uma tabela larga. */
 export function Tabela({ children, className = '' }) {
   return (
-    <div className={`bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden ${className}`}>
+    <div className={`${SUPERFICIE} overflow-hidden ${className}`}>
       <div className="overflow-x-auto">
         <table className="w-full text-left text-xs text-zinc-300">{children}</table>
       </div>
@@ -159,10 +169,10 @@ export function Tabela({ children, className = '' }) {
   )
 }
 
-export const CABECALHO_TABELA = 'bg-zinc-950/60 text-zinc-400 border-b border-zinc-800'
+export const CABECALHO_TABELA = 'bg-zinc-950/40 text-zinc-400 border-b border-white/5'
 export const TH = 'p-3 font-medium whitespace-nowrap'
 export const TD = 'p-3 align-top'
-export const CORPO_TABELA = 'divide-y divide-zinc-800/50'
+export const CORPO_TABELA = 'divide-y divide-white/5'
 export const LINHA_TABELA = 'hover:bg-zinc-800/30 transition-colors'
 
 /** Número de chamado: monoespaçado e tabular para as colunas alinharem. */
@@ -236,7 +246,7 @@ export function Girando({ className = 'w-4 h-4' }) {
  */
 export function TabelaEditavel({ colunas, children }) {
   return (
-    <div className="border border-zinc-800 rounded-xl overflow-hidden">
+    <div className="rounded-xl overflow-hidden shadow-[0_0_0_1px_rgba(255,255,255,0.06)]">
       <div className="overflow-x-auto">
         <table className="w-full text-left text-xs text-zinc-300">
           <thead className={CABECALHO_TABELA}>

@@ -1,7 +1,8 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from '../api.js'
 import {
-  motivoParaNaoReabrir, particionarAgendamentos, podeReabrir,
+  diaEMes, motivoParaNaoReabrir, obraPerto, particionarAgendamentos, podeReabrir,
+  precisamDeAcao,
 } from '../agendados-dados.js'
 import PainelExecucao from './PainelExecucao.jsx'
 import {
@@ -10,7 +11,7 @@ import {
 } from 'lucide-react'
 import {
   Aviso, Botao, CABECALHO_TABELA, CAMPO, CORPO_TABELA, Cartao, LINHA_TABELA,
-  Linha, NumeroChamado, Rotulo, Selo, TD, TH, Vazio,
+  Linha, NumeroChamado, Rotulo, SUPERFICIE, Selo, TD, TH, Vazio,
 } from '../ui.jsx'
 
 // `iso` pode vir nulo: a API devolve null para carimbo malformado em vez de 500.
@@ -94,6 +95,7 @@ export default function Agendados({ aoMudar }) {
   // contam como "em aberto" precisa acompanhar o núcleo, e os encerrados saem
   // do mais recente para o mais antigo.
   const { abertos, encerrados } = useMemo(() => particionarAgendamentos(lista), [lista])
+  const urgentes = useMemo(() => precisamDeAcao(encerrados), [encerrados])
 
   async function salvarNovaData(ag) {
     const { dia, hora } = edicao[ag.id] || {}
@@ -156,16 +158,68 @@ export default function Agendados({ aoMudar }) {
         <PainelExecucao id={acompanhando} aoFechar={() => { definirAcompanhando(null); carregar() }} />
       )}
 
+      {/* PRECISA DE AÇÃO, no topo. Erro com obra por vir é chamado NÃO aberto
+          com prazo correndo — e até a v1.56 ele só aparecia dentro da tabela
+          recolhida de encerrados, o último lugar da tela. */}
+      {urgentes.length > 0 && (
+        <section aria-label="Precisa de ação" className="space-y-3">
+          {urgentes.map((a) => (
+            <div key={a.id}
+                 className="bg-zinc-900 rounded-2xl p-5 flex flex-col md:flex-row md:items-center gap-4
+                            shadow-[0_0_0_1px_rgba(251,113,133,0.28),0_12px_32px_rgba(0,0,0,0.35)]">
+              <div className="w-9 h-9 shrink-0 grid place-items-center rounded-xl bg-rose-500/15 text-rose-300">
+                <AlertCircle className="w-[18px] h-[18px]" aria-hidden="true" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-medium text-zinc-100">
+                  <span className="font-mono tabular-nums text-zinc-400">#{a.id}</span>
+                  {' · '}{a.cidade || '?'} — o chamado NÃO foi aberto
+                </div>
+                <div className="text-[13px] text-zinc-400 mt-1 break-words">
+                  {a.ultimo_erro || 'A automação falhou'} · obra{' '}
+                  <strong className={`font-medium ${obraPerto(a.data_obra) ? 'text-amber-300' : 'text-zinc-200'}`}>
+                    {a.data_obra}
+                  </strong>
+                </div>
+              </div>
+              {podeReabrir(a) ? (
+                <Botao variante="primario" tamanho="sm" icone={Play}
+                       onClick={() => reabrir(a, false)}>Abrir agora</Botao>
+              ) : (
+                <span className="text-xs text-amber-300 md:max-w-xs">{motivoParaNaoReabrir(a)}</span>
+              )}
+            </div>
+          ))}
+        </section>
+      )}
+
       {abertos.length === 0 ? (
         <Cartao>
           <Vazio>Nenhum chamado agendado. Use o formulário e escolha “Agendar”.</Vazio>
         </Cartao>
       ) : (
-        <div className="space-y-3">
-          {abertos.map((ag) => (
-            <div key={ag.id}
-                 className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 space-y-3">
-              <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
+        <section className={`${SUPERFICIE} overflow-hidden`}>
+          <div className="px-5 py-4">
+            <h2 className="text-[15px] font-semibold text-zinc-100">Próximos agendamentos</h2>
+            <p className="text-[13px] text-zinc-400 mt-1">
+              {abertos.length} na fila · o prazo que importa é a data da obra
+            </p>
+          </div>
+          <ul className="divide-y divide-white/5 border-t border-white/5">
+          {abertos.map((ag) => {
+            const dm = diaEMes(ag.executar_em)
+            const perto = obraPerto(ag.data_obra)
+            return (
+            <li key={ag.id} className="px-5 py-4 space-y-3">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                {/* O dia em destaque é o de CRIAR o chamado: é o que a lista
+                    ordena. A obra vem no texto, em amarelo quando é hoje ou
+                    amanhã — o prazo que de fato aperta. */}
+                <div className="flex items-start gap-4 min-w-0">
+                <div className="w-12 shrink-0 text-center" aria-hidden="true">
+                  <div className="text-xl font-semibold leading-none tabular-nums text-zinc-100">{dm?.dia ?? '—'}</div>
+                  <div className="text-[11px] uppercase tracking-wider text-zinc-400 mt-1">{dm?.mes ?? ''}</div>
+                </div>
                 <div className="min-w-0 space-y-1">
                   <div className="flex items-center gap-2 flex-wrap">
                     <h3 className="font-bold text-zinc-100">
@@ -174,8 +228,11 @@ export default function Agendados({ aoMudar }) {
                     </h3>
                     <SeloStatus status={ag.status} />
                   </div>
-                  <p className="text-xs text-zinc-400">
-                    Criar em {quando(ag.executar_em)} · obra em {ag.data_obra || '?'} ·{' '}
+                  <p className="text-[13px] text-zinc-400">
+                    Criar em {quando(ag.executar_em)} · obra{' '}
+                    <strong className={`font-medium ${perto ? 'text-amber-300' : 'text-zinc-200'}`}>
+                      {ag.data_obra || '?'}
+                    </strong> ·{' '}
                     {ag.empresa} / {ag.regiao || '?'}
                     {ag.anexos > 0 && ` · ${ag.anexos} anexo(s)`}
                     {ag.enviar_whatsapp && ' · avisa por WhatsApp'}
@@ -184,6 +241,7 @@ export default function Agendados({ aoMudar }) {
                   {ag.ultimo_erro && (
                     <p className="text-xs text-rose-400 break-words">{ag.ultimo_erro}</p>
                   )}
+                </div>
                 </div>
 
                 {/* A edição fica atrás de um botão: a lista costuma ter vários
@@ -202,7 +260,10 @@ export default function Agendados({ aoMudar }) {
                            onClick={() => { definirRemarcando(ag.id); definirErro(null) }}>
                       Remarcar
                     </Botao>
-                    <Botao variante="perigo" tamanho="sm" icone={Ban}
+                    {/* Fantasma, não vermelho: na linha de um agendamento que
+                        está certo, o botão destrutivo não pode ser o que mais
+                        grita. Continua com ícone e texto claros. */}
+                    <Botao variante="fantasma" tamanho="sm" icone={Ban}
                            onClick={() => agir(api.cancelar, ag.id)}>Cancelar</Botao>
                   </div>
                 )}
@@ -250,13 +311,15 @@ export default function Agendados({ aoMudar }) {
                   </div>
                 </div>
               )}
-            </div>
-          ))}
-        </div>
+            </li>
+            )
+          })}
+          </ul>
+        </section>
       )}
 
       {encerrados.length > 0 && (
-        <details className="bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden">
+        <details className={`${SUPERFICIE} overflow-hidden`}>
           <summary className="flex items-center gap-2 p-4 cursor-pointer text-sm
                               font-semibold text-zinc-100 hover:bg-zinc-800/30 transition-colors">
             <FolderArchive className="w-4 h-4 text-zinc-400" aria-hidden="true" />

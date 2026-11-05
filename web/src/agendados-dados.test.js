@@ -7,7 +7,8 @@
 import { describe, expect, it } from 'vitest'
 
 import {
-  ABERTOS, MAX_FALHAS_SEGUIDAS, PREFIXO_JA_EXISTE, continuaAcompanhando, motivoParaNaoReabrir, particionarAgendamentos, podeReabrir,
+  ABERTOS, MAX_FALHAS_SEGUIDAS, PREFIXO_JA_EXISTE, continuaAcompanhando, diaEMes, diasAteObra,
+  lerDataObra, motivoParaNaoReabrir, obraPerto, precisamDeAcao, particionarAgendamentos, podeReabrir,
 } from './agendados-dados.js'
 
 /** Um agendamento com o mínimo que a partição olha. */
@@ -136,5 +137,44 @@ describe('acompanhamento de execução', () => {
   it('insiste até o limite e então para', () => {
     expect(continuaAcompanhando(MAX_FALHAS_SEGUIDAS - 1)).toBe(true)
     expect(continuaAcompanhando(MAX_FALHAS_SEGUIDAS)).toBe(false)
+  })
+})
+
+describe('datas da obra', () => {
+  const hoje = new Date(2026, 10, 5, 15, 30) // 05/11/2026, à tarde
+
+  it('conta os dias a partir da meia-noite de hoje', () => {
+    expect(diasAteObra('05/11/2026', hoje)).toBe(0)
+    expect(diasAteObra('06/11/2026', hoje)).toBe(1)
+    expect(diasAteObra('04/11/2026', hoje)).toBe(-1)
+  })
+
+  it('data ilegível ou impossível não vira prazo', () => {
+    expect(diasAteObra('', hoje)).toBeNull()
+    expect(diasAteObra('2026-11-06', hoje)).toBeNull()
+    expect(lerDataObra('31/02/2026')).toBeNull()
+  })
+
+  it('perto é hoje ou amanhã, e só', () => {
+    expect(obraPerto('05/11/2026', hoje)).toBe(true)
+    expect(obraPerto('06/11/2026', hoje)).toBe(true)
+    expect(obraPerto('07/11/2026', hoje)).toBe(false)
+    expect(obraPerto('04/11/2026', hoje)).toBe(false)
+  })
+
+  it('precisa de ação: erro com obra por vir, nada mais', () => {
+    const lista = [
+      { id: 1, status: 'erro', data_obra: '06/11/2026' },
+      { id: 2, status: 'erro', data_obra: '01/11/2026' },
+      { id: 3, status: 'executado', data_obra: '06/11/2026' },
+      { id: 4, status: 'erro', data_obra: '' },
+    ]
+    expect(precisamDeAcao(lista, hoje).map((a) => a.id)).toEqual([1])
+  })
+
+  it('dia e mês curtos do carimbo ISO', () => {
+    expect(diaEMes('2026-11-06T08:00:00-03:00')).toEqual({ dia: '06', mes: 'nov' })
+    expect(diaEMes(null)).toBeNull()
+    expect(diaEMes('lixo')).toBeNull()
   })
 })

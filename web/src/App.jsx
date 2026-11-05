@@ -29,11 +29,14 @@ const ABAS = [
 function SinalDeSaude({ ok, icone: Icone, titulo, children }) {
   return (
     <span title={titulo}
-          className={`flex items-center gap-1.5 border px-3 py-1.5 rounded-full font-medium ${ok
-            ? 'bg-emerald-950/40 text-emerald-400 border-emerald-800/60'
-            : 'bg-rose-950/40 text-rose-400 border-rose-800/60'}`}>
+          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full font-medium ${ok
+            ? 'bg-emerald-500/10 text-emerald-300'
+            : 'bg-rose-500/15 text-rose-300'}`}>
+      {/* Sem pulsar: um ponto verde que pisca para sempre puxa o olho para o
+          único lugar da tela onde não há nada a fazer. O vermelho é que
+          precisa chamar atenção, e ele vem com ícone. */}
       {ok
-        ? <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
+        ? <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
         : <Icone className="w-3.5 h-3.5" aria-hidden="true" />}
       {children}
     </span>
@@ -177,20 +180,19 @@ export default function App() {
   return (
     <div className="min-h-screen p-4 md:p-6">
       <div className="max-w-6xl mx-auto space-y-6">
-        <header className="flex flex-col md:flex-row md:items-center justify-between gap-4
-                           border-b border-zinc-800 pb-4">
+        <header className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
             <div className="flex items-center gap-2.5 flex-wrap">
-              <div className="p-2 bg-indigo-500/10 border border-indigo-500/20 rounded-lg text-indigo-400">
+              <div className="w-10 h-10 grid place-items-center bg-indigo-500/10 rounded-xl text-indigo-300">
                 <Wrench className="w-5 h-5" aria-hidden="true" />
               </div>
-              <h1 className="text-xl font-bold tracking-tight">Automações Chamados OTRS</h1>
+              <h1 className="text-lg font-semibold tracking-tight">Automações Chamados OTRS</h1>
               {/* A versão vem de `/saude`, que é a versão da API rodando de
                   verdade — não um número escrito no bundle, que ficaria para
                   trás no dia em que só o back subisse. */}
               {saude?.versao && (
-                <span className="text-xs bg-zinc-800 text-zinc-400 font-mono px-2 py-0.5
-                                 rounded border border-zinc-700/50">v{saude.versao}</span>
+                <span className="text-[11px] bg-zinc-900 text-zinc-400 font-mono px-1.5 py-0.5
+                                 rounded-md">v{saude.versao}</span>
               )}
             </div>
             <p className="text-xs text-zinc-400 mt-1.5 pl-1 flex items-center gap-1.5">
@@ -272,7 +274,11 @@ export default function App() {
           </Aviso>
         )}
 
-        <nav className="flex border-b border-zinc-800 gap-1 overflow-x-auto text-sm"
+        {/* Segmentos em vez de abas sublinhadas: a aba ativa vira uma peça
+            erguida dentro do trilho, que se lê de longe no celular — o
+            sublinhado de 2px sumia na tela pequena. */}
+        <nav className="flex gap-1 overflow-x-auto text-sm p-1 bg-zinc-900/60 rounded-xl
+                        shadow-[inset_0_0_0_1px_rgba(255,255,255,0.05)]"
              aria-label="Seções do sistema">
           {ABAS.map(({ id, rotulo, icone: Icone }) => {
             const ativa = aba === id
@@ -280,14 +286,14 @@ export default function App() {
             return (
               <button key={id} onClick={() => definirAba(id)}
                       aria-current={ativa ? 'page' : undefined}
-                      className={`flex items-center gap-2 px-4 py-3 border-b-2 whitespace-nowrap
-                                  transition-colors ${ativa
-                        ? 'border-indigo-500 text-indigo-400 font-medium'
-                        : 'border-transparent text-zinc-400 hover:text-zinc-200'}`}>
-                <Icone className="w-4 h-4" aria-hidden="true" />
+                      className={`flex items-center gap-2 px-3.5 py-2.5 rounded-lg whitespace-nowrap
+                                  font-medium transition-colors duration-150 ease-out ${ativa
+                        ? 'bg-zinc-800 text-zinc-50 shadow-[0_1px_2px_rgba(0,0,0,0.4)]'
+                        : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/40'}`}>
+                <Icone className={`w-4 h-4 ${ativa ? 'text-indigo-300' : ''}`} aria-hidden="true" />
                 {rotulo}
                 {contagem ? (
-                  <span className="bg-indigo-500/20 text-indigo-300 border border-indigo-500/30
+                  <span className="bg-indigo-500/15 text-indigo-300
                                    text-xs px-2 py-0.5 rounded-full font-semibold tabular-nums">
                     {contagem}
                   </span>

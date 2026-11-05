@@ -5,6 +5,27 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.57.0] — 2026-11-05 — visual refinado e "Precisa de ação" no topo dos Agendados
+
+A direção A das três exploradas no canvas de design: o mesmo DNA (escuro, índigo, Tailwind), polido — nada de layout novo nem de lógica nova nas abas.
+
+### Alterado
+
+- **Superfícies com sombra translúcida no lugar da borda sólida.** A borda zinc-800 desenhava uma caixa em volta de tudo, e com cartão dentro de aba dentro de cabeçalho a tela virava grade. Um anel de 1px quase invisível segura o contorno. Mora em `SUPERFICIE` (`ui.jsx`), e o `Cartao`, a `Tabela` e as superfícies montadas à mão do Histórico e dos Agendados passaram a usá-la.
+- **Abas em segmentos.** A ativa vira uma peça erguida dentro do trilho, que se lê de longe no celular — o sublinhado de 2px sumia na tela pequena.
+- **Botões com altura de toque**: 40px no tamanho pequeno (era ~32px). A aba Agendados é aberta no celular, e "Cancelar" ficava colado no "Remarcar".
+- **Selos, avisos e sinais de saúde mais leves**, sem borda. O ponto verde do "Sistema saudável" deixou de pulsar: piscar para sempre puxava o olho para o único lugar da tela onde não há nada a fazer.
+- **Linha de agendamento com o dia em destaque**, e a data da obra em amarelo quando é hoje ou amanhã — o prazo que de fato aperta. "Cancelar" passou a ser discreto: na linha de um agendamento que está certo, o botão destrutivo não pode ser o que mais grita.
+
+### Adicionado
+
+- **"Precisa de ação", no topo da aba Agendados**: falha cuja obra ainda não passou é chamado NÃO aberto com prazo correndo, e até aqui ela só aparecia dentro da tabela recolhida de encerrados, o último lugar da tela. O cartão traz o motivo, a data da obra e o "Abrir agora" (ou, quando não dá para reabrir, o porquê).
+
+### Interno
+
+- As contas de data (`lerDataObra`, `diasAteObra`, `obraPerto`, `precisamDeAcao`, `diaEMes`) moram em `agendados-dados.js`, com teste — dentro do `.jsx` elas só se provariam clicando. Sete mutações conferidas, todas vermelhas, inclusive contar os dias a partir da HORA em vez da meia-noite (uma obra amanhã, vista às 15h30, virava "hoje").
+- A fonte continua a do sistema: a Inter do mockup exigiria carregar do Google Fonts, uma dependência externa que o projeto evita.
+
 ## [1.56.1] — 2026-11-05 — login recusado não martela mais o OTRS
 
 ### Corrigido

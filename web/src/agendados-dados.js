@@ -79,3 +79,55 @@ export const MAX_FALHAS_SEGUIDAS = 5
 
 /** Depois de `falhas` seguidas, ainda vale tentar de novo? */
 export const continuaAcompanhando = (falhas) => falhas < MAX_FALHAS_SEGUIDAS
+
+// --- datas da obra (v1.57.0) -------------------------------------------------
+// `data_obra` chega como texto 'DD/MM/AAAA', que é o formato de exibição do
+// núcleo. É dele que sai a urgência na tela: o prazo real é a OBRA, não a hora
+// de criar o chamado.
+
+/** 'DD/MM/AAAA' → Date à meia-noite local, ou null se ilegível. */
+export function lerDataObra(texto) {
+  const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec((texto || '').trim())
+  if (!m) return null
+  const d = new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]))
+  // `new Date(2026, 1, 31)` vira 03/03 em silêncio: confere a volta.
+  return d.getDate() === Number(m[1]) && d.getMonth() === Number(m[2]) - 1 ? d : null
+}
+
+/** Dias inteiros de `hoje` até a obra (0 = hoje, negativo = passou), ou null. */
+export function diasAteObra(texto, hoje = new Date()) {
+  const obra = lerDataObra(texto)
+  if (!obra) return null
+  const zero = new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate())
+  return Math.round((obra - zero) / 86400000)
+}
+
+/** Obra hoje ou amanhã: é quando um chamado parado ainda dá para salvar, e só. */
+export const obraPerto = (texto, hoje) => {
+  const d = diasAteObra(texto, hoje)
+  return d !== null && d >= 0 && d <= 1
+}
+
+/**
+ * Encerrados que ainda pedem alguém: erro cuja obra não passou.
+ *
+ * Ficavam dentro da tabela recolhida de "encerrados", e era ali que o
+ * operador precisava achar o chamado NÃO aberto. Obra ilegível NÃO entra,
+ * pelo mesmo motivo do `agendamentos_com_erro()` do núcleo: sem data não há
+ * prazo para afirmar, e o `/saude` já cobre a falha recente pela janela.
+ */
+export function precisamDeAcao(encerrados, hoje = new Date()) {
+  return (encerrados || []).filter((a) => {
+    const d = diasAteObra(a?.data_obra, hoje)
+    return a?.status === 'erro' && d !== null && d >= 0
+  })
+}
+
+const MESES = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez']
+
+/** Dia e mês curtos de um ISO ('2026-11-06T08:00…' → {dia:'06', mes:'nov'}), ou null. */
+export function diaEMes(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || '')
+  if (!m || Number(m[2]) < 1 || Number(m[2]) > 12) return null
+  return { dia: m[3], mes: MESES[Number(m[2]) - 1] }
+}

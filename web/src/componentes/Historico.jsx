@@ -18,7 +18,7 @@ import {
 } from 'lucide-react'
 import {
   Aviso, Botao, CABECALHO_TABELA, CAMPO, CORPO_TABELA, CaixaDeMarcar, Cartao,
-  Girando, LINHA_TABELA, Linha, NumeroChamado, Progresso, Rotulo, Selo,
+  Girando, LINHA_TABELA, Linha, NumeroChamado, Progresso, Rotulo, SUPERFICIE, Selo,
   TD, TH, Vazio,
 } from '../ui.jsx'
 
@@ -27,7 +27,7 @@ import {
  *  informação. */
 function Metrica({ cor, icone: Icone, rotulo, valor }) {
   return (
-    <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4">
+    <div className={`${SUPERFICIE} p-4`}>
       <div className="flex items-center gap-2 text-xs text-zinc-400 mb-1">
         {cor
           ? <span className={`w-2 h-2 rounded-full ${cor}`} aria-hidden="true" />
@@ -360,7 +360,7 @@ export default function Historico() {
       </Cartao>
 
       <section aria-labelledby="titulo-tabela"
-               className="bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden">
+               className={`${SUPERFICIE} overflow-hidden`}>
         <h2 id="titulo-tabela" className="sr-only">Solicitações registradas</h2>
         {/* `aria-live` porque filtrar e buscar trocam a tabela sem recarregar a
             página: sem isto a lista muda em silêncio e quem não vê a tela não
@@ -460,7 +460,7 @@ export default function Historico() {
         </p>
       )}
       {envios?.length > 0 && (
-        <details className="bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden">
+        <details className={`${SUPERFICIE} overflow-hidden`}>
           <summary className="flex items-center gap-2 p-4 cursor-pointer text-sm
                               font-semibold text-zinc-100 hover:bg-zinc-800/30 transition-colors">
             <MessageSquare className="w-4 h-4 text-zinc-400" aria-hidden="true" />
