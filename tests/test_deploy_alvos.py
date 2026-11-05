@@ -466,3 +466,36 @@ def test_o_lembrete_final_nomeia_todas_as_abas_do_front():
 
     faltando = [r for r in rotulos if r not in lembrete]
     assert faltando == [], f"o lembrete do deploy não cita: {faltando}"
+
+
+def _passos_do_job(ci, job):
+    """{nome do passo: texto do passo} de um job do workflow, sem PyYAML."""
+    corpo = ci.split(f"\n  {job}:\n", 1)[1]
+    corpo = re.split(r"\n  [a-z][a-z0-9-]*:\n", corpo, maxsplit=1)[0]
+    passos = re.split(r"\n      (?:- name: |- uses: )", "\n" + corpo)
+    return {p.split("\n", 1)[0].strip(): p for p in passos if p.strip()}
+
+
+def test_o_ci_audita_as_dependencias():
+    """O CI não auditava nada. As de PRODUÇÃO do front estão em zero, então ali
+    o passo é ESTRITO (vermelho significa algo); desenvolvimento e `pip-audit`
+    são aviso, para uma CVE preexistente não apagar o sinal que importa."""
+    ci = (DEPLOY.parent.parent / ".github" / "workflows" / "testes.yml").read_text(encoding="utf-8")
+    passos = _passos_do_job(ci, "auditoria-de-dependencias")
+
+    prod = next(t for n, t in passos.items() if "produção (npm audit)" in n)
+    assert "npm audit --omit=dev" in prod
+    assert "continue-on-error" not in prod, "produção em zero: tem de ser estrito"
+    dev = next(t for n, t in passos.items() if "desenvolvimento (npm audit)" in n)
+    assert "continue-on-error: true" in dev
+    pip = next(t for n, t in passos.items() if "pip-audit" in n)
+    assert "continue-on-error: true" in pip
+    for req in ("requirements-core.txt", "requirements-api.txt", "requirements-web.txt"):
+        assert req in pip, f"o pip-audit não cobre {req}"
+
+
+def test_o_ci_roda_toda_semana_sem_precisar_de_push():
+    """Uma CVE nova num pacote que não mudou só seria percebida num push."""
+    ci = (DEPLOY.parent.parent / ".github" / "workflows" / "testes.yml").read_text(encoding="utf-8")
+
+    assert re.search(r"^  schedule:\n    - cron: \"[^\"]+\"", ci, re.M)
