@@ -574,7 +574,7 @@ fi
 ok "portão do login: 401 sem sessão"
 
 HISTORICO_DEPOIS="$(remoto "curl -s \"$URL_API/historico?limite=500\"" | grep -o chamado_pai | wc -l | tr -d ' ' || true)"
-[ "$HISTORICO_DEPOIS" = "$HISTORICO_ANTES" ] || morrer "histórico foi de $HISTORICO_ANTES para $HISTORICO_DEPOIS — RESTAURE o backup logs/historico.db.bak-v$VERSAO-$CARIMBO"
+[ "$HISTORICO_DEPOIS" = "$HISTORICO_ANTES" ] || morrer "histórico foi de $HISTORICO_ANTES para $HISTORICO_DEPOIS — RESTAURE o backup logs/historico.db.bak-v$VERSAO-$CARIMBO (pare o executor antes; veja o cabeçalho de scripts/restaurar_backup.py — o ensaio é o padrão)"
 ok "histórico intacto: $HISTORICO_DEPOIS registros"
 
 AGENDAMENTOS_DEPOIS="$(remoto "curl -s \"$URL_API/agendamentos\"" | grep -o '"id":' | wc -l | tr -d ' ' || true)"
