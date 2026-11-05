@@ -5,6 +5,12 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.57.1] — 2026-11-05 — selo do Filho na mesma linha do número
+
+### Corrigido
+
+- **Histórico: o selo do estado do Filho caía para a linha de baixo.** A célula de chamado usava `flex-wrap`, e "Fechado" (mais largo que "Aberto") quebrava quando a coluna apertava — pai e filho da mesma linha ficavam desalinhados. Agora número e selo ficam sempre lado a lado; quem cede espaço é o Assunto, que quebra texto, e em tela pequena a tabela já rola na própria caixa.
+
 ## [1.57.0] — 2026-11-05 — visual refinado e "Precisa de ação" no topo dos Agendados
 
 A direção A das três exploradas no canvas de design: o mesmo DNA (escuro, índigo, Tailwind), polido — nada de layout novo nem de lógica nova nas abas.

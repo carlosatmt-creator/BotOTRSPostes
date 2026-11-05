@@ -83,7 +83,11 @@ function Chamado({ numero, situacao, ticketId, modelo, modeloId }) {
   if (!n) return <>—</>
   const href = urlDoChamado(n, ticketId, modelo, modeloId)
   return (
-    <span className="flex items-center gap-1.5 flex-wrap">
+    // Sem `flex-wrap`, de propósito: com ele, "Fechado" (mais largo que
+    // "Aberto") caía para a linha de baixo quando a coluna apertava, e pai e
+    // filho da mesma linha ficavam desalinhados. Quem cede espaço é o Assunto,
+    // que quebra texto; em tela pequena a tabela já rola na própria caixa.
+    <span className="flex items-center gap-1.5 whitespace-nowrap">
       <NumeroChamado href={href || undefined}>{n}</NumeroChamado>
       {situacao && <Selo tom={situacao === 'Aberto' ? 'ok' : 'neutro'}>{situacao}</Selo>}
     </span>
