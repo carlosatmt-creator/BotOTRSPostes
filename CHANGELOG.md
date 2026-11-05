@@ -5,6 +5,18 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.56.1] — 2026-11-05 — login recusado não martela mais o OTRS
+
+### Corrigido
+
+- **Login recusado na consulta de status repetia a cada ciclo.** Em 27/10/2026 a senha do usuário do robô foi trocada no OTRS e o executor tentou logar dezenas de vezes seguidas, a cada ~15-30s — o caminho para o Znuny bloquear por tentativas a mesma conta que abre chamado. A consulta devolvia `{}`, nada era carimbado, e o horário seguia "descoberto". Agora a recusa conta como horário coberto e a próxima tentativa automática fica para o próximo horário de `OTRS_STATUS_HORARIOS`. O registro vai para `logs/.status_login_recusado.json`, e não para a memória, para um restart não zerar a espera.
+- O "Atualizar agora" continua furando a espera (quem acabou de corrigir a senha precisa ver se deu certo), a criação de chamado não lê o arquivo e segue tentando normalmente, e só **login** recusado espera — outra falha da consulta tenta no ciclo seguinte, como antes.
+- **WhatsApp:** a Evolution GO passou a ser recusada pelo WhatsApp (`Client outdated (405)`), e os avisos ficaram parados de 01/11 a 03/11. A VPS roda desde então uma imagem construída por nós (`otrsbot/evolution-go`, 0.7.2 + o patch do PR #227 do upstream); a receita, o caminho de volta e o critério para sair do patch estão no topo de `docker-compose.evolution-vps.yml`.
+
+### Notas
+
+- Em 04/11/2026 o certificado TLS do OTRS da Sempre venceu às 09:20 e o agendamento #208 falhou como "Falha no Login" — o robô nem chegava à tela. A Sempre renovou em menos de uma hora e o #208 foi reaberto a tempo da obra. Ficou testado, para uma próxima vez, que o Chromium da VPS aceita `--ignore-certificate-errors-spki-list` (fixa a chave exata do certificado, em vez de aceitar qualquer um); não entrou no código porque não chegou a ser preciso.
+
 ## [1.56.0] — 2026-10-17 — auditoria: os defeitos de quem fica sem saber
 
 Uma auditoria em cinco fases. Quase todos os defeitos tinham a mesma forma: **alguém deixava de saber de alguma coisa** — de um chamado não aberto, de um filho que não nasceu, de um supervisor sem aviso, de uma senha trocada que o robô não via. Cada correção tem teste, e cada teste foi provado quebrando o código de propósito e vendo-o ficar vermelho (as poucas mutações neutras ficaram registradas com o motivo). Seis sugestões da auditoria foram **recusadas ou corrigidas antes de entrar**, porque medindo elas pioravam o que diziam consertar — estão em "Decisões".
