@@ -53,6 +53,18 @@ INTERVALO_H = int(os.getenv("OTRS_BACKUP_INTERVALO_H", "24"))
 # também não, porque nada é apagado sem antes ir para o arquivo morto.
 HISTORICO_MESES = int(os.getenv("OTRS_HISTORICO_MESES", "36"))
 
+# As tabelas cuja contagem diz se o banco foi ESVAZIADO. `sessoes` fica de fora
+# de propósito: expira sozinha, e uma queda ali é o funcionamento normal.
+TABELAS_DURAVEIS = ("chamados", "agendamentos", "notificacoes_enviadas", "usuarios")
+SUSPEITO = ".suspeito"
+MARCADOR_SUSPEITO = "backup-suspeito.json"
+
+# Queda que acende o alarme: a tabela tinha pelo menos `QUEDA_MINIMA` linhas e
+# perdeu mais da metade — ou tinha alguma e ficou VAZIA. A poda legítima tira
+# ~2 registros por dia do `chamados`, e excluir um usuário tira 1: nenhum chega
+# perto. Banco esvaziado (restauração errada, arquivo trocado) chega.
+QUEDA_MINIMA = 5
+
 PREFIXO = "historico-"
 SUFIXO = ".db"
 PARCIAL = ".parcial"
@@ -97,6 +109,74 @@ def conferir(caminho):
     finally:
         if conn is not None:
             conn.close()
+
+
+class BackupSuspeito(RuntimeError):
+    """A cópia está íntegra, mas o banco encolheu demais para ser verdade."""
+
+
+def contar_tabelas(caminho):
+    """`{tabela: linhas}` das tabelas duráveis; tabela que não existe fica de fora."""
+    conn = sqlite3.connect(f"file:{caminho}?mode=ro", uri=True)
+    try:
+        existentes = {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        return {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+                for t in TABELAS_DURAVEIS if t in existentes}
+    finally:
+        conn.close()
+
+
+def avaliar_contagens(anterior, atual):
+    """As quedas que não cabem no funcionamento normal. Lista vazia = tudo certo.
+
+    Existe porque `conferir()` só prova que o arquivo ABRE: um banco íntegro mas
+    vazio passa no `integrity_check`, entra na rotação e, em 14 dias, apaga a
+    última cópia saudável — o pior desfecho que este script existe para evitar.
+    Sem marcador anterior não há com o que comparar, e a cópia é aceita.
+    """
+    suspeitas = []
+    for tabela, antes in (anterior or {}).items():
+        agora = (atual or {}).get(tabela)
+        if agora is None or not antes:
+            continue
+        if agora == 0 or (antes >= QUEDA_MINIMA and agora < antes / 2):
+            suspeitas.append(f"{tabela}: {antes} → {agora} linhas")
+    return suspeitas
+
+
+def _ler_marcador(pasta):
+    """O marcador do último backup BOM nesta pasta, ou {}."""
+    try:
+        with open(os.path.join(pasta, MARCADOR), encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+def _contagens_anteriores(pasta):
+    marcador = _ler_marcador(pasta)
+    if isinstance(marcador.get("tabelas"), dict):
+        return marcador["tabelas"]
+    # Marcador de antes da v1.60.0: só havia a contagem de chamados.
+    return {"chamados": marcador["chamados"]} if marcador.get("chamados") else {}
+
+
+def _gravar_marcador(nome, dados, destino_dir, origem):
+    """Grava em DOIS lugares — ver o comentário em `fazer_backup()`."""
+    for pasta in {destino_dir, os.path.dirname(os.path.abspath(origem))}:
+        try:
+            _gravar_json_atomico(os.path.join(pasta, nome), dados)
+        except OSError:
+            logger.warning(f"[backup] não consegui gravar {nome} em {pasta}")
+
+
+def _apagar_marcador(nome, destino_dir, origem):
+    for pasta in {destino_dir, os.path.dirname(os.path.abspath(origem))}:
+        try:
+            os.remove(os.path.join(pasta, nome))
+        except OSError:
+            pass
 
 
 def rotacionar(destino_dir, manter):
@@ -275,6 +355,8 @@ def fazer_backup(origem=ORIGEM, destino_dir=DESTINO, manter=MANTER):
         ok, motivo, chamados = conferir(parcial)
         if not ok:
             raise RuntimeError(f"a cópia não passou na verificação ({motivo})")
+        tabelas = contar_tabelas(parcial)
+        suspeitas = avaliar_contagens(_contagens_anteriores(destino_dir), tabelas)
     except Exception:
         try:
             os.remove(parcial)
@@ -282,7 +364,31 @@ def fazer_backup(origem=ORIGEM, destino_dir=DESTINO, manter=MANTER):
             pass
         raise
 
+    if suspeitas:
+        # Guarda a cópia — pode ser o único retrato do que sobrou —, mas FORA
+        # da rotação: o nome não termina em `.db`, então `rotacionar()` não a
+        # conta e o pull do ZimaOS não a confere. Só a mais recente fica, para
+        # não encher o disco. O marcador de backup BOM não é tocado, e é contra
+        # ele que as próximas rodadas comparam.
+        for f in os.listdir(destino_dir):
+            if f.startswith(PREFIXO) and f.endswith(SUFIXO + SUSPEITO):
+                os.remove(os.path.join(destino_dir, f))
+        suspeito = final + SUSPEITO
+        os.replace(parcial, suspeito)
+        detalhe = "; ".join(suspeitas)
+        _gravar_marcador(MARCADOR_SUSPEITO, {
+            "quando": _agora().isoformat(timespec="seconds"),
+            "arquivo": os.path.basename(suspeito),
+            "detalhe": detalhe,
+        }, destino_dir, origem)
+        raise BackupSuspeito(
+            f"o banco encolheu demais desde o último backup bom ({detalhe}). A cópia "
+            f"ficou em {os.path.basename(suspeito)}, fora da rotação. Se o banco menor "
+            f"for o certo, apague {MARCADOR} e {MARCADOR_SUSPEITO} e rode o backup de novo.")
+
     os.replace(parcial, final)
+    # Voltou ao normal: o alarme de suspeita se apaga sozinho.
+    _apagar_marcador(MARCADOR_SUSPEITO, destino_dir, origem)
     removidos = rotacionar(destino_dir, manter)
     tamanho = os.path.getsize(final)
 
@@ -291,6 +397,7 @@ def fazer_backup(origem=ORIGEM, destino_dir=DESTINO, manter=MANTER):
         "arquivo": os.path.basename(final),
         "bytes": tamanho,
         "chamados": chamados,
+        "tabelas": tabelas,
         "antigos_removidos": removidos,
     }
     # O marcador é gravado em DOIS lugares, e não é redundância: a pasta dos

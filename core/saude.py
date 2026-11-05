@@ -98,6 +98,10 @@ ALERTA_DISCO_FILE = os.path.join(LOG_DIR, ".alerta_disco.json")
 # dos backups, por um motivo prático: `logs/` é o bind mount que TODOS os
 # containers veem, e o disco dos backups só é montado no container de backup.
 BACKUP_MARCADOR = os.path.join(LOG_DIR, "ultimo-backup.json")
+# Escrito pelo `backup_historico.py` quando o banco ENCOLHEU demais desde o
+# último backup bom (banco esvaziado mas íntegro). Some sozinho quando uma
+# rodada seguinte volta ao normal.
+BACKUP_SUSPEITO = os.path.join(LOG_DIR, "backup-suspeito.json")
 
 # Intervalo mínimo entre dois alertas do mesmo problema. Sem isto, um disco
 # cheio geraria uma mensagem a cada 15 segundos — e o alerta que chega demais
@@ -215,6 +219,16 @@ def ultimo_backup():
             dados = json.load(fh)
         return {**dados, "quando": _com_fuso(datetime.fromisoformat(dados["quando"]))}
     except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+        return None
+
+
+def backup_suspeito():
+    """`{"quando", "arquivo", "detalhe"}` se o último backup foi suspeito, ou None."""
+    try:
+        with open(BACKUP_SUSPEITO, encoding="utf-8") as fh:
+            dados = json.load(fh)
+        return {**dados, "quando": _com_fuso(datetime.fromisoformat(dados["quando"]))}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError):
         return None
 
 
@@ -348,6 +362,22 @@ def diagnostico():
                 f"Confira o container `otrs_backup`."
             )
 
+    # Backup íntegro mas com o banco encolhido: a cópia ficou fora da rotação
+    # e o alarme é imediato — esperar as 30h do "atrasado" deixaria a rotação
+    # velha seguir apagando as cópias boas.
+    try:
+        suspeito = backup_suspeito()
+    except Exception:
+        logger.exception("[saude] falha ao ler o backup suspeito")
+        suspeito = None
+    if suspeito:
+        problemas.append(
+            f"O backup do banco de {suspeito['quando'].astimezone(FUSO_BRASIL):%d/%m %H:%M} "
+            f"foi guardado como SUSPEITO e ficou fora da rotação: o banco encolheu "
+            f"demais desde o último backup bom ({suspeito['detalhe']}). Confira se o "
+            f"historico.db não foi trocado ou esvaziado antes de tocar em qualquer cópia."
+        )
+
     # Único dado do retrato que NÃO decide o 503: é informação para a tela.
     # Mesmo assim precisa do try, e pelo mesmo motivo das cinco consultas
     # acima: sem ele, um banco travado (ou o disco cheio, que é justamente
@@ -401,6 +431,7 @@ def diagnostico():
             "chamados": [c["chamado"] for c in sem_aviso[:10]],
         },
         "backup": {
+            "suspeito": suspeito["detalhe"] if suspeito else None,
             "quando": backup["quando"].isoformat(timespec="seconds") if backup else None,
             "ha_horas": backup_ha_h,
             "limite_horas": BACKUP_MAX_H,

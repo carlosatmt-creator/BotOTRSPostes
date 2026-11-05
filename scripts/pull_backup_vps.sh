@@ -52,13 +52,33 @@ IMAGEM_SQLITE="${OTRS_VPS_IMAGEM:-otrsbot/py311-chromium:154}"
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') [pull-vps] $*"; }
 
+SSH_RSYNC="ssh -i $CHAVE -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=20"
+
+# Quantos .db a ORIGEM precisa ter para o espelho poder apagar do destino. A
+# VPS guarda 14; abaixo de metade, alguma coisa deu errado la (pasta esvaziada,
+# volume remontado vazio), e espelhar isso apagaria a copia boa daqui na rodada
+# seguinte - justo a copia que existe para o dia em que a VPS some.
+MINIMO_NA_ORIGEM="${OTRS_VPS_MINIMO_NA_ORIGEM:-7}"
+
 puxar() {
-  # --delete espelha a rotacao da VPS: quando la o 15o backup sai, aqui sai
-  # tambem. Sem isso o destino cresceria para sempre e a retencao de 14 dias
-  # seria mentira deste lado.
-  rsync -az --delete \
-    -e "ssh -i $CHAVE -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=20" \
-    "$ORIGEM:" "$DESTINO/"
+  # `|| return 1`: sem listar a origem nao se sabe se e seguro apagar, e a
+  # rodada ja trata o retorno 1 como falha (destino preservado).
+  LISTA="$(rsync --list-only -e "$SSH_RSYNC" "$ORIGEM:")" || return 1
+  NA_ORIGEM="$(echo "$LISTA" | awk '$1 !~ /^d/ && $NF ~ /\.db$/ { n++ } END { print n + 0 }')"
+
+  if [ "$NA_ORIGEM" -ge "$MINIMO_NA_ORIGEM" ]; then
+    # --delete espelha a rotacao da VPS: quando la o 15o backup sai, aqui sai
+    # tambem. Sem isso o destino cresceria para sempre e a retencao de 14 dias
+    # seria mentira deste lado.
+    rsync -az --delete -e "$SSH_RSYNC" "$ORIGEM:" "$DESTINO/"
+  else
+    # Sem --delete: ainda traz o que houver de novo, mas NAO apaga nada. E a
+    # rodada falha de proposito (sem o aviso ao Kuma): quem estiver olhando
+    # precisa saber que a origem esta anormal.
+    log "ATENCAO: so $NA_ORIGEM arquivo(s) .db na origem (minimo $MINIMO_NA_ORIGEM) -- NADA sera apagado do destino"
+    rsync -az -e "$SSH_RSYNC" "$ORIGEM:" "$DESTINO/" || true
+    return 1
+  fi
 }
 
 # Copiar nao e verificar. O `scripts/backup_historico.py` ja segue essa regra

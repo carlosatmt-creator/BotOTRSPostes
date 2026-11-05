@@ -5,6 +5,29 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.60.0] — 2026-11-05 — dois guardas para a última cópia saudável do banco
+
+A auditoria achou dois jeitos de a cópia boa do `historico.db` ser apagada por algo que parecia normal. Nenhum aconteceu; os dois estavam a um erro de operação de distância.
+
+### Adicionado
+
+- **Backup suspeito (`scripts/backup_historico.py`).** `conferir()` só provava que o arquivo ABRE: um banco íntegro mas esvaziado (restauração errada, arquivo trocado) passava no `integrity_check`, virava o backup do dia e, em 14 dias, a rotação apagava a última cópia saudável. Agora, depois de conferir, conta as quatro tabelas duráveis (`chamados`, `agendamentos`, `notificacoes_enviadas`, `usuarios`) e compara com o marcador do último backup bom. Queda para **zero**, ou de **mais da metade** numa tabela com ao menos 5 linhas, é suspeita: a cópia é guardada como `.db.suspeito` (fora da rotação, e só a mais recente), o marcador bom não é tocado, o backup do dia levanta erro (e portanto a **poda do histórico não roda**) e o `/api/saude` responde 503.
+- Entra como parte da causa "backup do banco" que já existia, não como oitava: o template do Kuma só ganhou a palavra "SUSPEITO" no bullet.
+- Some sozinho quando uma rodada seguinte volta ao normal. Se o banco menor for o certo (limpeza deliberada), a mensagem diz o que apagar: `ultimo-backup.json` e `backup-suspeito.json`.
+
+### Corrigido
+
+- **O pull do ZimaOS não espelha mais uma origem esvaziada.** O `rsync --delete` espelha a rotação da VPS: se a pasta de backups de lá fosse esvaziada, espelhar apagaria a cópia boa do ZimaOS na rodada seguinte — justo a cópia que existe para o dia em que a VPS some. Agora ele lista a origem antes e só passa `--delete` com ao menos 7 `.db` lá (metade dos 14; `OTRS_VPS_MINIMO_NA_ORIGEM`). Abaixo disso puxa o que houver de novo, **sem apagar nada**, e a rodada falha de propósito (sem avisar o Kuma). Sem conseguir listar a origem, não puxa.
+
+### Decisões
+
+- **Só dois guardas, e não o redesenho que a auditoria descrevia** (diretório de entrada, retenção própria de 14 diárias + 1 por semana por 3 meses). Os dois guardas cobrem os dois modos de falha medidos; a retenção em camadas é trabalho maior, sem teste possível daqui, num script que roda no ZimaOS.
+- `sessoes` não conta: expira sozinha. A poda legítima tira ~2 registros por dia do `chamados` e excluir um usuário tira 1 — nenhum chega perto do limiar.
+
+### Pendente
+
+- O `pull_backup_vps.sh` mudou, e **ele não sobe pelo `deploy.sh`**: continua precisando ser instalado no ZimaOS pelo operador (com a pendência que já existia).
+
 ## [1.59.0] — 2026-11-05 — login recusado na consulta de status vira alarme
 
 Em 27/10/2026 (senha trocada) e 04/11/2026 (certificado vencido) a consulta de status não conseguiu entrar no OTRS, e o único rastro era uma linha de log. O `/api/saude` respondia 200, e o Histórico seguia dizendo "verificado em…" com os selos **congelados**. A consulta roda cinco vezes por dia útil: é o detector mais cedo de credencial ou conexão quebrada, antes de um chamado de verdade falhar.

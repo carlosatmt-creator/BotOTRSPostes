@@ -55,6 +55,7 @@ _CAMINHOS = [
     (_saude, "HEARTBEAT_FILE", ".executor_heartbeat.json"),
     (_saude, "ALERTA_DISCO_FILE", ".alerta_disco.json"),
     (_saude, "BACKUP_MARCADOR", "ultimo-backup.json"),
+    (_saude, "BACKUP_SUSPEITO", "backup-suspeito.json"),
     (_robo, "FALHAS_DIR", "falhas"),                 # prints das falhas de login
     (_config, "BASE_DIR", "."),                      # onde o ConfigManager acha o .env
     (_cidades, "CIDADES_JSON_PATH", "cidades.json"),

@@ -9,8 +9,9 @@ Um 503 aqui significa uma destas sete coisas:
   • o executor parou de dar sinal, ou nunca deu (agendamentos não disparam)
   • fila travada (agendamento vencido há mais de 30 min)
   • execução falhou: o chamado NÃO foi aberto (veja a aba Agendados)
-  • backup do banco atrasado, ou nunca feito (limite 30h;
-    confira o container otrs_backup)
+  • backup do banco atrasado, nunca feito, ou SUSPEITO (o banco encolheu
+    demais desde o último backup bom; limite 30h; confira o container
+    otrs_backup e se o historico.db não foi trocado ou esvaziado)
   • chamado aberto mas NENHUM supervisor avisado por WhatsApp
     (o chamado existe; faltou o aviso — confira a Evolution na porta 4100)
   • o robô não consegue entrar no OTRS (certificado, senha, site fora do ar);
