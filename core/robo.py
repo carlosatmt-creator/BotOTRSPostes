@@ -1180,6 +1180,7 @@ class OTRSRobot:
         # `ticket_ids_lidos`: o contrato do retorno não muda.
         self.login_recusado = False
         self.motivo_falha = None
+        self.tipo_falha = None
         if not numeros:
             return resultados
 
@@ -1219,6 +1220,7 @@ class OTRSRobot:
                     "Login recusado pelo OTRS: confira USUARIO e SENHA nas Configurações."
                 self.log_status(f"❌ Falha no login ao consultar status. {motivo}")
                 self.motivo_falha = motivo
+                self.tipo_falha = getattr(e, "tipo", "credencial")
                 self._registrar_diagnostico_da_falha(motivo)
                 # Qualquer falha de login espera o próximo horário, não só a
                 # credencial: certificado vencido ou OTRS fora do ar, repetidos
@@ -1371,6 +1373,10 @@ class OTRSRobot:
         # O PORQUÊ da falha, para o executor gravar no lugar do texto genérico.
         # Por atributo, como `ticket_ids_lidos`: o contrato do retorno não muda.
         self.motivo_falha = None
+        # O TIPO da falha de login (`FalhaDeLogin.tipo`), para o executor decidir
+        # se vale tentar de novo. Só o login preenche: tudo que vem depois dele
+        # pode já ter criado chamado, e aí repetir é duplicar.
+        self.tipo_falha = None
 
         try:
             erros = validar_dados(dados)
@@ -1402,6 +1408,7 @@ class OTRSRobot:
                     "Login recusado pelo OTRS: confira USUARIO e SENHA nas Configurações."
                 self.log_status(f"❌ Falha no Login. {motivo}")
                 self.motivo_falha = motivo
+                self.tipo_falha = getattr(e, "tipo", "credencial")
                 self._registrar_diagnostico_da_falha(motivo)
                 return False, None, None
 

@@ -8,10 +8,10 @@ from datetime import datetime, timedelta
 from core.banco import (AG_ERRO, AG_EXECUTADO, AG_PENDENTE, _finalizar_agendamento,
                         registrar_progresso,
                         _remover_anexos_agendamento, agendamentos_a_executar,
-                        atualizar_status_no_historico,
+                        anotar_ultimo_erro, atualizar_status_no_historico,
                         devolver_agendamento_para_pendente, marcar_para_revisao,
                         numeros_para_verificar, numeros_sem_ticket_id,
-                        obter_agendamento, registrar_ticket_ids,
+                        obter_agendamento, reabrir_agendamento, registrar_ticket_ids,
                         reivindicar_agendamento,
                         salvar_chamado_historico, verificacao_mais_recente,
                         destravar_execucoes_interrompidas)
@@ -49,6 +49,56 @@ def _encerrar_como_erro(ag_id, erro, chamado_pai=None, chamado_filho=None):
             f"antes de mandar executar de novo."
         )
         return False
+
+# RETENTATIVA DE FALHA TRANSITÓRIA DE LOGIN (v1.61.0). Em 04/11/2026 o
+# certificado do OTRS venceu e foi renovado em menos de uma hora, mas o #208
+# tinha falhado e só voltou porque um humano o reabriu — "a tempo" por sorte.
+# Certificado, site fora e limite de sessões passam sozinhos; senha recusada e
+# tela inesperada NÃO (repetir só martela a conta). A espera cresce
+# (10 → 20 → 40 min, ~70 min no total, o que cobre a renovação do incidente) e
+# depois disso vira `AG_ERRO` com 503 e WhatsApp, como sempre foi.
+#
+# Só vale para falha de LOGIN: ele vem antes de qualquer coisa criada no OTRS,
+# então repetir não pode duplicar chamado. E a tentativa seguinte passa pelo
+# guarda de duplicata mesmo assim (`tentativas > 0`).
+FALHAS_TRANSITORIAS = ("certificado", "indisponivel", "sessao")
+ESPERA_RETENTATIVA_MIN = (10, 20, 40)
+
+
+def _agendar_retentativa(ag, robot, avisar):
+    """Devolve o agendamento à fila com espera, se a falha for transitória.
+
+    True se TRATOU a falha (reagendou, ou tentou e deixou em `AG_ERRO` com o
+    motivo honesto); False se não era caso de retentativa — e então quem chama
+    encerra como erro. Nunca levanta; qualquer problema deixa o agendamento em
+    `AG_ERRO`, que é o lado seguro (alerta e reabertura manual).
+    """
+    try:
+        tipo = getattr(robot, "tipo_falha", None)
+        anteriores = int(ag.get("tentativas") or 0)
+        if tipo not in FALHAS_TRANSITORIAS or anteriores >= len(ESPERA_RETENTATIVA_MIN):
+            return False
+        espera = ESPERA_RETENTATIVA_MIN[anteriores]
+        motivo = getattr(robot, "motivo_falha", None) or "falha de login"
+        # Em etapas, e a ordem importa: grava o erro com o motivo HONESTO (e
+        # conta a tentativa), reabre, e só então anota a promessa de nova
+        # tentativa. Uma queda no meio deixa `AG_ERRO` — alarme —, nunca um
+        # agendamento perdido; e reabertura que falha não deixa a tela
+        # prometendo uma tentativa que não vai acontecer.
+        _finalizar_agendamento(ag["id"], AG_ERRO, erro=motivo)
+        if not reabrir_agendamento(ag["id"], executar_em=agora_br() + timedelta(minutes=espera)):
+            avisar(f"❌ Falha transitória de login ({tipo}), mas não consegui reagendar; fica em erro.")
+            return True
+        anotar_ultimo_erro(
+            ag["id"],
+            f"{motivo} Nova tentativa em {espera} min "
+            f"({anteriores + 1} de {len(ESPERA_RETENTATIVA_MIN)}).")
+        avisar(f"🔁 Falha transitória de login ({tipo}); nova tentativa em {espera} min.")
+        return True
+    except Exception:
+        logger.exception(f"[agendamento #{ag.get('id')}] não consegui reagendar a retentativa")
+        return False
+
 
 def _recarregar_config(config):
     """Relê o `.env` antes de montar o robô.
@@ -240,6 +290,8 @@ def executar_agendamento(config, ag, status_cb=None):
             # lugar do texto fixo: é o que o WhatsApp, o 503 e o cartão "Precisa
             # de ação" mostram, e era o que mandava conferir senha com o
             # certificado vencido.
+            if _agendar_retentativa(ag, robot, avisar):
+                return sucesso, chamado_pai, chamado_filho
             _finalizar_agendamento(
                 ag["id"], AG_ERRO,
                 erro=getattr(robot, "motivo_falha", None) or "A automação falhou (ver log)")

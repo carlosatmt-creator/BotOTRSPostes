@@ -881,6 +881,20 @@ def _finalizar_agendamento(ag_id, status, chamado_pai=None, chamado_filho=None, 
             )
         return bool(cur.rowcount)
 
+def anotar_ultimo_erro(ag_id, texto):
+    """Reescreve o `ultimo_erro` de um agendamento PENDENTE e nada mais.
+
+    Existe para a retentativa de login: o erro é gravado primeiro com o motivo
+    honesto, e só depois de a reabertura dar certo ele ganha o "nova tentativa
+    em N min". Gravar a promessa antes deixava a tela dizendo que ia tentar de
+    novo quando a reabertura tinha falhado e o agendamento seguia em erro.
+    """
+    with _conexao_agendamentos() as conn:
+        cur = conn.execute(
+            "UPDATE agendamentos SET ultimo_erro = ? WHERE id = ? AND status = ?",
+            (texto, ag_id, AG_PENDENTE))
+        return bool(cur.rowcount)
+
 def _remover_anexos_agendamento(ag_id):
     """Apaga os arquivos de um agendamento encerrado (executado/cancelado)."""
     ag = obter_agendamento(ag_id)

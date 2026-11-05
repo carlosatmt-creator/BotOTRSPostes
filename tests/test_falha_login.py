@@ -170,6 +170,7 @@ def test_o_robo_guarda_o_motivo_da_falha_de_criacao(monkeypatch, esperas):
 
     assert resultado == (False, None, None)
     assert robo.motivo_falha == "Certificado TLS do OTRS inválido (X)."
+    assert robo.tipo_falha == "certificado", "é o tipo que decide se vale tentar de novo"
 
 
 def test_o_executor_grava_o_motivo_no_lugar_do_texto_generico(core, executor_mod, agendar,
@@ -209,6 +210,7 @@ def test_a_consulta_de_status_guarda_o_motivo_e_continua_adiando(monkeypatch, es
     assert robo.consultar_status_chamados(["111"]) == {}
     assert robo.motivo_falha == "Certificado TLS do OTRS inválido (X)."
     assert robo.login_recusado is True, "certificado/OTRS fora também esperam o próximo horário"
+    assert robo.tipo_falha == "certificado"
 
 
 # --- o print da tela --------------------------------------------------------
