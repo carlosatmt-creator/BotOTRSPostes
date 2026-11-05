@@ -5,6 +5,25 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.59.0] — 2026-11-05 — login recusado na consulta de status vira alarme
+
+Em 27/10/2026 (senha trocada) e 04/11/2026 (certificado vencido) a consulta de status não conseguiu entrar no OTRS, e o único rastro era uma linha de log. O `/api/saude` respondia 200, e o Histórico seguia dizendo "verificado em…" com os selos **congelados**. A consulta roda cinco vezes por dia útil: é o detector mais cedo de credencial ou conexão quebrada, antes de um chamado de verdade falhar.
+
+### Adicionado
+
+- **Sétima causa de 503 no `/api/saude`**: "O login no OTRS falhou na consulta de status de dd/mm hh:mm: <motivo>". O motivo é o que a v1.58.0 descobre (certificado, OTRS fora, limite de sessões, senha, tela inesperada). O alarme **se apaga sozinho** quando uma consulta posterior dá certo ou passada a janela de `OTRS_LOGIN_RECUSADO_JANELA_H` (24h) — este segundo para o caso de não haver mais nada a verificar e portanto nenhuma consulta que o limpe.
+- **Aviso no Histórico** com o motivo, no lugar onde o "verificado em…" mentia por omissão. `GET /status` ganhou `login_recusado_em` e `login_motivo`.
+- **Template do Kuma**: de seis para sete causas, e a variável nova citada no parágrafo de limites. Os dois testes de coerência do template exigiram isso, que é para o que existem. **Aplicar no Kuma da VPS continua pendente** (precisa da senha do Kuma): até lá o Telegram diz "seis coisas" e omite esta causa, embora o 503 e o corpo da resposta já tragam o motivo.
+
+### Alterado
+
+- **O arquivo do login recusado mudou de dono**: `STATUS_LOGIN_RECUSADO_FILE` e as funções moram em `core.saude`, porque o `/saude` precisa lê-lo e o executor já importa aquele módulo (o inverso seria import circular). Grava também o motivo, de forma atômica.
+- **Dois sinais passam a apagar a falha**: uma consulta que leu estados, e um chamado criado com sucesso — este último porque senão o alarme ficava aceso depois de a senha ser corrigida, até a próxima consulta, que pode ser horas depois.
+
+### Não feito, de propósito
+
+- Não há alerta por WhatsApp para esta causa: o 503 chega ao Telegram pelo Kuma e a tela mostra o motivo. Acrescentar um terceiro canal para algo que já aparece em dois seria ruído.
+
 ## [1.58.0] — 2026-11-05 — o login que falha diz por quê
 
 Em 04/11/2026 o certificado TLS do OTRS venceu e o robô registrou "Falha no Login. Verifique as credenciais." — mandando conferir uma senha que estava certa. O diagnóstico custou várias sondagens à mão. Todo login que não chegava à tela inicial era a mesma `TimeoutException` crua, e quase tudo (WhatsApp, 503, cartão "Precisa de ação") mostrava o texto fixo "A automação falhou (ver log)".

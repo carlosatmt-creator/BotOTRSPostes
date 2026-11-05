@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   LOTE_API,
   MAXIMO_DE_LOTES,
+  avisoDeLoginRecusado,
   carregarHistoricoInteiro,
   celula,
   classificarAviso,
@@ -371,5 +372,31 @@ describe('guardas de planilha e de link', () => {
     expect(urlDoChamado('123', '', 'javascript:alert({numero})', '')).toBeNull()
     expect(urlDoChamado('123', '9', 'https://o/{numero}', 'JavaScript:x({id})')).toBe('https://o/123')
     expect(urlDoChamado('123', '', 'https://otrs/{numero}', '')).toBe('https://otrs/123')
+  })
+})
+
+describe('avisoDeLoginRecusado', () => {
+  it('sem falha de login, nada a avisar', () => {
+    expect(avisoDeLoginRecusado(null)).toBeNull()
+    expect(avisoDeLoginRecusado({ verificado_em: '2026-11-05T08:00:00-03:00' })).toBeNull()
+    expect(avisoDeLoginRecusado({ login_recusado_em: null })).toBeNull()
+  })
+
+  it('traz o motivo que o robô descobriu', () => {
+    const a = avisoDeLoginRecusado({
+      login_recusado_em: '2026-11-05T10:00:00-03:00',
+      login_motivo: 'Certificado TLS do OTRS inválido (ERR_CERT_DATE_INVALID).',
+    })
+    expect(a.motivo).toMatch(/ERR_CERT_DATE_INVALID/)
+    expect(a.quando).toMatch(/05\/11/)
+  })
+
+  it('sem motivo registrado, diz isso em vez de ficar em branco', () => {
+    expect(avisoDeLoginRecusado({ login_recusado_em: '2026-11-05T10:00:00-03:00' }).motivo)
+      .toMatch(/motivo não registrado/)
+  })
+
+  it('data ilegível não vira aviso quebrado', () => {
+    expect(avisoDeLoginRecusado({ login_recusado_em: 'lixo' })).toBeNull()
   })
 })

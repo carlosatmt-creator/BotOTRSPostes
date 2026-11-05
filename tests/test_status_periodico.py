@@ -46,6 +46,10 @@ def relogio(executor_mod, monkeypatch):
     def definir(momento):
         monkeypatch.setattr(executor_mod, "agora_br", lambda: momento)
         monkeypatch.setattr(banco, "agora_br", lambda: momento)
+        # O carimbo do login recusado também é gravado por `core.saude`: fora
+        # daqui ele ficaria no relógio real, "no futuro" da data simulada.
+        from core import saude
+        monkeypatch.setattr(saude, "agora_br", lambda: momento)
         return momento
 
     return definir

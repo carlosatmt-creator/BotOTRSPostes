@@ -20,7 +20,8 @@ from core.config import LOG_DIR, agora_br
 from core.robo import ChamadoJaExiste, OTRSRobot
 from core.saude import (alertar_chamados_sem_aviso,
                         alertar_execucoes_que_falharam, alertar_se_preciso,
-                        registrar_heartbeat)
+                        ler_login_recusado, limpar_login_recusado,
+                        registrar_heartbeat, registrar_login_recusado)
 from core.seguranca import (adquirir_lock_automacao, automacao_em_andamento,
                             liberar_lock_automacao)
 from core.validacao import validar_dados
@@ -208,6 +209,10 @@ def executar_agendamento(config, ag, status_cb=None):
             # 'pendente' e ele rodava DE NOVO -- o guarda de duplicata pegaria,
             # mas como AG_ERRO, com 503 e alerta por um chamado que deu certo.
             _finalizar_agendamento(ag["id"], AG_EXECUTADO, chamado_pai, chamado_filho)
+            # Um chamado foi criado: o login funciona. Sem isto o alarme de
+            # "login recusado" ficava aceso depois de a senha ser corrigida, até
+            # a próxima consulta de status — que pode ser horas depois.
+            limpar_login_recusado()
             if ag.get("enviar_whats"):
                 # Os anexos SÓ saem depois: é a única janela em que os arquivos
                 # ainda existem em disco, e o WhatsApp manda a foto. Remover
@@ -530,25 +535,17 @@ def _consumir_pedido_de_status():
 # seguidas — o caminho para o Znuny bloquear a conta, que é a MESMA que abre
 # chamado. Arquivo, e não memória, para um restart do container não zerar a
 # espera e voltar a martelar.
-STATUS_LOGIN_RECUSADO_FILE = os.path.join(LOG_DIR, ".status_login_recusado.json")
-
-
-def _registrar_login_recusado():
-    """Carimba a recusa. Nunca levanta: perder o carimbo só encurta a espera."""
-    try:
-        with open(STATUS_LOGIN_RECUSADO_FILE, "w", encoding="utf-8") as f:
-            json.dump({"em": agora_br().isoformat()}, f)
-    except OSError as e:
-        logger.warning(f"⚠️ Não foi possível registrar o login recusado: {e}")
+#
+# O arquivo e as três funções moram em `core.saude` desde a v1.59.0: o
+# `/saude` também precisa lê-lo, para a falha virar alarme.
+def _registrar_login_recusado(motivo=None):
+    registrar_login_recusado(motivo)
 
 
 def _login_recusado_em():
     """Momento do último login recusado na consulta de status, ou None."""
-    try:
-        with open(STATUS_LOGIN_RECUSADO_FILE, encoding="utf-8") as f:
-            return datetime.fromisoformat(json.load(f)["em"])
-    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
-        return None
+    falha = ler_login_recusado()
+    return falha["em"] if falha else None
 
 
 def _ciclo_status(config, forcado=False):
@@ -604,13 +601,17 @@ def _ciclo_status(config, forcado=False):
             numeros, ao_progredir=registrar_progresso_da_consulta,
             precisam_ticket_id=numeros_sem_ticket_id())
         if getattr(robot, "login_recusado", False):
-            _registrar_login_recusado()
+            _registrar_login_recusado(getattr(robot, "motivo_falha", None))
             logger.warning(
                 "[status] login no OTRS falhou (%s); próxima consulta automática "
                 "só no próximo horário previsto." % (
                     getattr(robot, "motivo_falha", None) or "motivo desconhecido")
             )
             return 0
+        # Algo foi lido: o login funciona, e o alarme de login recusado (e o
+        # backoff) deixa de valer sem esperar o carimbo envelhecer.
+        if estados:
+            limpar_login_recusado()
         alterados = atualizar_status_no_historico(estados)
         # Colhido de graça na mesma passada. Só preenche o que está vazio, então
         # depois que a criação passar a gravar o ID isto vira no-op — e segue

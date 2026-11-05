@@ -63,6 +63,21 @@ AG_ERRO_JANELA_H = int(os.getenv("OTRS_AG_ERRO_JANELA_H", "24"))
 # apontaria — e a descoberta viria no dia em que alguém precisasse restaurar.
 BACKUP_MAX_H = int(os.getenv("OTRS_BACKUP_MAX_H", "30"))
 
+# LOGIN RECUSADO NA CONSULTA DE STATUS (v1.59.0). Quando o robô não consegue
+# entrar no OTRS para ler os estados, o histórico fica com selos CONGELADOS e a
+# tela segue dizendo "verificado em…" como se estivesse tudo certo. Em
+# 27/10/2026 (senha trocada) e 04/11/2026 (certificado vencido) a consulta
+# falhou e o único rastro era uma linha de log. A consulta roda cinco vezes por
+# dia útil: é o detector MAIS CEDO de credencial ou conexão quebrada, antes de
+# um chamado de verdade falhar.
+#
+# Mora aqui, e não no executor, porque `diagnostico()` precisa lê-lo e o
+# executor já importa este módulo (o inverso seria import circular). A janela
+# faz o alarme se apagar sozinho — como a de `AG_ERRO_JANELA_H` —, para o caso
+# de não haver mais nada a verificar e portanto nenhuma consulta que o limpe.
+STATUS_LOGIN_RECUSADO_FILE = os.path.join(LOG_DIR, ".status_login_recusado.json")
+LOGIN_RECUSADO_JANELA_H = int(os.getenv("OTRS_LOGIN_RECUSADO_JANELA_H", "24"))
+
 # Janela em que um chamado sem NENHUM aviso ainda é notícia.
 #
 # O caso: o chamado foi criado com sucesso, o operador marcou "avisar o
@@ -107,6 +122,59 @@ def _com_fuso(momento):
     porque é o fuso em que tudo neste projeto é gravado.
     """
     return momento if momento.tzinfo is not None else momento.replace(tzinfo=FUSO_BRASIL)
+
+
+# --- LOGIN RECUSADO NA CONSULTA DE STATUS ---
+def registrar_login_recusado(motivo=None):
+    """Carimba a falha de login (e o motivo, se o robô o descobriu).
+
+    Nunca levanta: perder o carimbo só encurta a espera do backoff e apaga o
+    alarme, o que é o lado seguro para uma consulta auxiliar.
+    """
+    try:
+        gravar_json_atomico(
+            STATUS_LOGIN_RECUSADO_FILE,
+            {"em": agora_br().isoformat(), "motivo": (motivo or "").strip() or None},
+            com_backup=False)
+    except OSError as e:
+        logger.warning(f"⚠️ Não foi possível registrar o login recusado: {e}")
+
+
+def ler_login_recusado():
+    """`{"em": datetime, "motivo": str|None}` da última falha, ou None."""
+    try:
+        with open(STATUS_LOGIN_RECUSADO_FILE, encoding="utf-8") as f:
+            bruto = json.load(f)
+        return {"em": _com_fuso(datetime.fromisoformat(bruto["em"])),
+                "motivo": bruto.get("motivo")}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError):
+        return None
+
+
+def limpar_login_recusado():
+    """Esquece a falha. Chamada quando algo prova que o login voltou a funcionar."""
+    try:
+        os.remove(STATUS_LOGIN_RECUSADO_FILE)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        logger.warning(f"⚠️ Não foi possível limpar o login recusado: {e}")
+
+
+def login_recusado_ativo(verificado_em=None):
+    """A falha de login que ainda vale como alarme, ou None.
+
+    Vale quando é MAIS NOVA que a última verificação bem-sucedida (uma consulta
+    que deu certo depois prova que o login voltou) e está dentro da janela.
+    """
+    falha = ler_login_recusado()
+    if not falha:
+        return None
+    if agora_br() - falha["em"] > timedelta(hours=LOGIN_RECUSADO_JANELA_H):
+        return None
+    if verificado_em is not None and falha["em"] <= verificado_em:
+        return None
+    return falha
 
 
 # --- SINAL DE VIDA DO EXECUTOR ---
@@ -292,6 +360,19 @@ def diagnostico():
     except Exception:
         logger.exception("[saude] falha ao ler a última verificação de status")
         verificado_em = None
+    # Pode decidir o 503, então tem o mesmo cercado das consultas acima.
+    try:
+        login = login_recusado_ativo(verificado_em)
+    except Exception:
+        logger.exception("[saude] falha ao ler o login recusado")
+        login = None
+    if login:
+        problemas.append(
+            f"O login no OTRS falhou na consulta de status de "
+            f"{login['em'].astimezone(FUSO_BRASIL):%d/%m %H:%M}: "
+            f"{login['motivo'] or 'login recusado, motivo não registrado'} "
+            f"Os estados do Histórico estão congelados até a próxima consulta que der certo."
+        )
     return {
         "ok": not problemas,
         "problemas": problemas,
@@ -327,6 +408,8 @@ def diagnostico():
         },
         "status_otrs": {
             "verificado_em": verificado_em.isoformat(timespec="seconds") if verificado_em else None,
+            "login_recusado_em": login["em"].isoformat(timespec="seconds") if login else None,
+            "login_motivo": login["motivo"] if login else None,
         },
     }
 

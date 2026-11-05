@@ -51,7 +51,7 @@ from core import (AG_ERRO, AG_EXECUTANDO, AG_PENDENTE, AnexoInvalido,
                   TIPO_NOTIFICACAO, TIPO_TROCA_POSTES,
                   WHATS_SEM_AVISO_JANELA_H,
                   consulta_de_status_em_andamento, progresso_da_consulta,
-                  verificacao_mais_recente,
+                  login_recusado_ativo, verificacao_mais_recente,
                   validar_config_painel, validar_dados, validar_mapa_cidades,
                   validar_notificacoes,
                   _painel_esta_bloqueado, _registrar_tentativa_falha_painel,
@@ -419,8 +419,14 @@ def status_dos_chamados():
     pendente = pedido_de_status_pendente()
     em_andamento = consulta_de_status_em_andamento()
     verificado = verificacao_mais_recente()
+    login = login_recusado_ativo(verificado)
     return {
         "verificado_em": verificado.isoformat(timespec="seconds") if verificado else None,
+        # A última consulta NÃO conseguiu entrar no OTRS e é mais nova que a
+        # última que deu certo. Sem isto o "verificado em…" acima mentia por
+        # omissão: os selos estavam congelados e nada dizia por quê.
+        "login_recusado_em": login["em"].isoformat(timespec="seconds") if login else None,
+        "login_motivo": login["motivo"] if login else None,
         "pedido_pendente_em": pendente.isoformat(timespec="seconds") if pendente else None,
         # Os dois juntos cobrem a espera inteira: `pedido_pendente_em` vale até
         # o executor pegar o trabalho, e este daqui do momento em que ele pega

@@ -11,6 +11,7 @@ import {
   filtrar,
   montarCsv,
   urlDoChamado,
+  avisoDeLoginRecusado,
 } from '../historico-dados.js'
 import {
   AlertCircle, AlertTriangle, Check, ChevronLeft, ChevronRight, Download,
@@ -252,6 +253,7 @@ export default function Historico() {
   // o clique seguinte gastava outra sessão inteira do OTRS. Ver `estaOcupado`
   // em `historico-dados.js`, onde tem teste.
   const ocupado = estaOcupado(status)
+  const avisoLogin = avisoDeLoginRecusado(status)
   const progresso = status?.consulta_progresso || null
 
   return (
@@ -304,6 +306,17 @@ export default function Historico() {
                        onChange={(e) => definirDetalhado(e.target.checked)}>
           Mostrar estado detalhado do OTRS
         </CaixaDeMarcar>
+
+        {/* Sem isto o "verificado em…" logo abaixo mentia por omissão: com o
+            login falhando, os selos da tabela ficavam congelados e nada dizia
+            por quê. O motivo vem do robô (certificado, senha, OTRS fora…). */}
+        {avisoLogin && (
+          <Aviso tom="erro" icone={AlertTriangle}>
+            A última consulta ao OTRS não conseguiu entrar ({avisoLogin.quando}):{' '}
+            {avisoLogin.motivo} Os estados abaixo estão congelados até a próxima
+            consulta que der certo.
+          </Aviso>
+        )}
 
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3
                         pt-4 border-t border-zinc-800/60">

@@ -230,3 +230,21 @@ export function faz(iso) {
   if (minutos < 2880) return `há ${Math.round(minutos / 60)}h`
   return `há ${Math.round(minutos / 1440)} dias`
 }
+
+/**
+ * O aviso de que a consulta ao OTRS não conseguiu entrar, ou `null`.
+ *
+ * O "verificado em…" do Histórico mentia por omissão: com o login falhando, os
+ * selos ficavam CONGELADOS e nada dizia por quê. Só aparece quando a falha é
+ * mais nova que a última verificação — o servidor já decide isso
+ * (`login_recusado_ativo`), então aqui basta olhar se veio.
+ */
+export function avisoDeLoginRecusado(status) {
+  if (!status?.login_recusado_em) return null
+  const quando = new Date(status.login_recusado_em)
+  if (Number.isNaN(quando.getTime())) return null
+  return {
+    quando: quando.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }),
+    motivo: status.login_motivo || 'login recusado, motivo não registrado.',
+  }
+}

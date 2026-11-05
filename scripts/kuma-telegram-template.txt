@@ -4,7 +4,7 @@ O bot de troca de postes está com problema.
 
 Resultado do teste: {{ msg }}
 
-Um 503 aqui significa uma destas seis coisas:
+Um 503 aqui significa uma destas sete coisas:
   • disco do servidor acima do limite (90% por padrão)
   • o executor parou de dar sinal, ou nunca deu (agendamentos não disparam)
   • fila travada (agendamento vencido há mais de 30 min)
@@ -13,9 +13,13 @@ Um 503 aqui significa uma destas seis coisas:
     confira o container otrs_backup)
   • chamado aberto mas NENHUM supervisor avisado por WhatsApp
     (o chamado existe; faltou o aviso — confira a Evolution na porta 4100)
+  • o robô não consegue entrar no OTRS (certificado, senha, site fora do ar);
+    o motivo vem na mensagem do campo "problemas", e o Histórico fica com os
+    estados congelados até a próxima consulta que der certo
 
 Os limites acima são os padrões e podem ter sido ajustados por variável de
-ambiente (OTRS_LIMIAR_DISCO_PCT, OTRS_ATRASO_MAX_MIN, OTRS_BACKUP_MAX_H);
+ambiente (OTRS_LIMIAR_DISCO_PCT, OTRS_ATRASO_MAX_MIN, OTRS_BACKUP_MAX_H,
+OTRS_LOGIN_RECUSADO_JANELA_H);
 o valor em vigor viaja no próprio corpo da resposta.
 
 Qual delas, e o detalhe, está no campo "problemas" de:

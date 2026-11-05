@@ -51,7 +51,7 @@ _CAMINHOS = [
     # mesmo diretório do bind mount de produção — daí a regra de que todo
     # estado em disco que o `core/` escreve precisa estar nesta lista.
     (_executor, "PROGRESSO_STATUS_FILE", ".progresso_status.json"),
-    (_executor, "STATUS_LOGIN_RECUSADO_FILE", ".status_login_recusado.json"),
+    (_saude, "STATUS_LOGIN_RECUSADO_FILE", ".status_login_recusado.json"),
     (_saude, "HEARTBEAT_FILE", ".executor_heartbeat.json"),
     (_saude, "ALERTA_DISCO_FILE", ".alerta_disco.json"),
     (_saude, "BACKUP_MARCADOR", "ultimo-backup.json"),

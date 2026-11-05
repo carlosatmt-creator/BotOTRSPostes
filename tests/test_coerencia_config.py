@@ -99,7 +99,7 @@ def test_toda_fila_rot_mapeada_atende_alguma_cidade():
 # template. O teste exige que TODO `problemas.append` do diagnóstico caia em
 # exatamente uma causa desta tabela — é isso que faz a causa nova falhar.
 #
-# São 8 `append` para 6 causas de propósito: executor e backup têm cada um dois
+# São 9 `append` para 7 causas de propósito: executor e backup têm cada um dois
 # ramos ("nunca deu sinal" / "está atrasado") que o template junta num bullet
 # só, porque para quem lê o alerta a ação é a mesma.
 CAUSAS_DO_503 = (
@@ -109,10 +109,11 @@ CAUSAS_DO_503 = (
     ("execucao",  r"agendamento\(s\) falharam", "o chamado NÃO foi aberto"),
     ("sem_aviso", r"chamado\(s\) criados",     "NENHUM supervisor avisado"),
     ("backup",    r"backup do banco",          "backup do banco atrasado"),
+    ("login",     r"login no OTRS",            "o robô não consegue entrar no OTRS"),
 )
 
-# O template abre com "uma destas seis coisas". O número por extenso também é
-# parte do contrato: seis bullets e a palavra têm de andar juntas.
+# O template abre com "uma destas sete coisas". O número por extenso também é
+# parte do contrato: sete bullets e a palavra têm de andar juntas.
 POR_EXTENSO = {3: "três", 4: "quatro", 5: "cinco", 6: "seis", 7: "sete", 8: "oito"}
 
 
