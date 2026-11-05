@@ -131,3 +131,43 @@ export function diaEMes(iso) {
   if (!m || Number(m[2]) < 1 || Number(m[2]) > 12) return null
   return { dia: m[3], mes: MESES[Number(m[2]) - 1] }
 }
+
+// --- atualização automática e confirmação (v1.61.0) --------------------------
+
+export const ATUALIZAR_LISTA_MS = 30_000
+export const ATUALIZAR_LISTA_EXECUTANDO_MS = 10_000
+
+/**
+ * De quanto em quanto tempo a lista se atualiza sozinha.
+ *
+ * Antes ela só carregava na montagem e depois de uma ação: uma obra das 07:00
+ * seguia "Pendente" na tela depois de executada, e o "Precisa de ação" não
+ * mostrava a falha que acabara de acontecer. 30s acompanha o cabeçalho do App;
+ * com algo EXECUTANDO acelera para 10s, que é quando a tela está sendo olhada.
+ */
+export function intervaloDeAtualizacao(lista) {
+  return (lista || []).some((a) => a?.status === 'executando')
+    ? ATUALIZAR_LISTA_EXECUTANDO_MS
+    : ATUALIZAR_LISTA_MS
+}
+
+/** A lista nova é igual à atual? Evita re-renderizar a tela a cada sondagem. */
+export function mesmaLista(a, b) {
+  return JSON.stringify(a) === JSON.stringify(b)
+}
+
+/**
+ * O texto da confirmação de Cancelar e de Dispensar.
+ *
+ * O clique apaga o agendamento E os anexos, sem desfazer — e "Dispensar" fica
+ * ao lado de "Abrir agora" num erro que ainda tem obra por vir. A mensagem diz
+ * a consequência (o chamado NÃO será aberto) e a obra, que é o prazo real.
+ */
+export function textoDeConfirmacao(acao, ag) {
+  const quem = `#${ag?.id} — ${ag?.cidade || '?'} (obra ${ag?.data_obra || '?'})`
+  if (acao === 'dispensar') {
+    return `Dispensar o agendamento ${quem}?\n\nO chamado NÃO foi aberto. Ele sai da lista `
+      + 'e os anexos são apagados. Só dispense se já abriu o chamado à mão ou não precisa mais.'
+  }
+  return `Cancelar o agendamento ${quem}?\n\nO chamado NÃO será aberto e os anexos são apagados. Isto não tem desfazer.`
+}

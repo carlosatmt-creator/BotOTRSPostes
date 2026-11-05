@@ -1,8 +1,8 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from '../api.js'
 import {
-  diaEMes, motivoParaNaoReabrir, obraPerto, particionarAgendamentos, podeReabrir,
-  precisamDeAcao,
+  diaEMes, intervaloDeAtualizacao, mesmaLista, motivoParaNaoReabrir, obraPerto,
+  particionarAgendamentos, podeReabrir, precisamDeAcao, textoDeConfirmacao,
 } from '../agendados-dados.js'
 import PainelExecucao from './PainelExecucao.jsx'
 import {
@@ -63,6 +63,29 @@ export default function Agendados({ aoMudar }) {
   }, [])
 
   useEffect(() => { carregar() }, [carregar])
+
+  // Atualização automática, SILENCIOSA: não toca no `erro` (que pode ser a
+  // resposta de uma ação que o operador acabou de fazer — um 409 sumiria em
+  // 30s) e não re-renderiza se nada mudou. Pausada com a aba escondida, e
+  // retomada na hora em que ela volta a ser vista.
+  const recarregarEmSilencio = useCallback(async () => {
+    try {
+      const nova = await api.agendamentos(false)
+      definirLista((atual) => (mesmaLista(atual, nova) ? atual : nova))
+    } catch {
+      // A próxima rodada tenta de novo; falha de fundo não vira aviso.
+    }
+  }, [])
+  const intervalo = intervaloDeAtualizacao(lista)
+  useEffect(() => {
+    const sePodeVer = () => { if (!document.hidden) recarregarEmSilencio() }
+    const t = setInterval(sePodeVer, intervalo)
+    document.addEventListener('visibilitychange', sePodeVer)
+    return () => {
+      clearInterval(t)
+      document.removeEventListener('visibilitychange', sePodeVer)
+    }
+  }, [intervalo, recarregarEmSilencio])
 
   // Os campos nascem com a data/hora atual do agendamento e só são
   // reinicializados quando o valor no servidor muda — senão o que o operador
@@ -264,7 +287,9 @@ export default function Agendados({ aoMudar }) {
                         está certo, o botão destrutivo não pode ser o que mais
                         grita. Continua com ícone e texto claros. */}
                     <Botao variante="fantasma" tamanho="sm" icone={Ban}
-                           onClick={() => agir(api.cancelar, ag.id)}>Cancelar</Botao>
+                           onClick={() => {
+                             if (window.confirm(textoDeConfirmacao('cancelar', ag))) agir(api.cancelar, ag.id)
+                           }}>Cancelar</Botao>
                   </div>
                 )}
               </div>
@@ -394,7 +419,9 @@ export default function Agendados({ aoMudar }) {
                             </span>
                           )}
                           <Botao variante="perigo" tamanho="sm" icone={Trash2}
-                                 onClick={() => agir(api.cancelar, a.id)}>Dispensar</Botao>
+                                 onClick={() => {
+                                   if (window.confirm(textoDeConfirmacao('dispensar', a))) agir(api.cancelar, a.id)
+                                 }}>Dispensar</Botao>
                         </div>
                       )}
                     </td>

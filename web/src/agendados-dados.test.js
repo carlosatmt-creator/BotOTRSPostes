@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest'
 import {
   ABERTOS, MAX_FALHAS_SEGUIDAS, PREFIXO_JA_EXISTE, continuaAcompanhando, diaEMes, diasAteObra,
   lerDataObra, motivoParaNaoReabrir, obraPerto, precisamDeAcao, particionarAgendamentos, podeReabrir,
+  ATUALIZAR_LISTA_EXECUTANDO_MS, ATUALIZAR_LISTA_MS, intervaloDeAtualizacao, mesmaLista, textoDeConfirmacao,
 } from './agendados-dados.js'
 
 /** Um agendamento com o mínimo que a partição olha. */
@@ -176,5 +177,43 @@ describe('datas da obra', () => {
     expect(diaEMes('2026-11-06T08:00:00-03:00')).toEqual({ dia: '06', mes: 'nov' })
     expect(diaEMes(null)).toBeNull()
     expect(diaEMes('lixo')).toBeNull()
+  })
+})
+
+describe('atualização automática e confirmação', () => {
+  it('30s normalmente, 10s com algo executando', () => {
+    expect(ATUALIZAR_LISTA_EXECUTANDO_MS).toBeLessThan(ATUALIZAR_LISTA_MS)
+    expect(ATUALIZAR_LISTA_MS).toBeLessThanOrEqual(30_000)
+    expect(intervaloDeAtualizacao([])).toBe(ATUALIZAR_LISTA_MS)
+    expect(intervaloDeAtualizacao(null)).toBe(ATUALIZAR_LISTA_MS)
+    expect(intervaloDeAtualizacao([{ status: 'pendente' }])).toBe(ATUALIZAR_LISTA_MS)
+    expect(intervaloDeAtualizacao([{ status: 'pendente' }, { status: 'executando' }]))
+      .toBe(ATUALIZAR_LISTA_EXECUTANDO_MS)
+  })
+
+  it('lista igual não conta como mudança', () => {
+    expect(mesmaLista([{ id: 1, status: 'pendente' }], [{ id: 1, status: 'pendente' }])).toBe(true)
+    expect(mesmaLista([{ id: 1, status: 'pendente' }], [{ id: 1, status: 'executado' }])).toBe(false)
+    expect(mesmaLista([], [{ id: 1 }])).toBe(false)
+  })
+
+  it('a confirmação diz a consequência e a obra', () => {
+    const ag = { id: 208, cidade: 'Patos de Minas', data_obra: '10/11/2026' }
+    const cancelar = textoDeConfirmacao('cancelar', ag)
+    expect(cancelar).toMatch(/#208/)
+    expect(cancelar).toMatch(/Patos de Minas/)
+    expect(cancelar).toMatch(/10\/11\/2026/)
+    expect(cancelar).toMatch(/NÃO será aberto/)
+    expect(textoDeConfirmacao('dispensar', ag)).toMatch(/NÃO foi aberto/)
+  })
+
+  it('dispensar e cancelar não têm o mesmo texto', () => {
+    const ag = { id: 1, cidade: 'X', data_obra: '01/01/2027' }
+    expect(textoDeConfirmacao('dispensar', ag)).not.toBe(textoDeConfirmacao('cancelar', ag))
+  })
+
+  it('registro incompleto não quebra a mensagem', () => {
+    expect(textoDeConfirmacao('cancelar', {})).toMatch(/obra \?/)
+    expect(textoDeConfirmacao('cancelar', null)).toMatch(/#undefined|\?/)
   })
 })
