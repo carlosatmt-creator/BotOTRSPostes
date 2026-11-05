@@ -8,8 +8,12 @@ Roda `pytest`, `pyflakes`, `vitest` e `eslint` e devolve exit 1 se qualquer um
 reprovar. Existe por causa de três coisas que se erra sozinho e que o
 CLAUDE.md agora registra em "Armadilhas do ambiente":
 
-- **O `python` do PATH é 3.15 e não tem as dependências.** Aqui o interpretador
+- **O `python` do PATH não tem as dependências.** Aqui o interpretador
   é resolvido para o `.venv` do projeto, e o script avisa se não achar.
+- **O `.venv` local pode não ser o Python de produção.** Produção, CI e
+  `Dockerfile` rodam 3.11 (`.python-version`); a máquina de desenvolvimento
+  chegou a ter 3.14. Passar aqui não prova passar lá, e o script AVISA — sem
+  bloquear — quando as versões diferem. O CI é a prova.
 - **O `pytest.ini` suprime a linha de resumo.** Então a decisão sai do EXIT
   CODE, nunca de `grep` em "passed" — e sem pipe nenhum, porque
   `pytest | tail` devolve o status do `tail`.
@@ -37,6 +41,42 @@ RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB = os.path.join(RAIZ, "web")
 
 VERDE, VERMELHO, APAGA = "\033[0;32m", "\033[0;31m", "\033[0m"
+AMARELO = "\033[0;33m"
+
+
+def versao_alvo():
+    """`3.11`, de `.python-version` (a versão que produção e o CI rodam)."""
+    try:
+        with open(os.path.join(RAIZ, ".python-version"), encoding="utf-8") as f:
+            partes = f.readline().strip().split(".")
+        return ".".join(partes[:2]) if len(partes) >= 2 else None
+    except OSError:
+        return None
+
+
+def versao_do_interpretador(py):
+    """`3.14`, do Python que de fato vai rodar os testes (o do `.venv`)."""
+    try:
+        saida = subprocess.run(
+            [py, "-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
+            capture_output=True, text=True, timeout=30).stdout.strip()
+        return saida or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def aviso_de_versao(atual, alvo):
+    """O aviso de que o ambiente local não é o de produção, ou None.
+
+    Não bloqueia: existe para o "passou aqui" não ser lido como "passa em
+    produção". Sem uma das versões não há o que comparar — e não avisar nada é
+    mais honesto do que avisar errado.
+    """
+    if not atual or not alvo or atual == alvo:
+        return None
+    return ("este ambiente roda Python %s; produção e CI rodam %s. Passar aqui não "
+            "prova passar lá — o CI é a prova (scripts/criar_venv.ps1 recria o .venv "
+            "no %s)." % (atual, alvo, alvo))
 
 
 def interpretador():
@@ -87,6 +127,9 @@ def main(argv):
     so_back = "--back" in argv
     py = interpretador()
     print("interpretador: %s" % py)
+    aviso = aviso_de_versao(versao_do_interpretador(py), versao_alvo())
+    if aviso:
+        print("%saviso:%s %s" % (AMARELO, APAGA, aviso))
 
     resultados = []
     resultados.append(portao(
@@ -115,6 +158,8 @@ def main(argv):
     print("\n" + "=" * 56)
     if all(resultados):
         print("%sTodos os %d portões passaram.%s" % (VERDE, len(resultados), APAGA))
+        if aviso:     # repetido aqui: é o que se lê no fim, antes de commitar
+            print("%sLembrete:%s %s" % (AMARELO, APAGA, aviso))
         return 0
     quantos = len([r for r in resultados if not r])
     print("%s%d de %d portões REPROVARAM.%s Não commite assim." %

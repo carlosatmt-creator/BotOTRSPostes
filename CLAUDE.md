@@ -95,10 +95,19 @@ Nenhuma delas aparece quando se lê o código: todas se descobrem apanhando, e
 por isso ficam aqui. As três primeiras valem para QUALQUER coisa que se rode
 neste repositório.
 
-- **O `python` do PATH é 3.15 e NÃO tem as dependências.** Use
+- **O `python` do PATH NÃO tem as dependências.** Use
   `.venv/Scripts/python.exe` — inclusive para o `pytest` e o `pyflakes` dos
   comandos acima, que estão escritos como `python` por brevidade. O sintoma é
-  `ModuleNotFoundError` em dependência que obviamente está instalada.
+  `ModuleNotFoundError` em dependência que obviamente está instalada. (A versão
+  do PATH muda — já foi 3.15, em 05/11/2026 era 3.14 —, e é por isso que este
+  texto deixou de citá-la.)
+- **O `.venv` pode estar quebrado, e o sintoma é obscuro.** Se desinstalarem o
+  Python que o criou (aconteceu em 27/10/2026), `.venv/Scripts/python.exe` diz
+  só "did not find executable at …". Rode `scripts/criar_venv.ps1`: recria o
+  `.venv` no Python que PRODUÇÃO usa.
+- **Produção, CI e `Dockerfile` rodam Python 3.11** (`.python-version`); a
+  máquina de desenvolvimento pode ter outro, e passar nela não prova passar lá.
+  O `verificar.py` avisa quando diferem, sem bloquear; o CI é a prova.
 - **O `pytest.ini` suprime a linha de resumo.** Confira o resultado pelo
   **exit code**, nunca por `grep` em "passed"/"failed" — e cuidado com pipe:
   `pytest | tail` devolve o status do `tail`, não do pytest. Em bash, o do
