@@ -203,6 +203,9 @@ class RespostaAgendamento(BaseModel):
     chamado_pai: Optional[str] = None
     chamado_filho: Optional[str] = None
     ultimo_erro: Optional[str] = None
+    # Quem criou, pelo login. Nulo no que veio de antes da v1.61.0 e de quem
+    # entra sem passar pelo proxy.
+    criado_por: Optional[str] = None
 
 
 def _data_ou_nada(valor):
@@ -234,6 +237,25 @@ def _ja_venceu(carimbo, agora):
     return quando < agora
 
 
+def quem_agiu(x_usuario_sessao: Optional[str] = Header(default=None)) -> str:
+    """O nome de quem está agindo, como o proxy o escreveu — ou "?".
+
+    O PROXY o escreve depois do portão, com o nome que o banco devolveu para a
+    sessão; o navegador não o escolhe. Aqui a API só lê, para registrar. É
+    informação, não autorização: quem fala com a API direto precisa do
+    `X-API-Key`, e quem o tem já pode tudo — por isso o valor é limpo (controle
+    e quebra de linha viram nada, para não forjar linha de log) mas não
+    verificado.
+    """
+    limpo = "".join(c for c in (x_usuario_sessao or "") if c.isprintable()).strip()[:64]
+    return limpo or "?"
+
+
+def _autor(quem):
+    """O que se GRAVA como autor: o nome, ou None para "não sei" (nada de "?")."""
+    return None if quem == "?" else quem
+
+
 def _para_resposta(ag: dict) -> RespostaAgendamento:
     import json
     dados = json.loads(ag["dados_json"])
@@ -252,6 +274,7 @@ def _para_resposta(ag: dict) -> RespostaAgendamento:
         chamado_pai=ag.get("chamado_pai"),
         chamado_filho=ag.get("chamado_filho"),
         ultimo_erro=ag.get("ultimo_erro"),
+        criado_por=ag.get("criado_por"),
     )
 
 
@@ -504,7 +527,7 @@ def historico(limite: int = Query(200, ge=1, le=500),
 @app.post("/agendamentos", response_model=RespostaAgendamento,
           status_code=status.HTTP_201_CREATED, tags=["agendamentos"],
           dependencies=[Depends(exigir_permissao_de_escrita)])
-def agendar(novo: NovoAgendamento):
+def agendar(novo: NovoAgendamento, quem: str = Depends(quem_agiu)):
     """Cria um agendamento. Sem `executar_em`, sugere D-1 da obra.
 
     Não abre chamado na hora: quem dispara é o executor, quando chegar a data.
@@ -550,8 +573,8 @@ def agendar(novo: NovoAgendamento):
         )
 
     ag_id = criar_agendamento(quando, dados, _resolver_anexos(novo.anexos),
-                              novo.enviar_whatsapp, dados["data"])
-    logger.info(f"[api] agendamento #{ag_id} criado para {novo.cidade} ({novo.empresa})")
+                              novo.enviar_whatsapp, dados["data"], criado_por=_autor(quem))
+    logger.info(f"[api] agendamento #{ag_id} criado para {novo.cidade} ({novo.empresa}) por {quem}")
     return _para_resposta(obter_agendamento(ag_id))
 
 
@@ -561,7 +584,7 @@ class RemarcarAgendamento(BaseModel):
 
 @app.put("/agendamentos/{ag_id}", response_model=RespostaAgendamento,
          tags=["agendamentos"], dependencies=[Depends(exigir_permissao_de_escrita)])
-def remarcar(ag_id: int, novo: RemarcarAgendamento):
+def remarcar(ag_id: int, novo: RemarcarAgendamento, quem: str = Depends(quem_agiu)):
     """Muda a data/hora de um agendamento que ainda não começou.
 
     Uma das três ações da tela de agendados, junto com cancelar e antecipar.
@@ -589,13 +612,13 @@ def remarcar(ag_id: int, novo: RemarcarAgendamento):
             status.HTTP_409_CONFLICT,
             f"Agendamento {ag_id} já está encerrado (status '{ag['status']}').",
         )
-    logger.info(f"[api] agendamento #{ag_id} remarcado para {quando.isoformat(timespec='minutes')}")
+    logger.info(f"[api] agendamento #{ag_id} remarcado para {quando.isoformat(timespec='minutes')} por {quem}")
     return _para_resposta(obter_agendamento(ag_id))
 
 
 @app.delete("/agendamentos/{ag_id}", tags=["agendamentos"],
             dependencies=[Depends(exigir_permissao_de_escrita)])
-def cancelar(ag_id: int):
+def cancelar(ag_id: int, quem: str = Depends(quem_agiu)):
     ag = obter_agendamento(ag_id)
     if not ag:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Agendamento {ag_id} não existe.")
@@ -611,7 +634,7 @@ def cancelar(ag_id: int):
             status.HTTP_409_CONFLICT,
             f"Agendamento {ag_id} já está encerrado (status '{ag['status']}').",
         )
-    logger.info(f"[api] agendamento #{ag_id} cancelado")
+    logger.info(f"[api] agendamento #{ag_id} cancelado por {quem}")
     return {"id": ag_id, "status": "cancelado"}
 
 
@@ -690,7 +713,7 @@ def _estado(ag: dict) -> EstadoExecucao:
 @app.post("/execucoes", response_model=EstadoExecucao,
           status_code=status.HTTP_202_ACCEPTED, tags=["execuções"],
           dependencies=[Depends(exigir_permissao_de_escrita)])
-def iniciar_execucao(nova: NovaExecucao):
+def iniciar_execucao(nova: NovaExecucao, quem: str = Depends(quem_agiu)):
     """Enfileira a criação de um chamado e devolve o id para acompanhar.
 
     **202, não 201**: o chamado ainda não existe. A resposta diz que o pedido
@@ -710,9 +733,9 @@ def iniciar_execucao(nova: NovaExecucao):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "; ".join(erros))
 
     ag_id = enfileirar_execucao(dados, arquivos=_resolver_anexos(nova.anexos),
-                                enviar_whats=nova.enviar_whatsapp)
+                                enviar_whats=nova.enviar_whatsapp, criado_por=_autor(quem))
     estado = _estado(obter_agendamento(ag_id))
-    logger.info(f"[api] execução #{ag_id} enfileirada ({nova.cidade}) "
+    logger.info(f"[api] execução #{ag_id} enfileirada ({nova.cidade}) por {quem} "
                 f"| posição na fila: {estado.posicao_na_fila}")
     return estado
 
@@ -750,7 +773,7 @@ def fila():
 @app.post("/agendamentos/{ag_id}/executar", response_model=EstadoExecucao,
           tags=["agendamentos"], summary='"Criar agora": joga um agendamento na fila',
           dependencies=[Depends(exigir_permissao_de_escrita)])
-def executar_agora(ag_id: int):
+def executar_agora(ag_id: int, quem: str = Depends(quem_agiu)):
     """Antecipa um agendamento para a fila de agora, sem esperar a hora marcada.
 
     Não executa nada aqui — só muda a hora. Quem executa continua sendo o
@@ -770,7 +793,7 @@ def executar_agora(ag_id: int):
             status.HTTP_409_CONFLICT,
             f"Agendamento {ag_id} já está encerrado (status '{ag['status']}').",
         )
-    logger.info(f"[api] agendamento #{ag_id} antecipado para a fila")
+    logger.info(f"[api] agendamento #{ag_id} antecipado para a fila por {quem}")
     return _estado(obter_agendamento(ag_id))
 
 
@@ -787,7 +810,7 @@ class ReabrirAgendamento(BaseModel):
 @app.post("/agendamentos/{ag_id}/reabrir", response_model=RespostaAgendamento,
           tags=["agendamentos"], summary="Devolve à fila um agendamento que falhou",
           dependencies=[Depends(exigir_permissao_de_escrita)])
-def reabrir(ag_id: int, pedido: ReabrirAgendamento):
+def reabrir(ag_id: int, pedido: ReabrirAgendamento, quem: str = Depends(quem_agiu)):
     """Reabre um agendamento encerrado como `erro`.
 
     Existe porque uma falha deixava o registro num beco: a única ação na tela
@@ -834,7 +857,7 @@ def reabrir(ag_id: int, pedido: ReabrirAgendamento):
             f"segundo chamado para a mesma solicitação. Confira o {ag['chamado_pai']} "
             f"no OTRS e, se o filho faltar, abra-o a partir dele.",
         )
-    logger.info(f"[api] agendamento #{ag_id} reaberto")
+    logger.info(f"[api] agendamento #{ag_id} reaberto por {quem}")
     return _para_resposta(obter_agendamento(ag_id))
 
 
@@ -1001,7 +1024,8 @@ def ler_config(config: ConfigManager = Depends(exigir_senha_do_painel)):
 
 
 @app.put("/config", tags=["configurações"], dependencies=_PROTEGIDO)
-def gravar_config(novo: ConfigPainel, config: ConfigManager = Depends(exigir_senha_do_painel)):
+def gravar_config(novo: ConfigPainel, config: ConfigManager = Depends(exigir_senha_do_painel),
+                  quem: str = Depends(quem_agiu)):
     """Grava no `.env`. Só as chaves enviadas mudam; as omitidas ficam como estão.
 
     `SENHA` em branco NÃO apaga a senha do OTRS — repete o comportamento da aba,
@@ -1026,7 +1050,9 @@ def gravar_config(novo: ConfigPainel, config: ConfigManager = Depends(exigir_sen
     config.save()
 
     alteradas = sorted(valores)
-    logger.info(f"[api] .env atualizado: {', '.join(alteradas)}")
+    # SÓ as chaves, nunca os valores: `SENHA` passa por aqui. E o autor — é o
+    # único jeito de saber quem trocou a senha do OTRS (ver a de 27/10/2026).
+    logger.info(f"[api] .env atualizado por {quem}: {', '.join(alteradas)}")
     return {
         "ok": True,
         "alteradas": alteradas,
@@ -1072,7 +1098,7 @@ def proteger_senha_do_painel(x_painel_senha: Optional[str] = Header(default=None
 
 
 @app.put("/cidades/{empresa}", tags=["configurações"], dependencies=_PROTEGIDO)
-def gravar_cidades(empresa: str, mapa: dict[str, str]):
+def gravar_cidades(empresa: str, mapa: dict[str, str], quem: str = Depends(quem_agiu)):
     """Substitui o mapa cidade → regional de UMA empresa.
 
     Substitui, não mescla: é como a aba funciona (a grade inteira é o estado
@@ -1101,7 +1127,7 @@ def gravar_cidades(empresa: str, mapa: dict[str, str]):
         # contar: a tela já desenha `avisos`, e o log já gritou em ERROR.
         avisos = list(avisos) + [aviso_backup]
 
-    logger.info(f"[api] cidades de '{empresa}' atualizadas ({len(limpo)} cidades)")
+    logger.info(f"[api] cidades de '{empresa}' atualizadas ({len(limpo)} cidades) por {quem}")
     return {"ok": True, "empresa": empresa, "cidades": len(limpo), "avisos": avisos}
 
 

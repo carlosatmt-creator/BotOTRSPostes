@@ -541,6 +541,10 @@ _COLUNAS_AGENDAMENTOS = {
     # VAZIO significa troca de postes: é o que os registros anteriores a esta
     # versão são, e o padrão precisa preservá-los sem migração de dados.
     "tipo_servico": "TEXT",
+    # Quem (nome de usuário do LOGIN) criou o agendamento, v1.61.0. NULL em tudo
+    # o que foi gravado antes, e em quem entra por fora do proxy (a API direta,
+    # o CLI): "não sei" é um valor honesto, e a tela simplesmente não o mostra.
+    "criado_por": "TEXT",
 }
 
 AG_ORIGEM_AGENDADO = "agendado"
@@ -604,7 +608,7 @@ def _iso_br(dt):
     """
     return dt.astimezone(FUSO_BRASIL).isoformat(timespec="seconds")
 
-def criar_agendamento(executar_em, dados, arquivos, enviar_whats, data_obra):
+def criar_agendamento(executar_em, dados, arquivos, enviar_whats, data_obra, criado_por=None):
     """Grava um agendamento pendente. Devolve o id criado.
 
     Os anexos são MOVIDOS de temp_uploads/ para agendamentos_anexos/ - se
@@ -634,12 +638,12 @@ def criar_agendamento(executar_em, dados, arquivos, enviar_whats, data_obra):
         # `_linha_agendamento()` o traduz na leitura.
         cur = conn.execute(
             "INSERT INTO agendamentos (criado_em, executar_em, status, dados_json,"
-            " arquivos_json, enviar_whats, data_obra, tipo_servico, origem)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " arquivos_json, enviar_whats, data_obra, tipo_servico, origem, criado_por)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (_iso_br(agora_br()), _iso_br(executar_em), AG_PENDENTE,
              json.dumps(dados_sem_arquivos, ensure_ascii=False),
              json.dumps(guardados, ensure_ascii=False), 1 if enviar_whats else 0,
-             data_obra, tipo_servico, AG_ORIGEM_AGENDADO),
+             data_obra, tipo_servico, AG_ORIGEM_AGENDADO, criado_por),
         )
         novo_id = cur.lastrowid
     logger.info(
@@ -946,7 +950,7 @@ def agendamentos_a_executar(agora=None):
         (revisar if (limite and agora > limite) else executar).append(ag)
     return executar, revisar
 
-def enfileirar_execucao(dados, arquivos=None, enviar_whats=False, data_obra=None):
+def enfileirar_execucao(dados, arquivos=None, enviar_whats=False, data_obra=None, criado_por=None):
     """Põe uma execução na fila para rodar assim que possível.
 
     Não existe fila separada: é um agendamento com `executar_em` = agora. Quem
@@ -956,7 +960,7 @@ def enfileirar_execucao(dados, arquivos=None, enviar_whats=False, data_obra=None
     que inventar uma segunda fila com as mesmas armadilhas.
     """
     ag_id = criar_agendamento(agora_br(), dados, arquivos or [], enviar_whats,
-                              data_obra or dados.get("data"))
+                              data_obra or dados.get("data"), criado_por=criado_por)
     with _conexao_agendamentos() as conn:
         conn.execute("UPDATE agendamentos SET origem = ? WHERE id = ?",
                      (AG_ORIGEM_IMEDIATO, ag_id))

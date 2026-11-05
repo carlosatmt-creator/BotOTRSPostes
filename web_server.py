@@ -314,6 +314,10 @@ async def proxy(caminho: str, request: Request):
     # anônima fazia a segurança depender de nenhuma rota da API colapsar
     # `..` -- ver `normalizar_caminho`.
     if not livre:
+        # QUEM está agindo, para a API registrar. Escrito AQUI, depois do
+        # portão, com o nome que o banco devolveu para a sessão: o navegador
+        # não o escolhe (só `content-type` e `accept` passam do que ele manda).
+        cabecalhos["X-Usuario-Sessao"] = usuario["usuario"]
         if _token():
             cabecalhos["X-API-Key"] = _token()
         # O segundo segredo das rotas de configuração, injetado como o token:

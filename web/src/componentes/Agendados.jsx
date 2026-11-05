@@ -259,6 +259,7 @@ export default function Agendados({ aoMudar }) {
                     {ag.empresa} / {ag.regiao || '?'}
                     {ag.anexos > 0 && ` · ${ag.anexos} anexo(s)`}
                     {ag.enviar_whatsapp && ' · avisa por WhatsApp'}
+                    {ag.criado_por && ` · por ${ag.criado_por}`}
                   </p>
                   <p className="text-xs text-zinc-500 font-mono break-words">{ag.assunto}</p>
                   {ag.ultimo_erro && (
