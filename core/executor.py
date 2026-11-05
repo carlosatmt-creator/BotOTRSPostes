@@ -231,7 +231,13 @@ def executar_agendamento(config, ag, status_cb=None):
             _remover_anexos_agendamento(ag["id"])
             avisar(f"❌ Falhou após criar o pai {chamado_pai}; registrado no histórico sem filho.")
         else:
-            _finalizar_agendamento(ag["id"], AG_ERRO, erro="A automação falhou (ver log)")
+            # O motivo que o robô descobriu (certificado, senha, OTRS fora…) no
+            # lugar do texto fixo: é o que o WhatsApp, o 503 e o cartão "Precisa
+            # de ação" mostram, e era o que mandava conferir senha com o
+            # certificado vencido.
+            _finalizar_agendamento(
+                ag["id"], AG_ERRO,
+                erro=getattr(robot, "motivo_falha", None) or "A automação falhou (ver log)")
             avisar("❌ A automação falhou.")
         return sucesso, chamado_pai, chamado_filho
     except ChamadoJaExiste as e:
@@ -600,8 +606,9 @@ def _ciclo_status(config, forcado=False):
         if getattr(robot, "login_recusado", False):
             _registrar_login_recusado()
             logger.warning(
-                "[status] login no OTRS recusado; próxima consulta automática "
-                "só no próximo horário previsto. Confira USUARIO/SENHA."
+                "[status] login no OTRS falhou (%s); próxima consulta automática "
+                "só no próximo horário previsto." % (
+                    getattr(robot, "motivo_falha", None) or "motivo desconhecido")
             )
             return 0
         alterados = atualizar_status_no_historico(estados)

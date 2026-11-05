@@ -24,6 +24,29 @@ import requests
 from webdriver_manager.chrome import ChromeDriverManager
 
 
+class FalhaDeLogin(TimeoutException):
+    """O login não terminou, e agora se sabe POR QUÊ.
+
+    Herda de `TimeoutException` de propósito: até 05/11/2026 todo login que não
+    chegava à tela inicial era essa exceção crua, e todo chamador (e teste) a
+    captura assim. Quem sabe ler o motivo lê `tipo` e `motivo`; quem não sabe
+    segue funcionando como antes.
+
+    O que motivou: em 04/11/2026 o certificado TLS do OTRS venceu, o robô nem
+    chegou à tela de login, e o log dizia "Falha no Login. Verifique as
+    credenciais." — mandando conferir uma senha que estava certa. O diagnóstico
+    custou várias sondagens à mão.
+
+    `tipo`: "certificado" | "indisponivel" | "sessao" | "credencial" |
+    "inesperada". `motivo` é a frase que o operador lê (WhatsApp, tela).
+    """
+
+    def __init__(self, tipo, motivo):
+        self.tipo = tipo
+        self.motivo = motivo
+        super().__init__(motivo)
+
+
 class ChamadoJaExiste(Exception):
     """O OTRS já tem chamado com este assunto, e não fomos nós que soubemos.
 
@@ -38,9 +61,16 @@ class ChamadoJaExiste(Exception):
                          % ", ".join(self.numeros))
 
 from core.arquivos import eh_imagem
+from core.config import LOG_DIR, agora_br
 from core.tipos_servico import (TIPO_MUTIRAO, TIPO_NOTIFICACAO,
                                 TIPO_TROCA_POSTES, normalizar_tipo)
 from core.validacao import validar_dados
+
+# Quantos prints de falha ficam em disco. Cada um tem ~50-100 KB; 20 cobrem
+# semanas de falhas e não deixam a pasta crescer sem limite (o disco já encheu
+# uma vez por causa de log).
+FALHAS_DIR = os.path.join(LOG_DIR, "falhas")
+FALHAS_MANTER = 20
 
 logger = logging.getLogger(__name__)
 
@@ -722,13 +752,109 @@ class OTRSRobot:
 
     def _fazer_login(self, wait_login, url_sistema, usuario, senha):
         """Login no OTRS. Retorna a URL base do index.pl (varia por instalação)."""
-        self.driver.get(url_sistema)
-        wait_login.until(EC.presence_of_element_located((By.CSS_SELECTOR, "#User"))).send_keys(usuario)
-        self.driver.find_element(By.CSS_SELECTOR, "#Password").send_keys(senha)
-        self.driver.find_element(By.CSS_SELECTOR, "#LoginButton").click()
-        wait_login.until(EC.presence_of_element_located((By.CSS_SELECTOR, "#nav-Tickets")))
+        # `enviou` separa "nem chegou ao formulário" de "mandou a senha e não
+        # entrou": só o segundo caso pode ser credencial recusada.
+        enviou = False
+        try:
+            self.driver.get(url_sistema)
+            wait_login.until(EC.presence_of_element_located((By.CSS_SELECTOR, "#User"))).send_keys(usuario)
+            self.driver.find_element(By.CSS_SELECTOR, "#Password").send_keys(senha)
+            self.driver.find_element(By.CSS_SELECTOR, "#LoginButton").click()
+            enviou = True
+            wait_login.until(EC.presence_of_element_located((By.CSS_SELECTOR, "#nav-Tickets")))
+        except FalhaDeLogin:
+            raise
+        except TimeoutException as e:
+            raise self._classificar_falha_de_login(enviou) from e
         self.base_index = self.driver.current_url.split("?")[0]
         return self.base_index
+
+    def _classificar_falha_de_login(self, enviou):
+        """Olha a tela onde o login parou e devolve a `FalhaDeLogin` certa.
+
+        Nunca levanta: se a tela não puder ser lida, o tipo cai no que o código
+        sempre assumiu (credencial, quando a senha foi enviada), que é também o
+        mais conservador — protege a conta do OTRS de ser martelada.
+        """
+        try:
+            url = (self.driver.current_url or "")
+            titulo = (self.driver.title or "").strip()
+            texto = self.driver.execute_script(
+                "return document.body ? document.body.innerText : ''") or ""
+            tem_formulario = bool(self.driver.find_elements(By.CSS_SELECTOR, "#User"))
+        except Exception:
+            url, titulo, texto, tem_formulario = "", "", "", False
+        base = f"{url} {texto}".lower()
+
+        # 1. A página nem carregou: o Chromium mostra a PRÓPRIA tela de erro
+        #    (`chrome-error://`), e o código do erro está no texto dela.
+        codigo = re.search(r"ERR_[A-Z0-9_]+", f"{url} {texto}")
+        if url.startswith("chrome-error://") or codigo:
+            if codigo and codigo.group(0).startswith("ERR_CERT"):
+                return FalhaDeLogin(
+                    "certificado",
+                    f"Certificado TLS do OTRS inválido ({codigo.group(0)}), provavelmente vencido. "
+                    "A senha não é o problema: a conexão nem chegou à tela de login.")
+            return FalhaDeLogin(
+                "indisponivel",
+                f"O OTRS não abriu ({codigo.group(0) if codigo else 'sem resposta'}). "
+                "Confira se o site está no ar. A senha não foi enviada.")
+
+        # 2. O Znuny limita sessões por usuário (convenção 13).
+        if "session limit" in base or ("limite" in base and "sess" in base):
+            return FalhaDeLogin(
+                "sessao",
+                "O OTRS recusou o login: limite de sessões do usuário. "
+                "Há sessão pendurada; encerre-a no OTRS ou aguarde expirar.")
+
+        # 3. Não chegou a enviar a senha: o formulário nem apareceu a tempo.
+        if not enviou:
+            return FalhaDeLogin(
+                "indisponivel",
+                "A tela de login do OTRS não apareceu a tempo. "
+                "Confira se o site está no ar. A senha não foi enviada.")
+
+        # 4. Enviou e voltou ao formulário (ou o portal sinalizou a recusa).
+        if tem_formulario or "loginfailed" in base or "autenticação falhou" in base \
+                or "autenticacao falhou" in base:
+            return FalhaDeLogin(
+                "credencial",
+                "Login recusado pelo OTRS: confira USUARIO e SENHA nas Configurações.")
+
+        # 5. Enviou e caiu numa tela que não é nenhuma das duas — o caso típico
+        #    é o Znuny exigindo trocar a senha expirada.
+        return FalhaDeLogin(
+            "inesperada",
+            f"Depois do login o OTRS abriu uma tela inesperada ({titulo or 'sem título'}). "
+            "Pode ser senha expirada ou troca obrigatória: entre à mão e confira.")
+
+    def _registrar_diagnostico_da_falha(self, motivo):
+        """Grava título, URL e um print da tela onde a falha aconteceu.
+
+        O log dizia só "falhou"; o que decide o conserto (certificado, tela de
+        troca de senha, página de manutenção) estava na tela, e a tela sumia
+        junto com o navegador. Nunca levanta — é diagnóstico, e não pode piorar
+        a falha que está diagnosticando. A URL sai SEM a query: ela pode
+        carregar parâmetros do OTRS.
+        """
+        try:
+            url = (self.driver.current_url or "").split("?")[0]
+            titulo = (self.driver.title or "").strip()
+            logger.warning("[diagnóstico] %s | url=%s | título=%r", motivo, url, titulo)
+            os.makedirs(FALHAS_DIR, exist_ok=True)
+            arquivo = os.path.join(
+                FALHAS_DIR, f"falha-{agora_br().strftime('%Y%m%d-%H%M%S')}.png")
+            self.driver.save_screenshot(arquivo)
+            antigos = sorted(f for f in os.listdir(FALHAS_DIR) if f.endswith(".png"))
+            for nome in antigos[:-FALHAS_MANTER]:
+                try:
+                    os.remove(os.path.join(FALHAS_DIR, nome))
+                except OSError:
+                    pass
+            return arquivo
+        except Exception as e:
+            logger.warning("não consegui registrar o diagnóstico da falha (%s)", type(e).__name__)
+            return None
 
     def _ticket_id_do_link(self, elemento):
         """Extrai o TicketID do href de um link do OTRS. Nunca levanta.
@@ -1053,6 +1179,7 @@ class OTRSRobot:
         # conta do robô por tentativas. Por atributo pelo mesmo motivo do
         # `ticket_ids_lidos`: o contrato do retorno não muda.
         self.login_recusado = False
+        self.motivo_falha = None
         if not numeros:
             return resultados
 
@@ -1087,8 +1214,16 @@ class OTRSRobot:
 
             try:
                 base_index = self._fazer_login(wait_login, url_sistema, usuario, senha)
-            except TimeoutException:
-                self.log_status("❌ Falha no login ao consultar status. Verifique as credenciais.")
+            except TimeoutException as e:
+                motivo = getattr(e, "motivo", None) or \
+                    "Login recusado pelo OTRS: confira USUARIO e SENHA nas Configurações."
+                self.log_status(f"❌ Falha no login ao consultar status. {motivo}")
+                self.motivo_falha = motivo
+                self._registrar_diagnostico_da_falha(motivo)
+                # Qualquer falha de login espera o próximo horário, não só a
+                # credencial: certificado vencido ou OTRS fora do ar, repetidos
+                # a cada ciclo, abririam um Chromium a cada ~30s sem resolver
+                # nada. O `motivo_falha` é o que diz a diferença.
                 self.login_recusado = True
                 return resultados
 
@@ -1233,6 +1368,9 @@ class OTRSRobot:
         # Preenchido durante a criação e lido por quem chamou. Zerado a cada
         # execução para não vazar o ID de um chamado anterior desta instância.
         self.ticket_ids_lidos = {}
+        # O PORQUÊ da falha, para o executor gravar no lugar do texto genérico.
+        # Por atributo, como `ticket_ids_lidos`: o contrato do retorno não muda.
+        self.motivo_falha = None
 
         try:
             erros = validar_dados(dados)
@@ -1259,8 +1397,12 @@ class OTRSRobot:
                 # `consultar_status_chamados()` já usa passando por este helper.
                 base_index = self._fazer_login(wait_login, url_sistema, usuario, senha)
                 self.log_status("✅ Login efetuado com sucesso!")
-            except TimeoutException:
-                self.log_status("❌ Falha no Login. Verifique as credenciais.")
+            except TimeoutException as e:
+                motivo = getattr(e, "motivo", None) or \
+                    "Login recusado pelo OTRS: confira USUARIO e SENHA nas Configurações."
+                self.log_status(f"❌ Falha no Login. {motivo}")
+                self.motivo_falha = motivo
+                self._registrar_diagnostico_da_falha(motivo)
                 return False, None, None
 
             # --- A2. O CHAMADO JÁ EXISTE? ---

@@ -5,6 +5,21 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.58.0] — 2026-11-05 — o login que falha diz por quê
+
+Em 04/11/2026 o certificado TLS do OTRS venceu e o robô registrou "Falha no Login. Verifique as credenciais." — mandando conferir uma senha que estava certa. O diagnóstico custou várias sondagens à mão. Todo login que não chegava à tela inicial era a mesma `TimeoutException` crua, e quase tudo (WhatsApp, 503, cartão "Precisa de ação") mostrava o texto fixo "A automação falhou (ver log)".
+
+### Adicionado
+
+- **`FalhaDeLogin`**, com `tipo` e `motivo`: `certificado` (a tela de erro do Chromium traz o código, como `ERR_CERT_DATE_INVALID`), `indisponivel` (site fora, ou o formulário nem apareceu — a senha não foi enviada), `sessao` (limite de sessões do usuário, convenção 13), `credencial` (a senha foi enviada e o formulário voltou) e `inesperada` (o Znuny abriu outra tela depois do login, o caso típico da senha expirada). Herda de `TimeoutException`, então todo chamador e teste antigo continua funcionando.
+- **O motivo chega a quem lê.** O robô guarda `motivo_falha` e o executor o grava em `ultimo_erro` no lugar do texto fixo; é o que o WhatsApp, o `/api/saude` e o cartão "Precisa de ação" mostram. Sem motivo (qualquer outra falha), o texto antigo continua.
+- **Print e URL da falha.** Título e URL (sem a query, que pode carregar parâmetros do OTRS) vão para o log, e um PNG da tela vai para `logs/falhas/`, mantendo só os 20 últimos. É diagnóstico: nunca levanta e nunca piora a falha.
+
+### Decisões
+
+- **Toda falha de login adia a próxima consulta de status, não só a credencial.** A auditoria sugeria só a credencial; mas certificado vencido ou OTRS fora, repetidos a cada ciclo (~30s), abririam um Chromium a cada ciclo sem resolver nada. O `motivo_falha` é que diz a diferença.
+- Na dúvida a classificação cai no lado conservador (credencial, quando a senha foi enviada), que também protege a conta de ser martelada.
+
 ## [1.57.1] — 2026-11-05 — selo do Filho na mesma linha do número
 
 ### Corrigido

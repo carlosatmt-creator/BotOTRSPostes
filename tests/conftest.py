@@ -25,6 +25,7 @@ from core import cidades as _cidades  # noqa: E402
 from core import config as _config  # noqa: E402
 from core import executor as _executor  # noqa: E402
 from core import notificacoes as _notificacoes  # noqa: E402
+from core import robo as _robo  # noqa: E402
 from core import saude as _saude  # noqa: E402
 from core import seguranca as _seguranca  # noqa: E402
 
@@ -54,6 +55,7 @@ _CAMINHOS = [
     (_saude, "HEARTBEAT_FILE", ".executor_heartbeat.json"),
     (_saude, "ALERTA_DISCO_FILE", ".alerta_disco.json"),
     (_saude, "BACKUP_MARCADOR", "ultimo-backup.json"),
+    (_robo, "FALHAS_DIR", "falhas"),                 # prints das falhas de login
     (_config, "BASE_DIR", "."),                      # onde o ConfigManager acha o .env
     (_cidades, "CIDADES_JSON_PATH", "cidades.json"),
     (_notificacoes, "NOTIFICACOES_JSON_PATH", "notificacoes.json"),
