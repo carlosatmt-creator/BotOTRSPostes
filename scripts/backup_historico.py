@@ -31,6 +31,7 @@ import logging
 import os
 import sqlite3
 import sys
+import tarfile
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -64,6 +65,21 @@ MARCADOR_SUSPEITO = "backup-suspeito.json"
 # ~2 registros por dia do `chamados`, e excluir um usuário tira 1: nenhum chega
 # perto. Banco esvaziado (restauração errada, arquivo trocado) chega.
 QUEDA_MINIMA = 5
+
+# O COMPLEMENTO do backup (v1.61.0): o que o `historico.db` não guarda mas o
+# sistema precisa para voltar de pé. Sem ele, restaurar só o banco deixava para
+# trás (a) as FOTOS dos agendamentos ainda por executar — o chamado nascia sem a
+# localização que a equipe de campo usa, e ninguém ficava sabendo — e (b) o
+# `notificacoes.json` (sem ele o alarme de "chamado sem aviso" acende com a
+# Evolution sã) e o `cidades.json`. O `.env` fica FORA de propósito: tem a senha
+# do OTRS, e um backup que a carregue vira o segredo mais fácil de vazar.
+COMPLEMENTO_PREFIXO = "arquivos-"
+COMPLEMENTO_SUFIXO = ".tar.gz"
+CONFIGS_DO_COMPLEMENTO = ("notificacoes.json", "cidades.json")
+# Quem ainda vai usar a foto: o que está na fila, em execução, ou em erro SEM
+# chamado pai (que `reabrir_agendamento()` ainda aceita). Os valores são os de
+# `core.banco.AG_*`; o script não importa o `core` para poder rodar solto.
+STATUS_COM_ANEXO_VIVO = ("pendente", "revisao", "executando")
 
 PREFIXO = "historico-"
 SUFIXO = ".db"
@@ -179,16 +195,90 @@ def _apagar_marcador(nome, destino_dir, origem):
             pass
 
 
-def rotacionar(destino_dir, manter):
+def _anexos_vivos(caminho_db):
+    """Nomes (sem pasta) dos anexos que algum agendamento ainda vai usar."""
+    conn = sqlite3.connect(f"file:{caminho_db}?mode=ro", uri=True)
+    try:
+        linhas = conn.execute(
+            "SELECT status, chamado_pai, arquivos_json FROM agendamentos").fetchall()
+    except sqlite3.OperationalError:     # banco sem a tabela: nada a guardar
+        return set()
+    finally:
+        conn.close()
+    nomes = set()
+    for status, pai, bruto in linhas:
+        reabrivel = status == "erro" and not (pai or "").strip()
+        if status not in STATUS_COM_ANEXO_VIVO and not reabrivel:
+            continue
+        try:
+            for caminho in json.loads(bruto or "[]"):
+                nomes.add(os.path.basename(str(caminho)))
+        except (ValueError, TypeError):
+            continue
+    return nomes
+
+
+def fazer_complemento(caminho_db, base, destino_dir, carimbo):
+    """Empacota configs e anexos vivos em `arquivos-<carimbo>.tar.gz` e CONFERE.
+
+    `caminho_db` é a cópia JÁ verificada (os anexos vivos saem dela, e não do
+    banco em uso, para os dois retratos serem do mesmo instante); `base` é a
+    raiz da aplicação. Devolve `{arquivo, membros, ausentes}`. Levanta se o
+    pacote não puder ser reaberto e lido por inteiro — quem chama decide o que
+    fazer, e o backup do banco não depende disto.
+    """
+    final = os.path.join(destino_dir, f"{COMPLEMENTO_PREFIXO}{carimbo}{COMPLEMENTO_SUFIXO}")
+    parcial = final + PARCIAL
+    ausentes, esperados = [], []
+    try:
+        with tarfile.open(parcial, "w:gz") as pacote:
+            for nome in CONFIGS_DO_COMPLEMENTO:
+                caminho = os.path.join(base, nome)
+                if os.path.isfile(caminho):
+                    pacote.add(caminho, arcname=nome)
+                    esperados.append(nome)
+                else:
+                    ausentes.append(nome)   # o notificacoes.json pode não existir
+            for nome in sorted(_anexos_vivos(caminho_db)):
+                caminho = os.path.join(base, "agendamentos_anexos", nome)
+                arc = f"agendamentos_anexos/{nome}"
+                if os.path.isfile(caminho):
+                    pacote.add(caminho, arcname=arc)
+                    esperados.append(arc)
+                else:
+                    ausentes.append(arc)    # foto que o banco cita e o disco perdeu
+        # Conferir é ler TUDO: o CRC do gzip só é checado ao consumir o fluxo.
+        with tarfile.open(parcial, "r:gz") as pacote:
+            lidos = []
+            for membro in pacote:
+                if membro.isfile():
+                    pacote.extractfile(membro).read()
+                lidos.append(membro.name)
+        if sorted(lidos) != sorted(esperados):
+            raise RuntimeError("o pacote não traz o que deveria (faltam: "
+                               f"{sorted(set(esperados) - set(lidos))})")
+        os.replace(parcial, final)
+    except Exception:
+        try:
+            os.remove(parcial)
+        except OSError:
+            pass
+        raise
+    return {"arquivo": os.path.basename(final), "membros": len(esperados), "ausentes": ausentes}
+
+
+def rotacionar(destino_dir, manter, prefixo=None, sufixo=None):
     """Deixa só os `manter` backups mais recentes. Devolve quantos apagou.
 
     Só enxerga arquivo terminado em `.db`: o `.parcial` de uma cópia em
     andamento não pode contar como backup bom nem ser apagado por engano.
     Quem limpa parcial abandonado é `_limpar_parciais()`.
     """
+    prefixo = PREFIXO if prefixo is None else prefixo
+    sufixo = SUFIXO if sufixo is None else sufixo
     arquivos = sorted(
         f for f in os.listdir(destino_dir)
-        if f.startswith(PREFIXO) and f.endswith(SUFIXO)
+        if f.startswith(prefixo) and f.endswith(sufixo)
     )
     sobrando = arquivos[:-manter] if manter > 0 else []
     for f in sobrando:
@@ -213,7 +303,7 @@ def _limpar_parciais(destino_dir):
     removidos = 0
     try:
         for nome in os.listdir(destino_dir):
-            if not (nome.startswith(PREFIXO) and nome.endswith(PARCIAL)):
+            if not (nome.startswith((PREFIXO, COMPLEMENTO_PREFIXO)) and nome.endswith(PARCIAL)):
                 continue
             try:
                 os.remove(os.path.join(destino_dir, nome))
@@ -390,6 +480,16 @@ def fazer_backup(origem=ORIGEM, destino_dir=DESTINO, manter=MANTER):
     # Voltou ao normal: o alarme de suspeita se apaga sozinho.
     _apagar_marcador(MARCADOR_SUSPEITO, destino_dir, origem)
     removidos = rotacionar(destino_dir, manter)
+    # O complemento vem DEPOIS de o banco estar verificado e rotacionado, e em
+    # `try` próprio: o banco é o dado insubstituível, e uma foto que sumiu do
+    # disco não pode custar o backup dele. A falha fica no marcador e no log.
+    base = os.path.dirname(os.path.dirname(os.path.abspath(origem)))
+    try:
+        complemento = fazer_complemento(final, base, destino_dir, carimbo)
+        rotacionar(destino_dir, manter, COMPLEMENTO_PREFIXO, COMPLEMENTO_SUFIXO)
+    except Exception as e:
+        logger.exception("[backup] o complemento (anexos e configs) FALHOU; o banco está salvo")
+        complemento = {"erro": f"{type(e).__name__}: {e}"}
     tamanho = os.path.getsize(final)
 
     resumo = {
@@ -398,6 +498,7 @@ def fazer_backup(origem=ORIGEM, destino_dir=DESTINO, manter=MANTER):
         "bytes": tamanho,
         "chamados": chamados,
         "tabelas": tabelas,
+        "complemento": complemento,
         "antigos_removidos": removidos,
     }
     # O marcador é gravado em DOIS lugares, e não é redundância: a pasta dos
@@ -419,6 +520,9 @@ def _uma_vez():
             f"[backup] {r['arquivo']} · {r['chamados']} chamados · "
             f"{r['bytes'] / 1024:.0f} KB · {r['antigos_removidos']} antigos removidos"
         )
+        comp = r.get("complemento") or {}
+        if comp.get("ausentes"):
+            logger.warning(f"[backup] o banco cita arquivo(s) que não estão no disco: {comp['ausentes']}")
     except Exception:
         # Não propaga: no laço, uma falha de hoje não pode matar o backup de
         # amanhã. O traceback vai para o `docker logs otrs_backup`.
