@@ -603,5 +603,5 @@ else
 fi
 
 azul "Pronto — v$VERSAO no ar (de v$VERSAO_ANTES)"
-echo "   Abra $URL_PAINEL e confira as 5 abas: o 200 não prova que a tela renderiza."
+echo "   Abra $URL_PAINEL e confira as abas (Troca de Postes, Notificações e Mutirões, Agendados, Histórico, Configurações, Changelog): o 200 não prova que a tela renderiza."
 echo "   Rollback: os arquivos .bak-v$VERSAO-$CARIMBO estão em $REMOTO"

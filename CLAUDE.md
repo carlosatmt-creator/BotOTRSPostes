@@ -228,7 +228,7 @@ O que o script faz, e é o mesmo runbook que era remontado à mão:
 5. Enviar por SFTP para `/tmp/<staging>` (como usuário comum) e instalar de lá — com **um** `sudo sh <script>` no ZimaOS, direto na VPS, onde os arquivos já são do usuário que entrou. O compose é o único arquivo que troca de nome no caminho (`docker-compose.vps.yml` → `docker-compose.yml`), por isso sai do lote genérico e vai com md5 próprio: o loop de conferência compara caminhos iguais e não alcançaria um arquivo renomeado, e instalar o compose do host errado troca rede, portas e **quem executa**. O `web/dist` inteiro vai junto quando o front mudar; o `CHANGELOG.md` também, que é o que a aba Changelog lê.
 6. `docker restart otrs_web otrs_api` — e `otrs_executor` só com a fila vazia (`GET /api/execucoes`), senão o restart mata um Selenium em voo.
 7. **Abrir a página** (não só `curl`) — ver convenção 15: o 200 sozinho não prova que a API respondeu nem que o executor subiu.
-8. Verificar: **contagem do histórico igual à do passo 2**, as 5 abas sem exceção, versão em `/api/openapi.json`, logs sem `traceback`/`ModuleNotFound`/`no space`.
+8. Verificar: **contagem do histórico igual à do passo 2**, as 6 abas sem exceção (nomeadas no fim do `deploy.sh`), versão em `/api/openapi.json`, logs sem `traceback`/`ModuleNotFound`/`no space`.
 
 O passo 7 é o único que o script **não** faz por você — ele imprime o lembrete com a URL. Abrir a página continua sendo obrigatório: o 200 não prova que a tela renderiza.
 

@@ -453,3 +453,16 @@ def test_o_ci_varre_os_scripts_com_pyflakes():
     ci = (DEPLOY.parent.parent / ".github" / "workflows" / "testes.yml").read_text(encoding="utf-8")
     linha = next(l for l in ci.splitlines() if "-m pyflakes" in l)
     assert "scripts/*.py" in linha
+
+
+def test_o_lembrete_final_nomeia_todas_as_abas_do_front():
+    """O runbook dizia "5 abas" quando o front tinha 6, e a esquecida era
+    justamente a Notificações e Mutirões. O número envelhece a cada aba nova;
+    nomear e amarrar ao `App.jsx` faz o teste cobrar a lista."""
+    app = (DEPLOY.parent.parent / "web" / "src" / "App.jsx").read_text(encoding="utf-8")
+    rotulos = re.findall(r"rotulo: '([^']+)'", app)
+    assert len(rotulos) >= 6, "não achei as abas no App.jsx — a extração quebrou"
+    lembrete = next(l for l in FONTE.splitlines() if "e confira" in l and "renderiza" in l)
+
+    faltando = [r for r in rotulos if r not in lembrete]
+    assert faltando == [], f"o lembrete do deploy não cita: {faltando}"
