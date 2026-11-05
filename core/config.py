@@ -235,6 +235,41 @@ def _tem_quebra_de_linha(valor):
     return any(c in str(valor) for c in ("\n", "\r", "\x00"))
 
 
+def erro_da_url_do_otrs(valor):
+    """Por que esta `URL_SISTEMA` não pode ser gravada, ou None se pode.
+
+    É nela que o robô DIGITA a senha do OTRS (a conta pessoal do operador). O
+    painel a deixava editável como texto livre: um admin comprometido — ou um
+    engano — a trocava por um clone e a senha ia embora no próximo login. Por
+    isso: só https, sem usuário na URL, e o host precisa estar na lista que o
+    SERVIDOR define em `OTRS_URL_HOSTS_PERMITIDOS` (padrão `atende.sempre.net.br`).
+    A lista mora no ambiente, e não no `.env` editável pelo painel, justamente
+    para o painel não conseguir ampliá-la.
+
+    Lida na hora da chamada, não no import, para a mudança valer sem reiniciar
+    e os testes poderem fixá-la.
+    """
+    from urllib.parse import urlsplit
+    permitidos = [h.strip().lower().rstrip(".") for h in
+                  (os.getenv("OTRS_URL_HOSTS_PERMITIDOS") or "atende.sempre.net.br").split(",")
+                  if h.strip()]
+    try:
+        partes = urlsplit(str(valor).strip())
+        host = (partes.hostname or "").lower().rstrip(".")
+        partes.port   # levanta ValueError se a porta for lixo
+    except ValueError:
+        return "'URL_SISTEMA' não é um endereço válido."
+    if partes.scheme != "https":
+        return "'URL_SISTEMA' precisa começar com https:// — a senha do OTRS viaja nela."
+    if partes.username or partes.password:
+        return "'URL_SISTEMA' não pode levar usuário nem senha dentro do endereço."
+    if host not in permitidos:
+        return (f"O endereço '{host or '?'}' não está na lista de hosts permitidos do "
+                f"servidor ({', '.join(permitidos)}). Para trocar de OTRS, ajuste "
+                "OTRS_URL_HOSTS_PERMITIDOS no ambiente do servidor.")
+    return None
+
+
 def validar_config_painel(valores):
     """Confere os valores antes de gravar no .env. Devolve lista de erros.
 
@@ -251,6 +286,12 @@ def validar_config_painel(valores):
             # Não repete o valor na mensagem: seria eco de conteúdo escolhido
             # por quem chamou, e `SENHA` passa por aqui.
             erros.append(f"'{chave}' não pode conter quebra de linha.")
+        elif chave == "URL_SISTEMA":
+            # Depois da quebra de linha, de propósito: aquela checagem tem teste
+            # próprio, e a regra nova não pode mascará-la.
+            erro_url = erro_da_url_do_otrs(valor)
+            if erro_url:
+                erros.append(erro_url)
         elif tipo == "inteiro":
             try:
                 if int(str(valor)) <= 0:

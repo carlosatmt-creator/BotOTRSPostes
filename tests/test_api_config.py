@@ -35,6 +35,9 @@ def cliente(core, tmp_path, monkeypatch):
                   "SENHA_PAINEL_ADMIN_HASH", "TIMEOUT_PADRAO"):
         monkeypatch.delenv(chave, raising=False)
     monkeypatch.setenv("OTRS_API_TOKEN", "token-de-teste")
+    # O `.env` desta fixture usa um OTRS de mentira; sem isto a validação da
+    # URL (v1.61.0) recusaria devolver a configuração lida.
+    monkeypatch.setenv("OTRS_URL_HOSTS_PERMITIDOS", "otrs.exemplo")
 
     import api
     c = fastapi_testclient.TestClient(api.app)
@@ -551,3 +554,16 @@ def test_o_env_real_do_projeto_nunca_e_tocado(cliente, tmp_path):
     depois = open(real, "rb").read() if os.path.exists(real) else None
     assert depois == antes, "a suíte escreveu no .env real do projeto"
     assert "escrita-de-teste" in _env(tmp_path), "a escrita foi para o .env temporário"
+
+
+def test_url_de_outro_host_nao_e_gravada(cliente, tmp_path):
+    """É na `URL_SISTEMA` que o robô digita a senha do OTRS. Pela rota, e com o
+    status E o conteúdo do `.env` conferidos (um só dos dois já enganou antes)."""
+    antes = _env(tmp_path)
+
+    for url in ("https://evil.com/", "http://otrs.exemplo/", "https://otrs.exemplo.evil.com/"):
+        r = cliente.put("/config", json={"URL_SISTEMA": url})
+        assert r.status_code == 422, url
+
+    assert _env(tmp_path) == antes
+    assert cliente.put("/config", json={"URL_SISTEMA": "https://otrs.exemplo/novo"}).status_code == 200
