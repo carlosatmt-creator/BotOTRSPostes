@@ -5,6 +5,35 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.61.0] — 2026-11-05 — onze melhorias da auditoria (itens 5 a 15)
+
+Segunda leva da auditoria de melhorias. Cada item tem teste, e cada teste foi provado quebrando o código de propósito; as poucas mutações que ficaram cegas na primeira rodada reescreveram **o código ou o teste**, e estão contadas nos commits.
+
+### Corrigido
+- **O lembrete do deploy dizia "5 abas" e o front tem 6.** Agora nomeia as abas, e um teste amarra a lista ao `App.jsx`.
+- **Aba Agendados.** A lista só carregava na montagem: uma obra das 07:00 seguia "Pendente" depois de executada. Atualiza sozinha a cada 30s (10s com algo executando), em silêncio — não apaga o erro de uma ação em curso, não re-renderiza sem mudança, e pausa com a aba escondida. "Cancelar" e "Dispensar" apagavam agendamento e anexos sem desfazer no clique; agora pedem confirmação, com número, cidade, data da obra e a consequência.
+- **`URL_SISTEMA` aceitava qualquer texto**, e é nela que o robô digita a senha do OTRS. Agora só https, sem usuário no endereço, e o host precisa estar em `OTRS_URL_HOSTS_PERMITIDOS` (padrão `atende.sempre.net.br`, que é o de produção). A lista fica no ambiente do servidor, fora do que o painel edita.
+
+### Adicionado
+- **Retentativa de falha transitória de login.** Certificado vencido, site fora e limite de sessões devolvem o agendamento à fila com espera de 10, 20 e 40 min (~70 min, o que cobre a renovação de 04/11) antes de virar erro. Senha recusada e tela inesperada **não** se repetem. Só vale para o login, que vem antes de qualquer chamado criado.
+- **O backup guarda também o que o banco não guarda**: `arquivos-<carimbo>.tar.gz` com `notificacoes.json`, `cidades.json` e as fotos dos agendamentos que ainda vão usá-las — nunca o `.env`. Conferido relendo o pacote; nunca derruba o backup do banco.
+- **`scripts/restaurar_backup.py`**, o caminho de volta, com ensaio por padrão. `--aplicar` recusa com o executor vivo (restaurar então ressuscita agendamentos `executando` e abre chamado duplicado), guarda o banco atual antes, confere as contagens depois e, com `--com-complemento`, devolve configs e fotos sem deixar um pacote adulterado escrever fora da lista.
+- **Cabeçalhos de segurança no front**: CSP estrita (`script-src 'self'`, `frame-ancestors 'none'`…), `nosniff`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy` e HSTS (só com acesso por https, sem `includeSubDomains`). Conferido no navegador: as seis abas, zero violações. Middleware ASGI puro, para o teto de corpo do proxy continuar valendo.
+- **Autoria**: quem criou cada agendamento (`criado_por`, mostrado na linha) e quem fez cada ação nos logs — inclusive quem trocou a senha do OTRS, sem que o valor vá ao log. O proxy escreve o nome da sessão; o navegador não o escolhe.
+- **CI**: auditoria de dependências em job próprio (`npm audit --omit=dev` estrito, o de desenvolvimento e o `pip-audit` só como aviso) e agenda semanal.
+- **Ambiente**: `.python-version` (3.11), aviso do `verificar.py` quando o Python local difere do de produção, e `scripts/criar_venv.ps1` para recriar o `.venv` quebrado.
+
+### Alterado
+- `npm audit fix` (sem `--force`): de 9 vulnerabilidades (4 altas) para 3 moderadas, todas na cadeia `eslint → minimatch`, que só o `--force` resolveria rebaixando o ESLint. É ferramental de lint; as dependências de **produção** estão em zero.
+
+### Decisões
+- **Durante as retentativas o agendamento está pendente, e portanto não conta como erro** (a auditoria pedia que o alerta de saúde seguisse valendo). O motivo e a tentativa ficam visíveis na aba; esgotadas, o alerta dispara. Um alerta por falha que se resolve sozinha seria ruído.
+- **Não há causa nova de 503 para "complemento do backup falhou"**: o log e o marcador bastam por ora; uma oitava causa exigiria mexer no template do Kuma de novo.
+- **Itens verificados só em parte**: a recriação real do `.venv` (apagaria o ambiente em uso e o 3.11 nem está instalado aqui) e o primeiro resultado do `pip-audit` (não está instalado aqui) ficam para o primeiro uso real.
+
+### Pendente (depende do operador)
+- Instalar o `pull_backup_vps.sh` atualizado no ZimaOS (não sobe pelo `deploy.sh`) e aplicar o template do Kuma de sete causas no Kuma da VPS.
+
 ## [1.60.0] — 2026-11-05 — dois guardas para a última cópia saudável do banco
 
 A auditoria achou dois jeitos de a cópia boa do `historico.db` ser apagada por algo que parecia normal. Nenhum aconteceu; os dois estavam a um erro de operação de distância.
