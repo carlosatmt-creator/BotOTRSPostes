@@ -32,6 +32,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request, Response, status
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import MutableHeaders
 from pydantic import BaseModel, Field
 
 from urllib.parse import unquote
@@ -155,6 +156,71 @@ app = FastAPI(
     description="Serve o React, autentica a sessão e faz proxy para a API interna.",
     version=VERSAO,
 )
+
+
+# CABEÇALHOS DE SEGURANÇA (v1.61.0). O site é público e tem telas de admin
+# (configuração, usuários), e não mandava nenhum: sem `frame-ancestors`, outra
+# página podia embutir o painel e coletar cliques (clickjacking); sem CSP, um
+# único XSS leria a tela inteira.
+#
+# A CSP é estrita porque o bundle CABE nela, verificado: nenhum script inline,
+# nenhuma fonte, imagem ou API externa (só strings de namespace SVG e um link do
+# Maps que é `href`, não requisição). `style-src 'unsafe-inline'` é o único
+# afrouxamento: o React escreve `style="width: 40%"` na barra de progresso, e
+# atributo de estilo inline cai nessa diretiva.
+_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; "
+        "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
+# O Swagger carrega o JS de uma CDN, e a CSP o deixaria em branco. As telas de
+# documentação ficam de fora SÓ da CSP — os demais cabeçalhos valem nelas.
+_SEM_CSP = ("/docs", "/redoc", "/api/docs", "/api/redoc")
+
+
+def _cabecalhos_de_seguranca(caminho):
+    cabecalhos = {
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "same-origin",
+        "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()",
+        "X-Frame-Options": "DENY",   # o `frame-ancestors` acima, para navegador antigo
+    }
+    if not caminho.startswith(_SEM_CSP):
+        cabecalhos["Content-Security-Policy"] = _CSP
+    # HSTS só com o cookie `Secure` ligado: é o sinal de que o acesso É por
+    # https. Sem `includeSubDomains`, de propósito — o domínio hospeda outros
+    # serviços (o Kuma, entre eles), e um HSTS que alcance irmãos é difícil de
+    # desfazer.
+    if COOKIE_SECURE:
+        cabecalhos["Strict-Transport-Security"] = "max-age=15552000"
+    return cabecalhos
+
+
+class CabecalhosDeSeguranca:
+    """Middleware ASGI PURO, e não `BaseHTTPMiddleware`: este último reembrulha o
+    corpo da requisição, e o proxy lê o corpo em fluxo para impor o teto de
+    tamanho. Acrescentar cabeçalho na resposta não precisa disso."""
+
+    def __init__(self, aplicacao):
+        self.aplicacao = aplicacao
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.aplicacao(scope, receive, send)
+            return
+        caminho = scope.get("path", "")
+
+        async def enviar(mensagem):
+            if mensagem["type"] == "http.response.start":
+                cabecalhos = MutableHeaders(scope=mensagem)
+                for nome, valor in _cabecalhos_de_seguranca(caminho).items():
+                    # Não sobrescreve o que a rota definiu de propósito.
+                    if nome not in cabecalhos:
+                        cabecalhos[nome] = valor
+            await send(mensagem)
+
+        await self.aplicacao(scope, receive, enviar)
+
+
+app.add_middleware(CabecalhosDeSeguranca)
 
 
 def _token():
