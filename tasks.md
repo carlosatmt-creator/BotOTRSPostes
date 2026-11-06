@@ -14,7 +14,10 @@ dela.
   a VPS e **não alcança mais** esse arquivo — ele vive em
   `/DATA/AppData/otrs-bot/scripts/` e o diretório é de root. Mesma situação do
   `otrs-watchdog.sh`. Em 15/10 o instalado ainda era o md5 `541b6056` contra
-  `a5308ce2` do repositório.
+  `a5308ce2` do repositório. **Desde a v1.60.0 o arquivo ganhou o guarda do
+  `--delete`** (só espelha com ao menos 7 `.db` na origem), que só vale depois
+  de instalado; e o `pull` passa a trazer também o `arquivos-<carimbo>.tar.gz`
+  do complemento (v1.61.0), sem mudança.
 
   ```bash
   scp -i ~/.ssh/zimaos_actual scripts/pull_backup_vps.sh carlos@10.10.10.10:/tmp/pull.sh
@@ -40,19 +43,38 @@ dela.
 
 - [ ] **Template do Telegram no Kuma da VPS** (`scripts/kuma_template.py`),
   parado desde 11/10 por falta da senha daquele Kuma. Sem ele, um 503 chega
-  como *"Request failed with status code 503"* e as seis causas ficam no corpo
-  da resposta, que o Kuma não repassa. A senha do Kuma da VPS não é a do
+  como *"Request failed with status code 503"* e as **sete** causas (a sétima,
+  login recusado na consulta de status, entrou na v1.59.0; o template do
+  repositório já as lista, o do Kuma da VPS ainda diz seis) ficam no corpo da
+  resposta, que o Kuma não repassa. A senha do Kuma da VPS não é a do
   ZimaOS, e os dois têm o mesmo usuário (`carlos`) — foi o que confundiu na
   primeira tentativa. O reset nativo existe:
   `docker exec -it uptime-kuma npm run reset-password`.
 
 ## ⏳ Pendente — sem bloqueio, só não é urgente
 
-- [ ] **Observador externo da VPS.** Quem a vigia roda NA VPS: se a máquina
-  morrer, o vigia morre junto e ninguém avisa. O mais barato não é remontar
-  monitor no ZimaOS, é um check de terceiro (UptimeRobot, Healthchecks.io)
-  batendo em `https://bototrs.mapfiber.com.br/api/saude` — fica fora dos dois
-  servidores e não depende de nenhum.
+- [ ] **Vigia externo e aviso de vencimento do certificado do OTRS** (item 2 da
+  auditoria de 05/11/2026, adiado em 05/11 a pedido: o certificado foi
+  renovado até abril/2027, então sem urgência).
+  Duas coisas em um só lugar, porque as duas pedem um observador FORA da VPS:
+  1. **Observador externo.** Quem vigia a VPS roda NA VPS: se a máquina
+     morrer, o vigia morre junto e ninguém avisa. O mais barato não é remontar
+     monitor no ZimaOS, é um check de terceiro (UptimeRobot, Healthchecks.io)
+     batendo em `https://bototrs.mapfiber.com.br/api/saude` — fica fora dos dois
+     servidores e não depende de nenhum.
+  2. **Aviso de vencimento do certificado de `atende.sempre.net.br`.** Em
+     04/11/2026 ele venceu às 09:20 e o #208 falhou; nada avisou ANTES, e nenhuma
+     checagem de `notAfter` existe em `core/` nem em `scripts/`. Desenho
+     proposto: um workflow agendado do GitHub (`.github/workflows/vigia.yml`,
+     cron a cada 30 min em horário comercial) que faz `curl -fsS` no
+     `/api/saude` e `openssl x509 -checkend` de 14 dias contra o certificado do
+     OTRS; o aviso sai pelo e-mail de falha do GitHub, sem depender de nenhuma
+     senha pendente. Ressalva: o GitHub desliga workflow agendado após 60 dias
+     sem atividade no repositório. Depois, se valer a pena, uma oitava causa no
+     `/api/saude` lendo um arquivo diário com a validade — e aí o template do
+     Kuma muda de novo (ver o item do template, abaixo).
+  A v1.61.0 já cobre o que acontece DEPOIS do vencimento (o robô diz que é o
+  certificado e retenta por ~70 min); falta o aviso ANTES.
 - [ ] **Monitor próprio para a Evolution na VPS.** Hoje quem detecta falha de
   aviso é o `/api/saude` ("chamado criado sem avisar ninguém"), que mede se o
   aviso SAIU — melhor que um check de porta, mas um complemento não faria mal.
