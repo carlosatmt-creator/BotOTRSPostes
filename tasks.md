@@ -81,6 +81,26 @@ dela.
 - [ ] **`/DATA` do ZimaOS em 85%** (72 GB livres, estável em três dias). O
   alarme de saúde dispara em 90%, e é onde os backups caem. Número para
   reconferir no mês que vem, não ação de hoje.
+- [ ] **Itens 16 a 20 da auditoria de 05/11/2026** (nenhum é urgente; ficaram de
+  fora da v1.61.0 por dependerem de acesso que o agente não tem ou por valerem
+  pouco agora):
+  - **16. Conferir o script instalado no ZimaOS.** O `producao.sh` deveria
+    comparar o md5 do `pull_backup_vps.sh` instalado com o do repositório: em
+    15/10 estava desatualizado e ninguém percebeu. Precisa da chave SSH do
+    operador para o ZimaOS.
+  - **17. Conta de serviço no OTRS.** O robô usa a credencial PESSOAL de um
+    usuário; quando a senha dele mudou (27/10/2026) os chamados pararam. Uma
+    conta própria do robô, que ninguém troque por engano, precisa de um admin
+    do OTRS para ser criada.
+  - **18. Preservar o formulário ao trocar de aba.** Quem preenche uma troca de
+    postes, vai olhar o Histórico e volta, perde o que digitou.
+  - **19. Sonda de status da Evolution.** Hoje só se sabe que o WhatsApp caiu
+    quando um aviso deixa de sair (ver o item da Evolution, acima); uma sonda
+    do estado da instância avisaria antes. Pode se fundir com aquele item.
+  - **20. Fixar dependências transitivas e ferramentas de dev.** Os
+    `requirements` fixam o que usamos direto, mas não a cadeia inteira nem as
+    versões do eslint/vitest/pyflakes; um build novo pode trazer versão
+    diferente da que foi testada.
 
 ## ✅ Concluídas
 
