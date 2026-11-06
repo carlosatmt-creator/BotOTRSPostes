@@ -526,6 +526,22 @@ class OTRSRobot:
             # do idioma configurado no OTRS.
             links = self.driver.find_elements(By.CSS_SELECTOR, 'a[href*="Action=Logout"]')
             if not links:
+                # Telas de AÇÃO do OTRS (a de Fechar, por exemplo) são montadas
+                # como popup e NÃO têm o cabeçalho com o link de sair — medido em
+                # 06/11/2026 na AgentTicketClose. Sem esta volta ao painel, cada
+                # execução que terminasse numa delas deixava uma sessão pendurada,
+                # e o Znuny limita sessões por usuário (convenção 13).
+                # Falhar AQUI não é erro: sessão já expirada cai na tela de
+                # login, que também não tem o link — e aí o aviso abaixo é o
+                # desfecho certo, sem esperar por um link que não vem.
+                try:
+                    self.driver.get(f"{self.base_index}?Action=AgentDashboard")
+                    WebDriverWait(self.driver, 8).until(
+                        lambda d: d.find_elements(By.CSS_SELECTOR, 'a[href*="Action=Logout"]'))
+                except Exception:
+                    pass
+                links = self.driver.find_elements(By.CSS_SELECTOR, 'a[href*="Action=Logout"]')
+            if not links:
                 logger.warning("⚠️ Link de logout não encontrado; a sessão vai expirar sozinha.")
                 return
             self.driver.execute_script("arguments[0].click();", links[0])
