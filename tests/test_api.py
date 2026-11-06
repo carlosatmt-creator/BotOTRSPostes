@@ -405,7 +405,8 @@ def test_status_reune_o_que_a_tela_precisa(cliente, core):
     core.salvar_chamado_historico("Troca de postes", "111", "222")
     corpo = cliente.get("/status").json()
 
-    assert corpo["chamados_a_verificar"] == 2
+    # Filho aberto dispensa a consulta do pai (v1.62.0): só o filho é perguntado.
+    assert corpo["chamados_a_verificar"] == 1
     assert corpo["pedido_pendente_em"] is None
     assert corpo["verificado_em"] is None
     assert "{numero}" in corpo["url_chamado"], "a tela precisa do modelo para montar o link"

@@ -84,4 +84,5 @@ def test_backup_restaurado_ganha_as_colunas_sem_reiniciar(core):
 
     banco_mod.salvar_chamado_historico("depois do restore", "1", "2")
 
-    assert banco_mod.numeros_para_verificar() == ["1", "2"]
+    # O filho ("2") está aberto, então o pai ("1") não precisa ser consultado.
+    assert banco_mod.numeros_para_verificar() == ["2"]

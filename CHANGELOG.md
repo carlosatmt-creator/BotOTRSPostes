@@ -5,6 +5,12 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.62.0] — 2026-11-06 — filho aberto dispensa a consulta do pai
+
+### Alterado
+- **A consulta de status deixa de perguntar ao OTRS pelo pai enquanto o filho está aberto.** O filho nasce dividido do pai, então filho aberto significa pai aberto: perguntar pelos dois era gastar uma leitura por registro, em toda rodada, para ouvir uma resposta que já se sabia. Só quando o filho consta **Fechado** — ou quando a leitura dele falhou e o estado ficou ilegível — o pai volta para a fila. A regra vale só para a fila de verificação (`numeros_para_verificar(somente_pendentes=True)`): pedir tudo continua sendo pedir tudo, e registro sem filho segue com o pai consultado normalmente.
+- **Consequência a saber:** quando o filho fecha numa rodada, o pai só é lido na rodada **seguinte** (próximo horário, ou "Atualizar agora"). Até lá o pai segue "Aberto" no Histórico, e enquanto o filho está aberto o texto de estado do pai (`estado_pai`) não é atualizado. O contador `chamados_a_verificar` de `GET /status` passa a contar o que de fato será perguntado.
+
 ## [1.61.0] — 2026-11-05 — onze melhorias da auditoria (itens 5 a 15)
 
 Segunda leva da auditoria de melhorias. Cada item tem teste, e cada teste foi provado quebrando o código de propósito; as poucas mutações que ficaram cegas na primeira rodada reescreveram **o código ou o teste**, e estão contadas nos commits.

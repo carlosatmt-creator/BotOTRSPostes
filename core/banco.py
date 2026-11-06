@@ -181,16 +181,30 @@ def numeros_para_verificar(somente_pendentes=True, maximo=None):
     MESMO filho, e assim para sempre. Pegando o registro inteiro ou nada,
     quem não entrou mantém o carimbo velho e passa à frente na próxima.
 
+    **Filho aberto dispensa a consulta do pai** (v1.62.0): o filho nasce
+    dividido do pai, então enquanto ele está aberto o pai também está. Só
+    quando o filho consta Fechado — ou quando o estado dele não pôde ser lido —
+    o pai volta a ser perguntado. Poupa um chamado por registro em cada rodada,
+    e a parte que importa: só vale para `somente_pendentes`, porque pedir tudo
+    é pedir tudo.
+
     Sem `maximo`, devolve tudo — `/saude` e a tela contam por aqui.
     """
     registros = []
     for reg in listar_chamados_historico():
         nums = []
+        # "Aberto" EXATO, e só com o número do filho presente: "Desconhecido"
+        # (leitura que falhou) e vazio não provam nada sobre o pai.
+        filho_aberto = (somente_pendentes
+                        and bool((reg.get("chamado_filho") or "").strip())
+                        and reg.get("status_filho") == "Aberto")
         for campo_num, campo_status in (("chamado_pai", "status_pai"), ("chamado_filho", "status_filho")):
             num = (reg.get(campo_num) or "").strip()
             if not num:
                 continue
             if somente_pendentes and reg.get(campo_status) == "Fechado":
+                continue
+            if filho_aberto and campo_num == "chamado_pai":
                 continue
             nums.append(num)
         if nums:

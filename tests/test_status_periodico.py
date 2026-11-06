@@ -268,6 +268,37 @@ def test_so_o_que_e_classificado_como_fechado_sai_da_fila_de_verificacao(core, c
     )
 
 
+@pytest.mark.parametrize("estado_do_filho, na_fila", [
+    ("pendente lembrete", ["2026080100002"]),                    # aberto: o pai fica de fora
+    ("fechado com êxito", ["2026080100001"]),                    # fechado: só o pai falta ver
+    ("", ["2026080100001", "2026080100002"]),                    # ilegível: não prova nada
+])
+def test_filho_aberto_dispensa_a_consulta_do_pai(core, estado_do_filho, na_fila):
+    """v1.62.0: o filho nasce dividido do pai, então filho aberto => pai aberto.
+
+    Poupa um chamado por registro em cada rodada. O que NÃO pode acontecer é
+    dispensar o pai quando o filho não está comprovadamente aberto — pai que
+    some da fila fica aberto no histórico para sempre, e ninguém percebe.
+    """
+    core.salvar_chamado_historico("Troca de postes", "2026080100001", "2026080100002")
+    core.atualizar_status_no_historico({"2026080100002": estado_do_filho})
+    assert core.numeros_para_verificar() == na_fila
+
+
+def test_filho_aberto_so_dispensa_o_pai_na_consulta_pendente(core):
+    """Pedir TUDO (`somente_pendentes=False`) é pedir tudo: a regra não vale."""
+    core.salvar_chamado_historico("Troca de postes", "2026080100001", "2026080100002")
+    assert core.numeros_para_verificar(somente_pendentes=False) == \
+        ["2026080100001", "2026080100002"]
+
+
+def test_pai_sem_filho_continua_sendo_consultado(core):
+    """Sem filho não há o que dispense o pai."""
+    core.salvar_chamado_historico("Só o pai", "2026080100001", None)
+    core.salvar_chamado_historico("Filho vazio", "2026080100005", "  ")
+    assert core.numeros_para_verificar() == ["2026080100001", "2026080100005"]
+
+
 # --------------------------------------------------------------------------
 # Quando roda
 # --------------------------------------------------------------------------
@@ -310,20 +341,21 @@ def test_consulta_e_grava_o_resultado(core, com_chamados, robo_consulta, executo
     FILHO sumisse — e o filho é metade dos chamados que o robô abre.
     """
     robo_consulta.estados = {
-        "2026080100001": "fechado com êxito",        # pai de A: encerrou
         "2026080100002": "pendente lembrete",        # filho de A: segue aberto
         "2026080100003": "Em análise pelo jurídico",  # pai de B: estado customizado
     }
 
     lidos = executor_mod._ciclo_status(config=None)
-    assert lidos == 3, "dois pais e um filho"
+    assert lidos == 2, "o filho de A e o pai de B: o pai de A é dispensado pelo filho aberto"
+    assert robo_consulta.consultas == [["2026080100002", "2026080100003"]]
 
     registros = core.listar_chamados_historico()
     assert len(registros) == 2, "sem isto o `all()` abaixo passaria no vazio"
     por_pai = {r["chamado_pai"]: r for r in registros}
 
     a = por_pai["2026080100001"]
-    assert (a["status_pai"], a["estado_pai"]) == ("Fechado", "fechado com êxito")
+    assert (a["status_pai"], a["estado_pai"]) == ("Aberto", None), \
+        "o pai de A não foi lido: segue Aberto, sem texto de estado"
     assert (a["status_filho"], a["estado_filho"]) == ("Aberto", "pendente lembrete"), \
         "o estado do FILHO precisa ser gravado no registro dele, não o do pai"
 
@@ -355,7 +387,8 @@ def test_sem_limite_o_historico_vem_inteiro(core, com_chamados):
 
     assert len(core.listar_chamados_historico()) == 300
     assert len(core.listar_chamados_historico(limite=2)) == 2
-    assert len(core.numeros_para_verificar()) == 301, "dois pais, um filho e os 298 novos"
+    assert len(core.numeros_para_verificar()) == 300, \
+        "o filho de A, o pai de B e os 298 novos (o pai de A é dispensado pelo filho aberto)"
 
 
 def test_nao_repete_antes_do_intervalo(core, com_chamados, robo_consulta, executor_mod):
@@ -395,11 +428,18 @@ def test_volta_a_consultar_no_proximo_horario(core, com_chamados, robo_consulta,
 def test_nao_consulta_quando_esta_tudo_fechado(core, com_chamados, robo_consulta,
                                                executor_mod, relogio):
     relogio(SEG_0830)
-    executor_mod._ciclo_status(config=None)          # fecha todos
+    executor_mod._ciclo_status(config=None)          # o dublê fecha o que lhe perguntam
+    assert robo_consulta.consultas == [["2026080100002", "2026080100003"]]
 
+    # O filho de A fechou, então agora o pai dele vale a pergunta — era a única
+    # coisa que faltava, e é a regra funcionando, não uma consulta repetida.
     relogio(SEG_1030)
     executor_mod._ciclo_status(config=None)
-    assert len(robo_consulta.consultas) == 1, "sem chamado aberto, não há o que consultar"
+    assert robo_consulta.consultas[-1] == ["2026080100001"]
+
+    relogio(_em(2026, 8, 10, 14, 30))
+    executor_mod._ciclo_status(config=None)
+    assert len(robo_consulta.consultas) == 2, "sem chamado aberto, não há o que consultar"
 
 
 def test_respeita_o_teto_por_rodada(core, robo_consulta, executor_mod, monkeypatch):
@@ -568,7 +608,7 @@ def test_login_recusado_espera_o_proximo_horario(core, com_chamados, robo_consul
     robo_consulta.recusa_login = False
     robo_consulta.estados = {n: "aberto" for n in core.numeros_para_verificar()}
     relogio(SEG_1030)
-    assert executor_mod._ciclo_status(config=None) == 3
+    assert executor_mod._ciclo_status(config=None) == 2, "o filho de A e o pai de B"
     assert len(robo_consulta.consultas) == 2
 
 
@@ -777,7 +817,7 @@ def test_progresso_e_limpo_no_fim_da_consulta(core, com_chamados, robo_consulta,
     nada, porque parece uma consulta viva que já morreu.
     """
     assert executor_mod.progresso_da_consulta() is None
-    assert executor_mod._ciclo_status(config=None) == 3
+    assert executor_mod._ciclo_status(config=None) == 2
     assert executor_mod.progresso_da_consulta() is None, "o arquivo ficou para trás"
 
 
@@ -819,6 +859,11 @@ def test_o_teto_por_rodada_nao_esquece_ninguem(core, robo_consulta, executor_mod
     pares = [(f"2026080100{i:02d}1", f"2026080100{i:02d}2") for i in range(3)]
     for pai, filho in pares:
         core.salvar_chamado_historico(f"Chamado {pai}", pai, filho)
+        # Filho com leitura que falhou ("Desconhecido"): não prova nada sobre o
+        # pai, que continua na lista junto com ele. Com o filho "Aberto" o pai
+        # sairia (v1.62.0) e o cenário do corte no meio do registro deixaria de
+        # existir — o teste passaria sem exercitar o que ele existe para provar.
+        core.atualizar_status_no_historico({filho: ""})
     todos = {n for par in pares for n in par}
     robo_consulta.estados = {n: "aberto" for n in todos}
 
