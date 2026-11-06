@@ -5,6 +5,14 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.64.0] — 2026-11-06 — Fechamento: ler todos os filhos de uma vez, avisos que saem da tela
+
+### Adicionado
+- **"Ler resposta de todos os filhos".** Um botão no topo da aba pede a leitura de todos os candidatos de uma vez, inclusive os já lidos (para trazer resposta nova). Os pedidos são gravados numa transação só, então o executor pega todos no mesmo ciclo e lê tudo com **um login** no OTRS. Clicando filho por filho, os pedidos podiam cair em ciclos diferentes (o executor acorda a cada 15s), e cada ciclo é uma sessão nova. A tela diz quantos entraram na fila, quantos já estavam sendo lidos e quais ficaram de fora por ainda não ter o `TicketID` do filho.
+
+### Alterado
+- **O aviso de fechamento bem-sucedido sai da tela sozinho depois de 10 minutos.** Na v1.63.0 ele ficava o dia inteiro, e com quatro fechamentos a tela empilhava quatro avisos verdes, mesmo depois do refresh. O pai já sai da lista e o Histórico mostra o fechamento, então o aviso só precisa confirmar o que acabou de acontecer. O aviso de **erro** continua o dia todo, porque pede ação ("confira no OTRS"). Qualquer aviso pode ser dispensado no X, e a dispensa vale para aquele navegador.
+
 ## [1.63.0] — 2026-11-06 — aba Fechamento: fechar o pai depois que o filho fechou
 
 ### Adicionado

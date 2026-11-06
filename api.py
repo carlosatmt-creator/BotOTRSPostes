@@ -53,6 +53,7 @@ from core import (AG_ERRO, AG_EXECUTANDO, AG_PENDENTE, AnexoInvalido,
                   consulta_de_status_em_andamento, progresso_da_consulta,
                   FechamentoRecusado, cancelar_fechamento, fechamento_em_andamento,
                   pedir_fechamento, pedir_respostas_do_filho, previa_de_fechamento,
+                  pedir_respostas_de_todos,
                   visao_de_fechamento, _candidato_a_fechamento,
                   login_recusado_ativo, verificacao_mais_recente,
                   validar_config_painel, validar_dados, validar_mapa_cidades,
@@ -560,6 +561,18 @@ def previa_fechamento(chamado_pai: str):
         raise HTTPException(status.HTTP_404_NOT_FOUND,
                             "Este chamado não está pronto para fechar.")
     return previa_de_fechamento(reg)
+
+
+@app.post("/fechamentos/respostas", status_code=status.HTTP_202_ACCEPTED,
+          tags=["fechamento"], dependencies=[Depends(exigir_permissao_de_escrita)])
+def pedir_respostas_todos(quem: str = Depends(quem_agiu)):
+    """Pede a leitura do filho de todos os candidatos: uma sessão do OTRS só."""
+    try:
+        resumo = pedir_respostas_de_todos(quem)
+    except FechamentoRecusado as e:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(e))
+    logger.info(f"[api] leitura de todos os filhos pedida por {quem}: {resumo}")
+    return {"ok": True, **resumo}
 
 
 @app.post("/fechamentos/{chamado_pai}/respostas", status_code=status.HTTP_202_ACCEPTED,

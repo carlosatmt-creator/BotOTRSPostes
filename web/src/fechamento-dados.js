@@ -61,13 +61,30 @@ export function corpoDoPedido(chamadoPai, modo, assunto, texto) {
   return { chamado_pai: chamadoPai, modo, assunto: assunto.trim(), texto: texto.trim() }
 }
 
-/** Resultados recentes que valem aviso: os de hoje, concluídos ou com erro. */
-export function resultadosDeHoje(recentes, agora = new Date()) {
+// Quanto tempo o aviso de SUCESSO fica na tela. Ele confirma o que o operador
+// acabou de aprovar; depois disso o pai já sumiu da lista e o Histórico mostra
+// o fechamento. Mantê-lo o dia inteiro (como na v1.63.0) empilhava avisos
+// verdes que ninguém mais precisava ler.
+export const AVISO_DE_SUCESSO_MIN = 10
+
+/**
+ * Resultados que valem aviso agora.
+ *
+ * - Concluído: só nos primeiros `AVISO_DE_SUCESSO_MIN` minutos.
+ * - Erro: o dia inteiro, porque pede ação ("confira no OTRS") — sumir sozinho
+ *   seria perder um pai que NÃO fechou.
+ * - Qualquer um some se o operador dispensou (`dispensados`, ids).
+ */
+export function resultadosParaAvisar(recentes, agora = new Date(), dispensados = new Set()) {
   // `concluido_em` é ISO com -03:00, então a data do Brasil está nos 10
   // primeiros caracteres. "Hoje" precisa ser no mesmo fuso: em UTC, depois
-  // das 21h o dia já virou e os resultados da tarde sumiriam do aviso.
+  // das 21h o dia já virou e os erros da tarde sumiriam do aviso.
   const hoje = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(agora)
-  return (recentes || []).filter((r) =>
-    (r.status === 'concluido' || r.status === 'erro') &&
-    (r.concluido_em || '').slice(0, 10) === hoje)
+  const limite = agora.getTime() - AVISO_DE_SUCESSO_MIN * 60 * 1000
+  return (recentes || []).filter((r) => {
+    if (dispensados.has(r.id)) return false
+    if (r.status === 'concluido') return new Date(r.concluido_em).getTime() >= limite
+    if (r.status === 'erro') return (r.concluido_em || '').slice(0, 10) === hoje
+    return false
+  })
 }

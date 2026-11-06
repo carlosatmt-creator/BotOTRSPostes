@@ -240,6 +240,46 @@ def test_ciclo_fecha_e_tira_o_pai_da_lista(core, executor_mod, robo_fe):
     assert fe.candidatos_a_fechamento() == []
 
 
+B_PAI, B_FILHO = "2026110562001555", "2026110562001564"
+C_PAI, C_FILHO = "2026110462000727", "2026110462000736"
+
+
+def test_ler_todos_pede_cada_filho_e_diz_o_que_ficou_de_fora(core):
+    _par(core)                                         # pede
+    _par(core, pai=B_PAI, filho=B_FILHO)               # já pedido antes
+    _par(core, pai=C_PAI, filho=C_FILHO, ids=False)    # sem TicketID: não dá para ler
+    fe.pedir_respostas_do_filho(B_PAI, "carlos")
+
+    resumo = fe.pedir_respostas_de_todos("carlos")
+    assert resumo == {"pedidos": 1, "ja_pedidos": 1, "sem_ticket_id": [C_PAI]}
+    assert sorted(l["chamado_filho"] for l in fe.leituras_pendentes()) == sorted([FILHO, B_FILHO])
+
+
+def test_ler_todos_rele_quem_ja_foi_lido(core):
+    """"Atualizar todas": filho lido antes volta para a fila, para trazer a
+    resposta nova se alguém escreveu depois."""
+    _par(core)
+    fe.pedir_respostas_do_filho(PAI, "carlos")
+    fe.reivindicar_leitura(FILHO)
+    fe.gravar_respostas(FILHO, [])
+    assert fe.pedir_respostas_de_todos("carlos")["pedidos"] == 1
+
+
+def test_ler_todos_sem_candidato_recusa(core):
+    with pytest.raises(fe.FechamentoRecusado):
+        fe.pedir_respostas_de_todos("carlos")
+
+
+def test_ler_todos_e_UMA_sessao_do_otrs(core, executor_mod, robo_fe):
+    """O motivo do botão: todos os filhos no mesmo ciclo, com um login só."""
+    _par(core)
+    _par(core, pai=B_PAI, filho=B_FILHO)
+    fe.pedir_respostas_de_todos("carlos")
+    executor_mod._ciclo_fechamento(config=None)
+    assert len(robo_fe.chamadas) == 1, "uma chamada ao robô = um login"
+    assert sorted(l["chamado_filho"] for l in robo_fe.chamadas[0][0]) == sorted([FILHO, B_FILHO])
+
+
 def test_ciclo_le_as_respostas_do_filho(core, executor_mod, robo_fe):
     _par(core)
     fe.pedir_respostas_do_filho(PAI, "carlos")

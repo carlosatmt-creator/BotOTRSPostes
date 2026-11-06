@@ -341,18 +341,51 @@ def pedir_respostas_do_filho(chamado_pai, quem):
         raise FechamentoRecusado(
             "Ainda não conheço o TicketID do filho; a próxima consulta de status o colhe.")
     with _conexao() as conn:
-        atual = conn.execute("SELECT status FROM respostas_filho WHERE chamado_filho = ?",
-                             (filho,)).fetchone()
-        if atual and atual[0] in (LE_PENDENTE, LE_LENDO):
-            return False        # já pedido: dois cliques não viram duas sessões
-        conn.execute(
-            "INSERT INTO respostas_filho (chamado_filho, ticket_id_filho, status, pedido_em,"
-            " pedido_por) VALUES (?, ?, ?, ?, ?)"
-            " ON CONFLICT(chamado_filho) DO UPDATE SET status = excluded.status,"
-            " ticket_id_filho = excluded.ticket_id_filho, pedido_em = excluded.pedido_em,"
-            " pedido_por = excluded.pedido_por, erro = NULL",
-            (filho, tid, LE_PENDENTE, _agora(), quem))
+        return _marcar_leitura(conn, filho, tid, quem)
+
+
+def _marcar_leitura(conn, filho, tid, quem):
+    atual = conn.execute("SELECT status FROM respostas_filho WHERE chamado_filho = ?",
+                         (filho,)).fetchone()
+    if atual and atual[0] in (LE_PENDENTE, LE_LENDO):
+        return False        # já pedido: dois cliques não viram duas sessões
+    conn.execute(
+        "INSERT INTO respostas_filho (chamado_filho, ticket_id_filho, status, pedido_em,"
+        " pedido_por) VALUES (?, ?, ?, ?, ?)"
+        " ON CONFLICT(chamado_filho) DO UPDATE SET status = excluded.status,"
+        " ticket_id_filho = excluded.ticket_id_filho, pedido_em = excluded.pedido_em,"
+        " pedido_por = excluded.pedido_por, erro = NULL",
+        (filho, tid, LE_PENDENTE, _agora(), quem))
     return True
+
+
+def pedir_respostas_de_todos(quem):
+    """Pede a leitura do filho de TODOS os candidatos, numa transação só.
+
+    A transação única é o ponto: o executor só enxerga os pedidos depois do
+    commit, então pega todos no mesmo ciclo e lê tudo com UM login. Pedidos
+    um a um pela tela podiam cair em ciclos diferentes — o executor acorda a
+    cada 15s — e cada ciclo é uma sessão nova no OTRS.
+
+    Devolve {"pedidos", "ja_pedidos", "sem_ticket_id"} para a tela dizer o que
+    aconteceu; filho sem TicketID fica de fora (a consulta de status o colhe).
+    """
+    candidatos = candidatos_a_fechamento()
+    if not candidatos:
+        raise FechamentoRecusado("Nenhum pai pronto para fechar.")
+    pedidos, ja_pedidos, sem_tid = 0, 0, []
+    with _conexao() as conn:
+        for reg in candidatos:
+            filho = (reg.get("chamado_filho") or "").strip()
+            tid = (reg.get("ticket_id_filho") or "").strip()
+            if not tid:
+                sem_tid.append(reg["chamado_pai"].strip())
+                continue
+            if _marcar_leitura(conn, filho, tid, quem):
+                pedidos += 1
+            else:
+                ja_pedidos += 1
+    return {"pedidos": pedidos, "ja_pedidos": ja_pedidos, "sem_ticket_id": sem_tid}
 
 
 def leituras_pendentes():

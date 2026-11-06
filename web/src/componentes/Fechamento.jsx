@@ -3,7 +3,7 @@ import { api } from '../api.js'
 import { urlDoChamado } from '../historico-dados.js'
 import {
   CAUSA_RAIZ, ESTADO_FECHAMENTO, corpoDoPedido, erroDoManual, haTrabalhoEmCurso,
-  resultadosDeHoje, seloDoPedido, situacaoDasRespostas,
+  resultadosParaAvisar, seloDoPedido, situacaoDasRespostas,
 } from '../fechamento-dados.js'
 import {
   AlertCircle, CheckCircle2, ChevronDown, ChevronUp, ClipboardCheck, MessageSquare,
@@ -18,6 +18,25 @@ import {
 // acompanhar filhos que fecharam na consulta automática.
 const INTERVALO_ATIVO_MS = 5000
 const INTERVALO_QUIETO_MS = 30000
+
+// Avisos que o operador dispensou (ids). É conveniência por navegador: se o
+// armazenamento falhar (aba anônima, dado bloqueado), o aviso só volta a
+// aparecer — nada se perde, por isso o try/catch engole o erro.
+const CHAVE_DISPENSADOS = 'fechamento.avisos-dispensados'
+function lerDispensados() {
+  try {
+    return new Set(JSON.parse(localStorage.getItem(CHAVE_DISPENSADOS) || '[]'))
+  } catch {
+    return new Set()
+  }
+}
+function gravarDispensados(ids) {
+  // Guarda só os 50 mais recentes: os ids crescem, e um aviso velho não
+  // volta de qualquer jeito (sucesso some em minutos, erro no dia seguinte).
+  try {
+    localStorage.setItem(CHAVE_DISPENSADOS, JSON.stringify([...ids].slice(-50)))
+  } catch { /* só conveniência */ }
+}
 
 /** O que responderam no filho, do artigo mais novo para o mais antigo. */
 function Respostas({ respostas }) {
@@ -255,10 +274,22 @@ function Candidato({ c, modelos, aoMudar }) {
   )
 }
 
+function Dispensar({ aoClicar }) {
+  return (
+    <button type="button" onClick={aoClicar} aria-label="Dispensar aviso" title="Dispensar"
+            className="float-right ml-3 text-zinc-400 hover:text-zinc-100">
+      <X className="w-4 h-4" aria-hidden="true" />
+    </button>
+  )
+}
+
 export default function Fechamento() {
   const [visao, definirVisao] = useState(null)
   const [modelos, definirModelos] = useState({ numero: '', id: '' })
   const [erro, definirErro] = useState('')
+  const [dispensados, definirDispensados] = useState(lerDispensados)
+  const [lendoTodos, definirLendoTodos] = useState(false)
+  const [resumoTodos, definirResumoTodos] = useState('')
   const relogio = useRef(null)
 
   const carregar = useCallback(async () => {
@@ -283,10 +314,36 @@ export default function Fechamento() {
     return () => clearInterval(relogio.current)
   }, [carregar, ativo])
 
+  function dispensar(id) {
+    const novos = new Set(dispensados).add(id)
+    definirDispensados(novos)
+    gravarDispensados(novos)
+  }
+
+  async function lerTodos() {
+    definirLendoTodos(true)
+    definirResumoTodos('')
+    try {
+      const r = await api.pedirRespostasDeTodos()
+      const partes = [`${r.pedidos} filho(s) na fila de leitura`]
+      if (r.ja_pedidos) partes.push(`${r.ja_pedidos} já estava(m) sendo lido(s)`)
+      if (r.sem_ticket_id?.length) {
+        partes.push(`sem TicketID ainda: ${r.sem_ticket_id.join(', ')}`)
+      }
+      definirResumoTodos(partes.join(' · '))
+      carregar()
+    } catch (e) {
+      definirErro(e.message)
+    } finally {
+      definirLendoTodos(false)
+    }
+  }
+
   if (!visao && !erro) return <Vazio>Carregando…</Vazio>
 
   const candidatos = visao?.candidatos || []
-  const hoje = resultadosDeHoje(visao?.recentes)
+  const algumLendo = candidatos.some((c) => situacaoDasRespostas(c.respostas) === 'lendo')
+  const hoje = resultadosParaAvisar(visao?.recentes, new Date(), dispensados)
   return (
     <>
       {erro && <Aviso tom="erro" icone={AlertCircle}>{erro}</Aviso>}
@@ -297,18 +354,31 @@ export default function Fechamento() {
           pai ainda aberto. Confira a resposta do filho, escolha o modo e aprove — quem fecha
           no OTRS é o robô, em seguida, e esta tela acompanha sozinha.
         </p>
+        {candidatos.length > 0 && (
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            <Botao variante="secundario" tamanho="sm" icone={lendoTodos || algumLendo ? undefined : RefreshCw}
+                   onClick={lerTodos} disabled={lendoTodos || algumLendo}
+                   title="Lê a resposta de todos os filhos numa sessão só do OTRS">
+              {(lendoTodos || algumLendo) && <Girando className="w-3.5 h-3.5" />}
+              {algumLendo ? 'Lendo os filhos…' : 'Ler resposta de todos os filhos'}
+            </Botao>
+            {resumoTodos && <span className={DICA}>{resumoTodos}</span>}
+          </div>
+        )}
       </Cartao>
 
       {hoje.length > 0 && (
         <section aria-label="Fechamentos de hoje" className="space-y-2">
           {hoje.map((r) => r.status === 'concluido' ? (
             <Aviso key={r.id} tom="ok" icone={CheckCircle2}>
+              <Dispensar aoClicar={() => dispensar(r.id)} />
               Pai <strong>{r.chamado_pai}</strong> fechado ({r.estado_lido}) às{' '}
               {new Date(r.concluido_em).toLocaleTimeString('pt-BR')}, aprovado por{' '}
               {r.pedido_por || '?'}.
             </Aviso>
           ) : (
             <Aviso key={r.id} tom="erro" icone={AlertCircle}>
+              <Dispensar aoClicar={() => dispensar(r.id)} />
               Pai <strong>{r.chamado_pai}</strong> NÃO fechou: {r.erro}
             </Aviso>
           ))}

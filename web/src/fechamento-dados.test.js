@@ -5,7 +5,7 @@
 // não carrega texto (o servidor o recusaria) e "hoje" é o dia do Brasil.
 import { describe, expect, it } from 'vitest'
 import {
-  corpoDoPedido, erroDoManual, haTrabalhoEmCurso, resultadosDeHoje,
+  corpoDoPedido, erroDoManual, haTrabalhoEmCurso, resultadosParaAvisar,
   seloDoPedido, situacaoDasRespostas,
 } from './fechamento-dados.js'
 
@@ -64,21 +64,33 @@ describe('corpoDoPedido', () => {
   })
 })
 
-describe('resultadosDeHoje', () => {
+describe('resultadosParaAvisar', () => {
   const recentes = [
-    { status: 'concluido', concluido_em: '2026-11-06T12:01:00-03:00' },
-    { status: 'erro', concluido_em: '2026-11-06T22:30:00-03:00' },
-    { status: 'concluido', concluido_em: '2026-11-05T17:00:00-03:00' },
-    { status: 'cancelado', concluido_em: '2026-11-06T11:00:00-03:00' },
+    { id: 1, status: 'concluido', concluido_em: '2026-11-06T14:08:31-03:00' },
+    { id: 2, status: 'erro', concluido_em: '2026-11-06T09:00:00-03:00' },
+    { id: 3, status: 'concluido', concluido_em: '2026-11-06T13:58:50-03:00' },
+    { id: 4, status: 'cancelado', concluido_em: '2026-11-06T14:10:00-03:00' },
   ]
+  const as1415 = new Date('2026-11-06T17:15:00Z')   // 14:15 em São Paulo
 
-  it('o dia é o do Brasil, mesmo depois das 21h (quando em UTC já virou)', () => {
-    const tardeDaNoite = new Date('2026-11-07T01:30:00Z')   // 22:30 em São Paulo
-    expect(resultadosDeHoje(recentes, tardeDaNoite)).toHaveLength(2)
+  it('sucesso sai da tela depois de alguns minutos; erro fica o dia', () => {
+    // 1 tem 6min e fica; 3 tem 16min e sai (era o print de 06/11: os quatro
+    // verdes presos na tela mesmo depois do refresh). O erro das 9h fica.
+    expect(resultadosParaAvisar(recentes, as1415).map((r) => r.id)).toEqual([1, 2])
+  })
+
+  it('o dia do erro é o do Brasil, mesmo depois das 21h (quando em UTC já virou)', () => {
+    const tardeDaNoite = new Date('2026-11-07T01:45:00Z')   // 22:45 do dia 6 em São Paulo
+    expect(resultadosParaAvisar(recentes, tardeDaNoite).map((r) => r.id)).toEqual([2])
+    const diaSeguinte = new Date('2026-11-07T11:00:00Z')    // 08:00 do dia 7
+    expect(resultadosParaAvisar(recentes, diaSeguinte)).toEqual([])
+  })
+
+  it('dispensado some, seja sucesso ou erro', () => {
+    expect(resultadosParaAvisar(recentes, as1415, new Set([1, 2]))).toEqual([])
   })
 
   it('cancelado não é resultado', () => {
-    const meioDia = new Date('2026-11-06T15:00:00Z')
-    expect(resultadosDeHoje(recentes, meioDia).map((r) => r.status)).toEqual(['concluido', 'erro'])
+    expect(resultadosParaAvisar(recentes, as1415).some((r) => r.status === 'cancelado')).toBe(false)
   })
 })

@@ -68,7 +68,8 @@ from core.config import (BASE_DIR, CHANGELOG_PATH, CHAVES_EDITAVEIS_PAINEL,
                          validar_config_painel)
 from core.fechamento import (FechamentoRecusado, MODOS, MODO_AUTOMATICO, MODO_MANUAL,
                              cancelar_fechamento, pedir_fechamento,
-                             pedir_respostas_do_filho, visao_de_fechamento,
+                             pedir_respostas_do_filho, pedir_respostas_de_todos,
+                             visao_de_fechamento,
                              _candidato as _candidato_a_fechamento,
                              previa as previa_de_fechamento)
 from core.executor import (EXECUTOR_INTERVALO_S,
@@ -194,6 +195,7 @@ __all__ = [
     "cancelar_fechamento",
     "pedir_fechamento",
     "pedir_respostas_do_filho",
+    "pedir_respostas_de_todos",
     "previa_de_fechamento",
     "visao_de_fechamento",
     "fechamento_em_andamento",

@@ -96,6 +96,18 @@ def test_cancelar_so_enquanto_pendente(cliente, core):
     assert cliente.delete(f"/fechamentos/{novo}").status_code == 409
 
 
+def test_pedir_respostas_de_todos(cliente, core):
+    import core.fechamento as fe
+    assert cliente.post("/fechamentos/respostas").status_code == 409, "sem candidato"
+    _par(core)
+    assert cliente.post("/fechamentos/respostas",
+                        headers={"X-API-Key": "errado"}).status_code == 401
+    r = cliente.post("/fechamentos/respostas")
+    assert r.status_code == 202, r.text
+    assert (r.json()["pedidos"], r.json()["sem_ticket_id"]) == (1, [])
+    assert [l["chamado_filho"] for l in fe.leituras_pendentes()] == [FILHO]
+
+
 def test_pedir_respostas_do_filho(cliente, core):
     import core.fechamento as fe
     _par(core)

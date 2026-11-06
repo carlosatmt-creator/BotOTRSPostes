@@ -121,6 +121,10 @@ export const api = {
   previaFechamento: (pai) => pedir(`/fechamentos/${encodeURIComponent(pai)}/previa`),
   pedirRespostas: (pai) =>
     pedir(`/fechamentos/${encodeURIComponent(pai)}/respostas`, { method: 'POST' }),
+  // Todos de uma vez: o servidor grava os pedidos numa transação só, e o
+  // executor lê tudo com UM login (pedidos um a um podiam cair em ciclos
+  // diferentes, cada um uma sessão nova no OTRS).
+  pedirRespostasDeTodos: () => pedir('/fechamentos/respostas', { method: 'POST' }),
   aprovarFechamento: (corpo) => pedir('/fechamentos', comJson('POST', corpo)),
   cancelarFechamento: (id) => pedir(`/fechamentos/${id}`, { method: 'DELETE' }),
 
