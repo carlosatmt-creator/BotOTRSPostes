@@ -105,7 +105,11 @@ def classificar_estado_otrs(texto_estado):
     t = (texto_estado or "").strip().lower()
     if not t:
         return "Desconhecido"
-    encerrados = ("fechado", "closed", "mesclado", "merged", "removido", "removed", "cancelad")
+    # "agrupado" é como o Znuny em português traduz "merged": o chamado foi
+    # juntado a outro e não recebe mais nada. Faltou aqui até a v1.64.0, e o
+    # filho 2026110362000596 ficou "Aberto" no histórico de 03/11 a 06/11/2026.
+    encerrados = ("fechado", "closed", "mesclado", "agrupado", "merged", "removido",
+                  "removed", "cancelad")
     return "Fechado" if t.startswith(encerrados) else "Aberto"
 
 def salvar_chamado_historico(assunto, chamado_pai, chamado_filho):

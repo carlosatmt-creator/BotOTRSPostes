@@ -123,7 +123,7 @@ def com_chamados(core):
 # os testes abaixo poderem PROVAR que os casos que escolheram discriminam de
 # fato entre `startswith` e `in`. Se a tupla de produção mudar e esta ficar para
 # trás, são as próprias asserções-guarda que acusam.
-ENCERRADOS_NA_REGRA = ("fechado", "closed", "mesclado", "merged",
+ENCERRADOS_NA_REGRA = ("fechado", "closed", "mesclado", "agrupado", "merged",
                        "removido", "removed", "cancelad")
 
 
@@ -145,6 +145,9 @@ ENCERRADOS_REAIS = [
     "fechado com êxito",
     "fechado sem êxito",
     "mesclado",
+    # Tradução do "merged" na instalação da OnNet/Sempre: o filho
+    # 2026110362000596 foi agrupado em outro e ficou "Aberto" por três dias.
+    "agrupado",
     "removido",
     "cancelado",
     # A tupla traz "cancelad" truncado de propósito: o gênero acompanha o

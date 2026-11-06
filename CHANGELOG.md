@@ -5,6 +5,11 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.64.1] — 2026-11-06 — chamado "agrupado" conta como fechado
+
+### Corrigido
+- **Chamado agrupado (merged) aparecia como Aberto no Histórico.** A regra já tratava "merged" e "mesclado" como encerrados, mas o Znuny da OnNet/Sempre traduz "merged" como **"agrupado"**, que não estava na lista. O filho 2026110362000596 foi agrupado em outro chamado em 03/11 e ficou "Aberto" até 06/11, com o pai já fechado. Era o único caso entre os 267 registros. Ele se corrige na próxima consulta de status, sem mexer no banco à mão.
+
 ## [1.64.0] — 2026-11-06 — Fechamento: ler todos os filhos de uma vez, avisos que saem da tela
 
 ### Adicionado
