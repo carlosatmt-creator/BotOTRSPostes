@@ -6,7 +6,7 @@ import { chamadosSemAviso, discoSaudavel, executorSaudavel } from './saude-dados
 import { TIPOS_DA_ABA_NOTIFICACOES } from './tipos-servico.js'
 import { Aviso, Botao } from './ui.jsx'
 import {
-  Activity, AlertTriangle, Bell, Calendar, Cpu, FileText, HardDrive, History,
+  Activity, AlertTriangle, Bell, Calendar, ClipboardCheck, Cpu, FileText, HardDrive, History,
   ScrollText, Settings, ShieldCheck, User, Wrench,
 } from 'lucide-react'
 
@@ -17,6 +17,7 @@ const ABAS = [
   { id: 'notificacoes', rotulo: 'Notificações e Mutirões', icone: Bell },
   { id: 'agendados',    rotulo: 'Agendados',              icone: Calendar },
   { id: 'historico',    rotulo: 'Histórico',              icone: History },
+  { id: 'fechamento',   rotulo: 'Fechamento',             icone: ClipboardCheck },
   { id: 'config',       rotulo: 'Configurações',          icone: Settings },
   { id: 'changelog',    rotulo: 'Changelog',              icone: ScrollText },
 ]
@@ -46,6 +47,7 @@ import Login from './componentes/Login.jsx'
 import Formulario from './componentes/Formulario.jsx'
 import Agendados from './componentes/Agendados.jsx'
 import Historico from './componentes/Historico.jsx'
+import Fechamento from './componentes/Fechamento.jsx'
 import Configuracoes from './componentes/Configuracoes.jsx'
 import Changelog from './componentes/Changelog.jsx'
 
@@ -316,6 +318,7 @@ export default function App() {
           )}
           {aba === 'agendados' && <Agendados aoMudar={atualizarCabecalho} />}
           {aba === 'historico' && <Historico />}
+          {aba === 'fechamento' && <Fechamento />}
           {aba === 'config' && <Configuracoes sessao={sessao} />}
           {aba === 'changelog' && <Changelog />}
         </main>

@@ -18,7 +18,7 @@ import hmac
 import logging
 import os
 from datetime import date, datetime, timedelta
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import (Depends, FastAPI, File, HTTPException, Header, Query,
                      Response, UploadFile, status)
@@ -51,6 +51,9 @@ from core import (AG_ERRO, AG_EXECUTANDO, AG_PENDENTE, AnexoInvalido,
                   TIPO_NOTIFICACAO, TIPO_TROCA_POSTES,
                   WHATS_SEM_AVISO_JANELA_H,
                   consulta_de_status_em_andamento, progresso_da_consulta,
+                  FechamentoRecusado, cancelar_fechamento, fechamento_em_andamento,
+                  pedir_fechamento, pedir_respostas_do_filho, previa_de_fechamento,
+                  visao_de_fechamento, _candidato_a_fechamento,
                   login_recusado_ativo, verificacao_mais_recente,
                   validar_config_painel, validar_dados, validar_mapa_cidades,
                   validar_notificacoes,
@@ -521,6 +524,87 @@ def historico(limite: int = Query(200, ge=1, le=500),
     for r in registros:
         r["notificacoes"] = resumo.get((r.get("chamado_filho") or "").strip())
     return registros
+
+
+# ---------------------------------------------------------------- fechamento
+# A aba Fechamento (v1.63.0). Nenhuma destas rotas abre navegador: as de escrita
+# gravam um pedido que o EXECUTOR atende, como "Iniciar Automação" e "Atualizar
+# agora". Fechar chamado é escrita no OTRS, e escrita no OTRS só sai do executor.
+class PedidoFechamento(BaseModel):
+    # `extra="forbid"`: campo desconhecido vira 422, e não um 200 de um pedido
+    # descartado pela metade.
+    model_config = ConfigDict(extra="forbid")
+    chamado_pai: str = Field(min_length=1, max_length=40)
+    modo: Literal["automatico", "manual"]
+    assunto: Optional[str] = None
+    texto: Optional[str] = None
+
+
+@app.get("/fechamentos", tags=["fechamento"])
+def listar_fechamentos():
+    """Pais prontos para fechar, com o pedido ativo e as respostas lidas do filho."""
+    visao = visao_de_fechamento()
+    visao["em_andamento"] = fechamento_em_andamento()
+    return visao
+
+
+@app.get("/fechamentos/{chamado_pai}/previa", tags=["fechamento"])
+def previa_fechamento(chamado_pai: str):
+    """O assunto e o texto do modo automático, com a hora de AGORA.
+
+    É o que a tela mostra para aprovar. O pedido regera o texto no momento em
+    que chega — a hora gravada é a da aprovação, não a da abertura da prévia.
+    """
+    reg = _candidato_a_fechamento(chamado_pai)
+    if not reg:
+        raise HTTPException(status.HTTP_404_NOT_FOUND,
+                            "Este chamado não está pronto para fechar.")
+    return previa_de_fechamento(reg)
+
+
+@app.post("/fechamentos/{chamado_pai}/respostas", status_code=status.HTTP_202_ACCEPTED,
+          tags=["fechamento"], dependencies=[Depends(exigir_permissao_de_escrita)])
+def pedir_respostas(chamado_pai: str, quem: str = Depends(quem_agiu)):
+    """Pede ao executor que leia o que responderam no filho."""
+    try:
+        novo = pedir_respostas_do_filho(chamado_pai, quem)
+    except FechamentoRecusado as e:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(e))
+    logger.info(f"[api] leitura das respostas do filho de {chamado_pai} pedida por {quem}")
+    return {"ok": True, "pedido": novo}
+
+
+@app.post("/fechamentos", status_code=status.HTTP_202_ACCEPTED, tags=["fechamento"],
+          dependencies=[Depends(exigir_permissao_de_escrita)])
+def pedir_fechamento_do_pai(pedido: PedidoFechamento, quem: str = Depends(quem_agiu)):
+    """Aprova o fechamento do pai. O executor envia em seguida.
+
+    No modo automático assunto e texto NÃO são aceitos: quem os escreve é o
+    servidor, com a hora desta aprovação. Aceitar e ignorar deixaria a tela
+    achar que mandou um texto que nunca foi usado.
+    """
+    if pedido.modo == "automatico" and (pedido.assunto or pedido.texto):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "No modo automático o assunto e o texto são gerados pelo sistema.")
+    try:
+        fe_id = pedir_fechamento(pedido.chamado_pai, pedido.modo, quem,
+                                 assunto=pedido.assunto, texto=pedido.texto)
+    except FechamentoRecusado as e:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(e))
+    logger.info(f"[api] fechamento #{fe_id} do pai {pedido.chamado_pai} ({pedido.modo}) "
+                f"aprovado por {quem}")
+    return {"ok": True, "id": fe_id}
+
+
+@app.delete("/fechamentos/{fe_id}", tags=["fechamento"],
+            dependencies=[Depends(exigir_permissao_de_escrita)])
+def cancelar_pedido_de_fechamento(fe_id: int, quem: str = Depends(quem_agiu)):
+    """Só enquanto pendente: em execução o robô pode já ter clicado em Enviar."""
+    if not cancelar_fechamento(fe_id):
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "Só dá para cancelar um fechamento que ainda não começou.")
+    logger.info(f"[api] fechamento #{fe_id} cancelado por {quem}")
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------- escrita

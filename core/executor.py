@@ -15,6 +15,7 @@ from core.banco import (AG_ERRO, AG_EXECUTADO, AG_PENDENTE, _finalizar_agendamen
                         reivindicar_agendamento,
                         salvar_chamado_historico, verificacao_mais_recente,
                         destravar_execucoes_interrompidas)
+import core.fechamento as _fe
 from core.cidades import obter_regiao_cidade, recarregar_cidades_se_mudou
 from core.config import LOG_DIR, agora_br
 from core.robo import ChamadoJaExiste, OTRSRobot
@@ -686,6 +687,82 @@ def _ciclo_status(config, forcado=False):
         limpar_progresso_da_consulta()
         liberar_lock_automacao(quem=QUEM_STATUS)
 
+QUEM_FECHAMENTO = "fechamento"
+
+
+def fechamento_em_andamento():
+    """True enquanto o executor está lendo filhos ou fechando pais."""
+    dono = automacao_em_andamento()
+    return bool(dono and dono.get("quem") == QUEM_FECHAMENTO)
+
+
+def _ciclo_fechamento(config):
+    """Atende os pedidos da aba Fechamento. Devolve quantos itens tratou.
+
+    Roda com a fila de CRIAÇÃO vazia e cede a trava como a consulta de status:
+    ocupada, desiste e tenta no ciclo seguinte — os pedidos seguem `pendente`.
+    Só reivindica depois de ter a trava, para nada ficar em `executando` à toa.
+
+    Login recusado: os FECHAMENTOS viram erro com o motivo (o operador pede de
+    novo depois de resolver), e as LEITURAS também — repetir a cada ciclo de
+    15s abriria um Chromium atrás do outro sem resolver nada.
+    """
+    leituras = _fe.leituras_pendentes()
+    pedidos = _fe.fechamentos_pendentes()
+    if not leituras and not pedidos:
+        return 0
+
+    lock_obtido, dono = adquirir_lock_automacao(quem=QUEM_FECHAMENTO)
+    if not lock_obtido:
+        logger.info(f"[fechamento] trava ocupada ({(dono or {}).get('quem', '?')}); "
+                    f"fica para o próximo ciclo.")
+        return 0
+    try:
+        leituras = [l for l in leituras if _fe.reivindicar_leitura(l["chamado_filho"])]
+        pedidos = [p for p in pedidos if _fe.reivindicar_fechamento(p["id"])]
+        if not leituras and not pedidos:
+            return 0
+        _recarregar_config(config)
+        robot = OTRSRobot(config)
+        try:
+            resultado = robot.trabalhar_fechamento(leituras, pedidos)
+        except Exception as e:
+            # Falha ANTES de qualquer envio conhecida não há: o robô pode ter
+            # morrido depois de um Enviar. Erro com pedido de conferência.
+            logger.exception("[fechamento] o robô falhou")
+            resultado = {"leituras": {}, "fechamentos": {}}
+            robot.motivo_falha = robot.motivo_falha or f"{type(e).__name__}: {e}"
+
+        motivo_geral = getattr(robot, "motivo_falha", None) or "o robô não devolveu resultado"
+        for l in leituras:
+            res = resultado["leituras"].get(l["chamado_filho"])
+            if res and res[0] == "ok":
+                _fe.gravar_respostas(l["chamado_filho"], res[1])
+            else:
+                _fe.falhar_leitura(l["chamado_filho"], res[1] if res else motivo_geral)
+
+        for p in pedidos:
+            res = resultado["fechamentos"].get(p["id"])
+            if not res:
+                _fe.falhar_fechamento(p["id"], f"Não executado: {motivo_geral}. Confira no "
+                                                f"OTRS antes de pedir de novo.")
+                continue
+            if res.get("ok"):
+                _fe.concluir_fechamento(p["id"], res.get("estado"))
+                # O histórico passa a refletir o fechamento na hora, sem esperar
+                # a próxima consulta — é o que tira o pai da lista da aba.
+                atualizar_status_no_historico({p["chamado_pai"]: res.get("estado")})
+                logger.info(f"[fechamento] pai {p['chamado_pai']} fechado por pedido de "
+                            f"{p.get('pedido_por') or '?'}"
+                            f"{' (já estava fechado)' if res.get('ja_estava') else ''}.")
+            else:
+                _fe.falhar_fechamento(p["id"], res.get("erro") or "falhou", res.get("estado"))
+                logger.warning(f"[fechamento] pai {p['chamado_pai']}: {res.get('erro')}")
+        return len(leituras) + len(pedidos)
+    finally:
+        liberar_lock_automacao(quem=QUEM_FECHAMENTO)
+
+
 def _loop_executor(config, parar=None):
     """Laço principal. `parar` é um Event opcional para encerrar com ordem."""
     logger.info(f"Executor de agendamentos iniciado (ciclo de {EXECUTOR_INTERVALO_S}s).")
@@ -721,6 +798,12 @@ def _loop_executor(config, parar=None):
         # trava, e quem está na tela esperando um chamado não pode ficar atrás
         # de uma leitura de status.
         if not houve_trabalho:
+            # Antes da consulta de status: há um operador olhando para a aba
+            # Fechamento esperando, e a consulta automática pode esperar.
+            try:
+                _ciclo_fechamento(config)
+            except Exception:
+                logger.exception("[fechamento] erro no ciclo; seguindo.")
             try:
                 # Só CONSULTA se há pedido; quem o consome é o ciclo, depois de
                 # garantir a trava. Consumir aqui perderia o pedido sempre que
@@ -751,5 +834,6 @@ def rodar_executor(config, parar=None):
     chamado não pode depender de alguém ter aberto uma página.
     """
     destravar_execucoes_interrompidas()
+    _fe.destravar_fechamentos_interrompidos()
     _loop_executor(config, parar=parar)
 

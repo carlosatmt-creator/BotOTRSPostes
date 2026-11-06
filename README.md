@@ -7,7 +7,7 @@ O operador preenche um formulário simples (empresa, cidade, data, horário, loc
 ## Stack
 
 - **Python 3.11**
-- **React + Vite** — a interface, na porta 4500 (6 abas: Troca de Postes, Notificações e Mutirões, Agendados, Histórico, Configurações, Changelog)
+- **React + Vite** — a interface, na porta 4500 (7 abas: Troca de Postes, Notificações e Mutirões, Agendados, Histórico, Fechamento, Configurações, Changelog)
 - **FastAPI + uvicorn** — a API e o servidor que serve o front e faz proxy para ela
 - **Selenium + webdriver-manager** — automação do Chrome headless
 - **SQLite** — histórico de chamados abertos

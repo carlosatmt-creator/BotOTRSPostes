@@ -25,7 +25,8 @@ Desde a v1.19.0 a lógica vive em **`core/`**, um pacote que **não conhece inte
 | `core/robo.py` | `OTRSRobot` (Selenium) + mapas de fila/serviço + resolução do chromedriver |
 | `core/executor.py` | `executar_agendamento()` e o laço que dispara os agendamentos |
 | `core/tipos_servico.py` | vocabulário dos tipos de serviço (v1.45.0) |
-| `web/src/` | o front React: 6 abas (Troca de Postes, Notificações e Mutirões, Agendados, Histórico, Configurações, Changelog) |
+| `core/fechamento.py` | aba Fechamento: candidatos, pedidos de fechamento do pai e leitura das respostas do filho (v1.63.0) |
+| `web/src/` | o front React: 7 abas (Troca de Postes, Notificações e Mutirões, Agendados, Histórico, Fechamento, Configurações, Changelog) |
 
 Três pontos de entrada, todos sobre o mesmo núcleo:
 
@@ -184,6 +185,10 @@ O `pyflakes` sai com código 1 em **qualquer** aviso e **não interpreta `# noqa
 
 25. **Falha de login nunca é "verifique as credenciais" sem olhar a tela.** `_fazer_login()` levanta `FalhaDeLogin` (`tipo`: certificado, indisponivel, sessao, credencial, inesperada) e o robô guarda `motivo_falha`, que o executor grava em `ultimo_erro`. Em 04/11/2026 o certificado TLS do OTRS venceu e o texto genérico mandou conferir uma senha certa. `FalhaDeLogin` herda de `TimeoutException` de propósito, e **qualquer** falha de login adia a consulta de status — não só a credencial —, porque repetir certificado vencido a cada ciclo abriria um Chromium a cada ~30s. Os prints ficam em `logs/falhas/` (20 últimos) e a pasta está em `_CAMINHOS`.
 
+26. **Fechar o pai é a SEGUNDA escrita do robô no OTRS** (v1.63.0, aba Fechamento), e herda as regras da primeira. A API só grava o pedido em `fechamentos`; o executor reivindica por `UPDATE` condicional e um **índice único parcial** garante um pedido ativo por pai — não troque por `SELECT` antes do `INSERT`. Execução interrompida vira `erro` com "confira no OTRS", **nunca** `pendente`: o Enviar pode ter sido clicado. Antes de enviar, `_fechar_pai()` (1) não escreve se o pai já está fechado, (2) exige que o título da tela comece pelo NÚMERO esperado, (3) relê o formulário com `divergencias_do_formulario()` — a Causa raiz abre como "(PEM SE) Cancelado", então esquecer de selecionar fecha com causa errada calado — e (4) só dá sucesso se a busca reler o estado como fechado. Candidato = pai `Aberto` + filho `Fechado` por IGUALDADE + tipo troca de postes (vazio conta). A leitura das respostas do filho é só leitura e pode repetir à vontade; por isso ela, e só ela, volta para `pendente` depois de um reinício.
+
+27. **Tela de AÇÃO do OTRS não tem link de sair.** As telas abertas como popup (`AgentTicketClose` e afins) não têm o cabeçalho; `_fazer_logout()` volta ao `AgentDashboard` antes de procurar o link. Sem isso, toda execução que terminasse numa delas deixava uma sessão pendurada (convenção 13).
+
 ## Deploy (produção)
 
 **Produção é a VPS ARM (Oracle, São Paulo) desde o cutover de 11/10/2026**, em `/home/ubuntu/otrs-bot`, servindo `https://bototrs.mapfiber.com.br` por túnel Cloudflare. O **ZimaOS** (`10.10.10.10`, `/DATA/AppData/otrs-bot/`) continua instalado e com o banco intacto **de propósito**: é o caminho de rollback. Os containers lá estão parados. A migração inteira, com o que foi medido e o que não foi, está em `docs/migracao-vps.md`.
@@ -238,7 +243,7 @@ O que o script faz, e é o mesmo runbook que era remontado à mão:
 5. Enviar por SFTP para `/tmp/<staging>` (como usuário comum) e instalar de lá — com **um** `sudo sh <script>` no ZimaOS, direto na VPS, onde os arquivos já são do usuário que entrou. O compose é o único arquivo que troca de nome no caminho (`docker-compose.vps.yml` → `docker-compose.yml`), por isso sai do lote genérico e vai com md5 próprio: o loop de conferência compara caminhos iguais e não alcançaria um arquivo renomeado, e instalar o compose do host errado troca rede, portas e **quem executa**. O `web/dist` inteiro vai junto quando o front mudar; o `CHANGELOG.md` também, que é o que a aba Changelog lê.
 6. `docker restart otrs_web otrs_api` — e `otrs_executor` só com a fila vazia (`GET /api/execucoes`), senão o restart mata um Selenium em voo.
 7. **Abrir a página** (não só `curl`) — ver convenção 15: o 200 sozinho não prova que a API respondeu nem que o executor subiu.
-8. Verificar: **contagem do histórico igual à do passo 2**, as 6 abas sem exceção (nomeadas no fim do `deploy.sh`), versão em `/api/openapi.json`, logs sem `traceback`/`ModuleNotFound`/`no space`.
+8. Verificar: **contagem do histórico igual à do passo 2**, as 7 abas sem exceção (nomeadas no fim do `deploy.sh`), versão em `/api/openapi.json`, logs sem `traceback`/`ModuleNotFound`/`no space`.
 
 O passo 7 é o único que o script **não** faz por você — ele imprime o lembrete com a URL. Abrir a página continua sendo obrigatório: o 200 não prova que a tela renderiza.
 

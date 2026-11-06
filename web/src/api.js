@@ -114,6 +114,16 @@ export const api = {
   // Não executa nada: grava um pedido que o executor atende no ciclo seguinte.
   atualizarStatus: () => pedir('/status/atualizar', { method: 'POST' }),
 
+  // --- fechamento do pai (v1.63.0) ---
+  // Nenhuma destas abre navegador: as de escrita gravam um pedido que o
+  // executor atende, e a tela acompanha por `fechamentos()`.
+  fechamentos: () => pedir('/fechamentos'),
+  previaFechamento: (pai) => pedir(`/fechamentos/${encodeURIComponent(pai)}/previa`),
+  pedirRespostas: (pai) =>
+    pedir(`/fechamentos/${encodeURIComponent(pai)}/respostas`, { method: 'POST' }),
+  aprovarFechamento: (corpo) => pedir('/fechamentos', comJson('POST', corpo)),
+  cancelarFechamento: (id) => pedir(`/fechamentos/${id}`, { method: 'DELETE' }),
+
   async enviarAnexo(arquivo) {
     const dados = new FormData()
     dados.append('arquivo', arquivo)

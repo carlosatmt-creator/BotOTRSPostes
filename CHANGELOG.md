@@ -5,6 +5,23 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.63.0] — 2026-11-06 — aba Fechamento: fechar o pai depois que o filho fechou
+
+### Adicionado
+- **Nova aba Fechamento.** Lista os chamados de **Troca de Postes** com o pai ainda aberto e o filho já fechado. Em cada um dá para ver o que responderam no filho e fechar o pai sem sair do sistema. Notificações e mutirões ficam de fora por enquanto, porque a causa raiz deles não é a mesma.
+- **Ver resposta do filho, sob demanda.** O botão pede ao robô que leia os artigos do filho no OTRS (somente leitura). Leva cerca de meio minuto, a tela acompanha sozinha, e o resultado fica guardado para a próxima vez.
+- **Fechar o pai, automático ou manual — sempre com aprovação.** O robô escolhe *Próximo estado* "fechado com êxito" e *Causa raiz* "(PEM) Troca de Poste", põe no assunto `Fechamento <assunto do pai>` e envia. No automático o texto é o padrão da equipe, com a data e a hora **da aprovação**; no manual, assunto e texto são editáveis. Quem executa é o executor, como em todo o resto: a tela só grava o pedido.
+- **Barreiras antes do Enviar**, porque esta é a segunda escrita do robô no OTRS e não tem desfazer pela tela:
+  - se o pai já estiver fechado (alguém fechou à mão), nada é enviado;
+  - o título da tela de Fechar precisa começar pelo número esperado: um `TicketID` trocado fecharia o chamado de outra pessoa;
+  - o formulário é **relido** antes do Enviar. A causa raiz importa em especial: a tela abre com "(PEM SE) Cancelado" já selecionado, e um clique que não pegasse fecharia o pai com a causa errada, sem aviso;
+  - depois do Enviar, o estado é relido pela busca, e só "fechado" conta como sucesso;
+  - um pedido ativo por pai, garantido por índice único no banco;
+  - fechamento interrompido por reinício do executor vira **erro com "confira no OTRS"**, nunca repetição automática.
+
+### Corrigido
+- **Sessão do OTRS pendurada quando a execução termina numa tela de ação.** As telas de ação (como a de Fechar) são popups sem o link de sair. O logout agora volta ao painel antes de procurar o link, em vez de desistir e deixar a sessão expirar sozinha. Isso importa porque o Znuny limita sessões simultâneas por usuário.
+
 ## [1.62.0] — 2026-11-06 — filho aberto dispensa a consulta do pai
 
 ### Alterado

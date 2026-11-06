@@ -61,6 +61,7 @@ class ChamadoJaExiste(Exception):
                          % ", ".join(self.numeros))
 
 from core.arquivos import eh_imagem
+from core.banco import classificar_estado_otrs as _banco_classificar
 from core.config import LOG_DIR, agora_br
 from core.tipos_servico import (TIPO_MUTIRAO, TIPO_NOTIFICACAO,
                                 TIPO_TROCA_POSTES, normalizar_tipo)
@@ -499,6 +500,87 @@ else { sel.dispatchEvent(new Event('change', {bubbles: true})); }
 return {ok: true, texto: (op.text || '').trim(), valor: op.value,
         regra: regra, ambiguas: ambiguas};
 """
+
+# --- FECHAMENTO DO PAI (v1.63.0) ---
+# Lê os artigos da tela do chamado aberta com `ZoomExpand=1`. Estrutura medida
+# no OTRS real em 06/11/2026: cada artigo é um `<a name="Article<id>">` seguido
+# do widget, com número/remetente/data no `h2` e o corpo num iframe próprio
+# (`Iframe<id>`) — o texto do corpo é lido entrando no iframe, no Python.
+_JS_LER_ARTIGOS_DO_ZOOM = r"""
+const out = [];
+document.querySelectorAll('#ArticleItems a[name^="Article"]').forEach(a => {
+  const w = a.nextElementSibling;
+  if (!w) return;
+  const h2 = w.querySelector('.Header h2');
+  const titulo = h2 ? (h2.innerText || '').trim() : '';
+  const remetente = h2 ? h2.querySelector('span:not(.Hidden):not([title])') : null;
+  const criado = h2 ? h2.querySelector('span[title]') : null;
+  let assunto = '';
+  w.querySelectorAll('.ArticleMailHeader .field-wrapper').forEach(f => {
+    const l = f.querySelector('label');
+    if (l && /assunto|subject/i.test(l.innerText || '')) {
+      assunto = ((f.querySelector('.Field') || {}).innerText || '').trim();
+    }
+  });
+  const ifr = w.querySelector('iframe[id^="Iframe"]');
+  const corpo = ifr ? null : (w.querySelector('.ArticleBody') || w.querySelector('.article-inner-content'));
+  out.push({
+    numero: (titulo.match(/^#(\d+)/) || [])[1] || '',
+    remetente: remetente ? (remetente.innerText || '').trim() : '',
+    criado: criado ? (criado.innerText || '').trim() : '',
+    assunto: assunto,
+    iframe: ifr ? ifr.id : null,
+    texto: corpo ? (corpo.innerText || '').trim() : ''
+  });
+});
+return out;
+"""
+
+_JS_LER_FORMULARIO_DE_FECHAR = r"""
+const txt = s => { const e = document.querySelector(s);
+  return e && e.options ? ((e.options[e.selectedIndex] || {}).text || '').trim() : null; };
+let texto = null;
+if (window.CKEDITOR && CKEDITOR.instances && CKEDITOR.instances.RichText) {
+  texto = CKEDITOR.instances.RichText.getData();
+} else {
+  const t = document.querySelector('#RichText'); texto = t ? t.value : null;
+}
+const assunto = document.querySelector('#Subject');
+return {estado: txt('#NewStateID'), causa: txt('#DynamicField_CausaRaiz'),
+        assunto: assunto ? assunto.value : null, texto: texto};
+"""
+
+
+def _texto_do_html(html_texto):
+    """HTML do editor → texto plano, para comparar com o que se quis escrever."""
+    from html import unescape
+    sem_tags = re.sub(r"<br\s*/?>|</p>|</div>", "\n", html_texto or "", flags=re.I)
+    return unescape(re.sub(r"<[^>]+>", "", sem_tags))
+
+
+def divergencias_do_formulario(lido, esperado):
+    """O que no formulário de Fechar NÃO está como deveria. Lista vazia = pode enviar.
+
+    É a última barreira antes de uma escrita no OTRS que não se desfaz. A Causa
+    raiz é o motivo de ela existir: o formulário abre com "(PEM SE) Cancelado"
+    e um `change` que não pegou fecharia o pai com a causa errada, calado.
+    Função pura para o teste não precisar de navegador.
+    """
+    lido = lido or {}
+    problemas = []
+    for campo, rotulo in (("estado", "Próximo estado"), ("causa", "Causa raiz"),
+                          ("assunto", "Assunto")):
+        if (lido.get(campo) or "").strip() != (esperado.get(campo) or "").strip():
+            problemas.append(f"{rotulo}: está {lido.get(campo)!r}, deveria ser "
+                             f"{esperado.get(campo)!r}")
+    escrito = re.sub(r"\s+", " ", _texto_do_html(lido.get("texto")))
+    for linha in (esperado.get("texto") or "").splitlines():
+        alvo = re.sub(r"\s+", " ", linha).strip()
+        if alvo and alvo not in escrito:
+            problemas.append(f"Texto: falta a linha {alvo[:80]!r}")
+            break
+    return problemas
+
 
 class OTRSRobot:
     def __init__(self, config_manager, status_callback=None):
@@ -1337,6 +1419,185 @@ class OTRSRobot:
                 except Exception:
                     pass
             self._encerrar_navegador()
+
+    # ------------------------------------------------------------ fechamento
+    def trabalhar_fechamento(self, leituras, fechamentos):
+        """Uma sessão do OTRS para ler respostas de filhos e fechar pais.
+
+        `leituras` = [{"chamado_filho", "ticket_id_filho"}];
+        `fechamentos` = [{"id", "chamado_pai", "ticket_id_pai", "assunto", "texto"}].
+
+        Devolve {"leituras": {filho: ("ok", artigos) | ("erro", motivo)},
+                 "fechamentos": {id: {"ok", "estado", "erro", "ja_estava"}}}.
+        Login recusado deixa os dois mapas VAZIOS e `self.motivo_falha`
+        preenchido: quem chama decide o que fazer com cada pedido.
+
+        Um item que falha não derruba os outros — mas cada fechamento só é
+        enviado depois de passar por `divergencias_do_formulario()`.
+        """
+        from core.fechamento import CAUSA_RAIZ_TROCA_DE_POSTE, ESTADO_FECHAMENTO
+
+        saida = {"leituras": {}, "fechamentos": {}}
+        self.login_recusado = False
+        self.motivo_falha = None
+        self.tipo_falha = None
+        if not leituras and not fechamentos:
+            return saida
+
+        timeout_login = _config_int(self, "TIMEOUT_LOGIN", 15)
+        timeout_navegacao = _config_int(self, "TIMEOUT_NAVEGACAO", 10)
+        url_sistema = self.config.get("URL_SISTEMA", "https://atende.sempre.net.br/")
+        headless = str(self.config.get("MODO_HEADLESS", "True")).strip().lower() in ("true", "1", "yes", "sim")
+
+        self.driver = None
+        http = None
+        try:
+            self.driver = self._criar_driver(headless)
+            try:
+                base = self._fazer_login(WebDriverWait(self.driver, timeout_login), url_sistema,
+                                         self.config.get("USUARIO", ""), self.config.get("SENHA", ""))
+            except TimeoutException as e:
+                self.motivo_falha = getattr(e, "motivo", None) or \
+                    "Login recusado pelo OTRS: confira USUARIO e SENHA nas Configurações."
+                self.tipo_falha = getattr(e, "tipo", "credencial")
+                self.login_recusado = True
+                self._registrar_diagnostico_da_falha(self.motivo_falha)
+                return saida
+
+            for item in leituras or []:
+                filho = item["chamado_filho"]
+                try:
+                    saida["leituras"][filho] = ("ok", self._ler_artigos_do_chamado(
+                        base, item["ticket_id_filho"], timeout_navegacao))
+                except Exception as e:
+                    logger.warning(f"⚠️ Não consegui ler as respostas do filho {filho}: {e}")
+                    saida["leituras"][filho] = ("erro", f"{type(e).__name__}: {e}"[:300])
+                finally:
+                    try:
+                        self.driver.switch_to.default_content()
+                    except Exception:
+                        pass
+
+            if fechamentos:
+                http = self._sessao_http_do_navegador()
+            esperado_base = {"estado": ESTADO_FECHAMENTO, "causa": CAUSA_RAIZ_TROCA_DE_POSTE}
+            for f in fechamentos or []:
+                try:
+                    saida["fechamentos"][f["id"]] = self._fechar_pai(
+                        base, http, f, {**esperado_base, "assunto": f["assunto"],
+                                        "texto": f["texto"]}, timeout_navegacao)
+                except Exception as e:
+                    logger.error(f"❌ Fechamento do pai {f.get('chamado_pai')} falhou: {e}",
+                                 exc_info=True)
+                    saida["fechamentos"][f["id"]] = {
+                        "ok": False, "estado": None, "ja_estava": False,
+                        "erro": f"{type(e).__name__}: {e}"[:500]}
+            return saida
+        finally:
+            if http is not None:
+                try:
+                    http.close()
+                except Exception:
+                    pass
+            self._encerrar_navegador()
+
+    def _ler_artigos_do_chamado(self, base, ticket_id, timeout_navegacao):
+        """Os artigos do chamado, do mais novo para o mais antigo. SOMENTE LEITURA."""
+        self.driver.get(f"{base}?Action=AgentTicketZoom;TicketID={ticket_id};ZoomExpand=1")
+        WebDriverWait(self.driver, max(timeout_navegacao, 15)).until(
+            EC.presence_of_element_located((By.CSS_SELECTOR, "#ArticleItems")))
+        artigos = self.driver.execute_script(_JS_LER_ARTIGOS_DO_ZOOM) or []
+        for art in artigos:
+            if not art.get("iframe"):
+                continue
+            try:
+                self.driver.switch_to.frame(self.driver.find_element(By.ID, art["iframe"]))
+                fim = time.monotonic() + 8
+                texto = ""
+                while time.monotonic() < fim:
+                    texto = self.driver.execute_script(
+                        "return document.body ? (document.body.innerText || '') : ''") or ""
+                    if texto.strip():
+                        break
+                    time.sleep(0.4)
+                art["texto"] = texto.strip()
+            finally:
+                self.driver.switch_to.default_content()
+        for art in artigos:
+            art.pop("iframe", None)
+        return list(reversed(artigos))
+
+    def _fechar_pai(self, base, http, pedido, esperado, timeout_navegacao):
+        """Fecha UM pai pela tela AgentTicketClose. A única escrita deste fluxo.
+
+        Ordem das barreiras, da mais barata para a mais cara:
+        1. o estado atual pela busca — se já fechou (alguém fechou à mão), NÃO
+           escreve nada: um segundo artigo de fechamento é ruído no chamado;
+        2. o título da tela tem de começar pelo NÚMERO esperado — o `TicketID`
+           vem do banco, e um ID trocado fecharia o chamado de outra pessoa;
+        3. `divergencias_do_formulario()` relê tudo antes do Enviar;
+        4. depois do Enviar, o estado é RELIDO pela busca: só "fechado" conta
+           como sucesso. "Cliquei e não deu erro" não é prova.
+        """
+        numero = pedido["chamado_pai"]
+        antes = self._buscar_estado_por_csv(http, base, numero) if http else None
+        if antes and _banco_classificar(antes) == "Fechado":
+            self.log_status(f"ℹ️ O pai {numero} já estava fechado ({antes}); nada enviado.")
+            return {"ok": True, "estado": antes, "ja_estava": True, "erro": None}
+
+        wait = WebDriverWait(self.driver, max(timeout_navegacao, 20))
+        self.driver.get(f"{base}?Action=AgentTicketClose;TicketID={pedido['ticket_id_pai']}")
+        wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, "#NewStateID")))
+        titulo = (self.driver.title or "").strip()
+        if not titulo.startswith(numero):
+            raise RuntimeError(
+                f"A tela de Fechar abriu outro chamado (título {titulo[:80]!r}, esperado "
+                f"{numero}). Nada foi enviado.")
+
+        self.selecionar_item("PRÓXIMO ESTADO", "#NewStateID", esperado["estado"], wait_obj=wait)
+        self.esperar_ajax()
+        self.selecionar_item("CAUSA RAIZ", "#DynamicField_CausaRaiz", esperado["causa"], wait_obj=wait)
+        self.esperar_ajax()
+
+        campo = wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, "#Subject")))
+        campo.clear()
+        campo.send_keys(esperado["assunto"])
+        # O editor carrega depois do formulário; escrever antes disso perde o texto.
+        WebDriverWait(self.driver, max(timeout_navegacao, 15)).until(lambda d: d.execute_script(
+            "return !!(window.CKEDITOR && CKEDITOR.instances && CKEDITOR.instances.RichText"
+            " && CKEDITOR.instances.RichText.status === 'ready')"))
+        self.driver.execute_script("CKEDITOR.instances.RichText.setData(arguments[0]);",
+                                   _texto_para_html(esperado["texto"]))
+        time.sleep(0.5)
+
+        problemas = divergencias_do_formulario(
+            self.driver.execute_script(_JS_LER_FORMULARIO_DE_FECHAR), esperado)
+        if problemas:
+            raise RuntimeError("Formulário não ficou como deveria; nada foi enviado. "
+                               + "; ".join(problemas))
+
+        self.log_status(f"🚀 Enviando o fechamento do pai {numero}...")
+        self.driver.find_element(By.CSS_SELECTOR, "#submitRichText").click()
+        try:
+            WebDriverWait(self.driver, 30).until(
+                lambda d: "AgentTicketClose" not in (d.current_url or "")
+                or not d.find_elements(By.CSS_SELECTOR, "#submitRichText"))
+        except TimeoutException:
+            erros = self.driver.execute_script(
+                "return [...document.querySelectorAll('.ServerError, .Error, .MessageBox.Error')]"
+                ".map(e => (e.getAttribute('title') || e.innerText || '').trim()).filter(Boolean)"
+                ".slice(0, 5)") or []
+            raise RuntimeError("O OTRS não aceitou o fechamento (o formulário continuou na "
+                               f"tela). {'; '.join(erros) or 'Sem mensagem de erro visível.'}")
+        self.esperar_ajax()
+
+        depois = self._buscar_estado_por_csv(http, base, numero) if http else None
+        if depois and _banco_classificar(depois) == "Fechado":
+            self.log_status(f"✅ Pai {numero} fechado ({depois}).")
+            return {"ok": True, "estado": depois, "ja_estava": False, "erro": None}
+        return {"ok": False, "estado": depois, "ja_estava": False,
+                "erro": f"Enviado, mas o OTRS mostra o pai como {depois!r}. Confira no OTRS "
+                        f"ANTES de pedir de novo — repetir pode pôr um segundo artigo."}
 
     def _encerrar_navegador(self):
         """Logout best-effort e `quit()` do Chrome. Sempre os dois, nesta ordem.
