@@ -54,6 +54,9 @@ from core import (AG_ERRO, AG_EXECUTANDO, AG_PENDENTE, AnexoInvalido,
                   FechamentoRecusado, cancelar_fechamento, fechamento_em_andamento,
                   pedir_fechamento, pedir_respostas_do_filho, previa_de_fechamento,
                   pedir_respostas_de_todos,
+                  AlteracaoRecusada, listar_pedidos_de_alteracao, pedir_alteracao,
+                  aprovar_pedido_de_alteracao, recusar_pedido_de_alteracao,
+                  PAPEL_OPERADOR,
                   visao_de_fechamento, _candidato_a_fechamento,
                   login_recusado_ativo, verificacao_mais_recente,
                   validar_config_painel, validar_dados, validar_mapa_cidades,
@@ -253,6 +256,32 @@ def quem_agiu(x_usuario_sessao: Optional[str] = Header(default=None)) -> str:
     """
     limpo = "".join(c for c in (x_usuario_sessao or "") if c.isprintable()).strip()[:64]
     return limpo or "?"
+
+
+def papel_de_quem_agiu(x_usuario_papel: Optional[str] = Header(default=None)) -> Optional[str]:
+    """O papel de quem está agindo, como o PROXY o escreveu — ou None.
+
+    Mesma origem do `X-Usuario-Sessao`: o proxy o escreve depois do portão, a
+    partir do banco, e o navegador não consegue mandá-lo (o proxy só repassa
+    `content-type` e `accept`). None é um cliente de MÁQUINA, que fala com a
+    API direto pelo `X-API-Key` — e quem tem o token já pode tudo, então não
+    há restrição a aplicar. O portão de verdade é o proxy (lista fechada de
+    rotas do operador); o que se checa aqui é a segunda camada.
+    """
+    return (x_usuario_papel or "").strip() or None
+
+
+def _recusar_operador(papel, mensagem):
+    if papel == PAPEL_OPERADOR:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, mensagem)
+
+
+def _so_troca_de_postes_para_operador(papel, tipo):
+    # Desde a v1.65.0 o usuário comum só vê a aba Troca de Postes: notificação
+    # e mutirão são de admin. Esconder a aba não fecha o `curl`.
+    if papel == PAPEL_OPERADOR and (tipo or TIPO_TROCA_POSTES) != TIPO_TROCA_POSTES:
+        raise HTTPException(status.HTTP_403_FORBIDDEN,
+                            "Usuário comum só abre chamado de Troca de Postes.")
 
 
 def _autor(quem):
@@ -624,13 +653,15 @@ def cancelar_pedido_de_fechamento(fe_id: int, quem: str = Depends(quem_agiu)):
 @app.post("/agendamentos", response_model=RespostaAgendamento,
           status_code=status.HTTP_201_CREATED, tags=["agendamentos"],
           dependencies=[Depends(exigir_permissao_de_escrita)])
-def agendar(novo: NovoAgendamento, quem: str = Depends(quem_agiu)):
+def agendar(novo: NovoAgendamento, quem: str = Depends(quem_agiu),
+            papel: Optional[str] = Depends(papel_de_quem_agiu)):
     """Cria um agendamento. Sem `executar_em`, sugere D-1 da obra.
 
     Não abre chamado na hora: quem dispara é o executor, quando chegar a data.
     Criar imediatamente levaria ~70s de Selenium (medido) e não cabe numa
     requisição HTTP — por isso não existe rota para isso.
     """
+    _so_troca_de_postes_para_operador(papel, novo.tipo_servico)
     regiao = obter_regiao_cidade(novo.empresa, novo.cidade)
     dados = {
         "empresa": novo.empresa, "cidade": novo.cidade, "regiao": regiao,
@@ -681,11 +712,15 @@ class RemarcarAgendamento(BaseModel):
 
 @app.put("/agendamentos/{ag_id}", response_model=RespostaAgendamento,
          tags=["agendamentos"], dependencies=[Depends(exigir_permissao_de_escrita)])
-def remarcar(ag_id: int, novo: RemarcarAgendamento, quem: str = Depends(quem_agiu)):
+def remarcar(ag_id: int, novo: RemarcarAgendamento, quem: str = Depends(quem_agiu),
+             papel: Optional[str] = Depends(papel_de_quem_agiu)):
     """Muda a data/hora de um agendamento que ainda não começou.
 
     Uma das três ações da tela de agendados, junto com cancelar e antecipar.
+    Usuário comum não remarca direto: pede, e um admin aprova (v1.65.0).
     """
+    _recusar_operador(papel, "Usuário comum não remarca direto: peça a remarcação, "
+                             "e um admin aprova.")
     ag = obter_agendamento(ag_id)
     if not ag:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Agendamento {ag_id} não existe.")
@@ -715,7 +750,10 @@ def remarcar(ag_id: int, novo: RemarcarAgendamento, quem: str = Depends(quem_agi
 
 @app.delete("/agendamentos/{ag_id}", tags=["agendamentos"],
             dependencies=[Depends(exigir_permissao_de_escrita)])
-def cancelar(ag_id: int, quem: str = Depends(quem_agiu)):
+def cancelar(ag_id: int, quem: str = Depends(quem_agiu),
+             papel: Optional[str] = Depends(papel_de_quem_agiu)):
+    _recusar_operador(papel, "Usuário comum não cancela direto: peça o cancelamento, "
+                             "e um admin aprova.")
     ag = obter_agendamento(ag_id)
     if not ag:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Agendamento {ag_id} não existe.")
@@ -733,6 +771,68 @@ def cancelar(ag_id: int, quem: str = Depends(quem_agiu)):
         )
     logger.info(f"[api] agendamento #{ag_id} cancelado por {quem}")
     return {"id": ag_id, "status": "cancelado"}
+
+
+# ---------------------------------------------------------------- pedidos de alteração
+# Usuário comum remarca e cancela por PEDIDO; um admin aprova ou recusa (v1.65.0).
+# Enquanto espera, vale o agendamento original — ver `core/pedidos_alteracao.py`.
+class PedidoAlteracao(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    tipo: Literal["remarcar", "cancelar"]
+    executar_em: Optional[datetime] = None
+
+
+class RecusaAlteracao(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    motivo: Optional[str] = Field(default=None, max_length=300)
+
+
+def _http_de(e: AlteracaoRecusada):
+    return HTTPException(e.codigo, str(e))
+
+
+@app.post("/agendamentos/{ag_id}/pedidos", status_code=status.HTTP_202_ACCEPTED,
+          tags=["agendamentos"], dependencies=[Depends(exigir_permissao_de_escrita)])
+def pedir_alteracao_de_agendamento(ag_id: int, pedido: PedidoAlteracao,
+                                   quem: str = Depends(quem_agiu)):
+    """Registra o pedido de remarcar ou cancelar. NÃO muda o agendamento."""
+    try:
+        pid = pedir_alteracao(ag_id, pedido.tipo, _autor(quem), executar_em=pedido.executar_em)
+    except AlteracaoRecusada as e:
+        raise _http_de(e)
+    return {"ok": True, "id": pid}
+
+
+@app.get("/pedidos-de-alteracao", tags=["agendamentos"])
+def listar_pedidos_alteracao():
+    """Pendentes (o que o admin tem para decidir) e os decididos mais recentes."""
+    return listar_pedidos_de_alteracao()
+
+
+@app.post("/pedidos-de-alteracao/{pedido_id}/aprovar", tags=["agendamentos"],
+          dependencies=[Depends(exigir_permissao_de_escrita)])
+def aprovar_pedido(pedido_id: int, quem: str = Depends(quem_agiu),
+                   papel: Optional[str] = Depends(papel_de_quem_agiu)):
+    _recusar_operador(papel, "Só um administrador aprova pedidos.")
+    try:
+        final = aprovar_pedido_de_alteracao(pedido_id, _autor(quem))
+    except AlteracaoRecusada as e:
+        raise _http_de(e)
+    return {"ok": True, "status": final}
+
+
+@app.post("/pedidos-de-alteracao/{pedido_id}/recusar", tags=["agendamentos"],
+          dependencies=[Depends(exigir_permissao_de_escrita)])
+def recusar_pedido(pedido_id: int, recusa: Optional[RecusaAlteracao] = None,
+                   quem: str = Depends(quem_agiu),
+                   papel: Optional[str] = Depends(papel_de_quem_agiu)):
+    _recusar_operador(papel, "Só um administrador recusa pedidos.")
+    try:
+        recusar_pedido_de_alteracao(pedido_id, _autor(quem),
+                                    recusa.motivo if recusa else None)
+    except AlteracaoRecusada as e:
+        raise _http_de(e)
+    return {"ok": True, "status": "recusado"}
 
 
 # ---------------------------------------------------------------- execuções
@@ -810,13 +910,15 @@ def _estado(ag: dict) -> EstadoExecucao:
 @app.post("/execucoes", response_model=EstadoExecucao,
           status_code=status.HTTP_202_ACCEPTED, tags=["execuções"],
           dependencies=[Depends(exigir_permissao_de_escrita)])
-def iniciar_execucao(nova: NovaExecucao, quem: str = Depends(quem_agiu)):
+def iniciar_execucao(nova: NovaExecucao, quem: str = Depends(quem_agiu),
+                     papel: Optional[str] = Depends(papel_de_quem_agiu)):
     """Enfileira a criação de um chamado e devolve o id para acompanhar.
 
     **202, não 201**: o chamado ainda não existe. A resposta diz que o pedido
     foi aceito e entrou na fila — o robô leva ~70s (medido) e não caberia numa
     requisição HTTP. Acompanhe por `GET /execucoes/{id}`.
     """
+    _so_troca_de_postes_para_operador(papel, nova.tipo_servico)
     regiao = obter_regiao_cidade(nova.empresa, nova.cidade)
     dados = {
         "empresa": nova.empresa, "cidade": nova.cidade, "regiao": regiao,

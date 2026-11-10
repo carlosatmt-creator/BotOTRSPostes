@@ -27,6 +27,7 @@ segredos têm ciclos de vida diferentes de propósito.
 """
 import logging
 import os
+import re
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request, Response, status
@@ -78,8 +79,9 @@ class CaminhoInvalido(ValueError):
     """Caminho que não se consegue normalizar com segurança. Vira 400."""
 
 # Rotas que exigem ADMINISTRADOR. É a tradução literal do pedido: o usuário
-# normal não alcança os Parâmetros do .env — onde mora a senha do OTRS. Cidades
-# e Notificações seguem liberadas para todo mundo que entrou.
+# normal não alcança os Parâmetros do .env — onde mora a senha do OTRS. Desde a
+# v1.65.0 isto é só a mensagem mais clara para as raízes mais sensíveis: quem
+# decide o que o usuário comum alcança é a lista fechada `ROTAS_DO_OPERADOR`.
 #
 # `reconhecimentos` entra aqui porque tirar um chamado do alerta de "criado sem
 # avisar ninguém" é decisão de quem responde pelo sistema: o alarme existe para
@@ -89,6 +91,44 @@ class CaminhoInvalido(ValueError):
 # PRIMEIRO segmento, e reaproveitar aquela raiz trancaria a aba inteira, hoje
 # liberada para todo mundo que entrou.
 PREFIXOS_ADMIN = ("config", "reconhecimentos")
+
+# O QUE O USUÁRIO COMUM ALCANÇA (v1.65.0): as abas Troca de Postes, Agendados e
+# Histórico, e nada mais. É uma lista FECHADA de (método, caminho) de propósito:
+# rota nova da API nasce proibida para ele, em vez de nascer aberta esperando
+# alguém lembrar de bloquear — o mesmo defeito que deixou a API exposta até a
+# v1.41.3. Esconder abas no React é cortesia; quem recusa é este portão.
+#
+# O que fica de fora, e por quê:
+#   - PUT/DELETE em `agendamentos/{id}`: ele não remarca nem cancela direto,
+#     PEDE (`agendamentos/{id}/pedidos`), e um admin aprova;
+#   - aprovar/recusar pedido: só admin;
+#   - `fechamentos`, `notificacoes`, `cidades/{empresa}`, `changelog`: abas de
+#     admin. `notificacoes/enviadas` traz telefone, e a aba Histórico já trata
+#     a recusa como "não disponível".
+_ID = r"\d+"
+ROTAS_DO_OPERADOR = (
+    ("GET", "cidades"),
+    ("GET", "horario/leitura"),
+    ("POST", "anexos"),
+    ("POST", "execucoes"),
+    ("GET", "execucoes"),
+    ("GET", rf"execucoes/{_ID}"),
+    ("GET", "agendamentos"),
+    ("POST", "agendamentos"),
+    ("GET", rf"agendamentos/{_ID}"),
+    ("POST", rf"agendamentos/{_ID}/executar"),
+    ("POST", rf"agendamentos/{_ID}/reabrir"),
+    ("POST", rf"agendamentos/{_ID}/pedidos"),
+    ("GET", "pedidos-de-alteracao"),
+    ("GET", "status"),
+    ("POST", "status/atualizar"),
+    ("GET", "historico"),
+)
+
+
+def operador_alcanca(metodo, caminho):
+    """O caminho JÁ NORMALIZADO casa inteiro com alguma rota da lista?"""
+    return any(m == metodo and re.fullmatch(p, caminho) for m, p in ROTAS_DO_OPERADOR)
 
 
 def normalizar_caminho(caminho):
@@ -300,6 +340,12 @@ async def proxy(caminho: str, request: Request):
                 status.HTTP_403_FORBIDDEN,
                 "Só um administrador pode alterar os parâmetros do sistema.",
             )
+        if (usuario["papel"] != u.PAPEL_ADMIN
+                and not operador_alcanca(request.method, caminho)):
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "Seu usuário não tem acesso a isto. Fale com um administrador.",
+            )
 
     destino = f"/{caminho}"
 
@@ -318,6 +364,10 @@ async def proxy(caminho: str, request: Request):
         # portão, com o nome que o banco devolveu para a sessão: o navegador
         # não o escolhe (só `content-type` e `accept` passam do que ele manda).
         cabecalhos["X-Usuario-Sessao"] = usuario["usuario"]
+        # E o PAPEL, pela mesma via: a API usa como segunda camada (operador
+        # não remarca direto, não abre notificação). Vem do banco, não do
+        # navegador.
+        cabecalhos["X-Usuario-Papel"] = usuario["papel"]
         if _token():
             cabecalhos["X-API-Key"] = _token()
         # O segundo segredo das rotas de configuração, injetado como o token:

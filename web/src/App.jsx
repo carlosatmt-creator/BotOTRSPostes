@@ -4,6 +4,7 @@ import { auth } from './sessao.js'
 import { VERSAO_BUNDLE, bundleDesatualizado } from './versao.js'
 import { chamadosSemAviso, discoSaudavel, executorSaudavel } from './saude-dados.js'
 import { TIPOS_DA_ABA_NOTIFICACOES } from './tipos-servico.js'
+import { abaEfetiva, abasVisiveis } from './papeis.js'
 import { Aviso, Botao } from './ui.jsx'
 import {
   Activity, AlertTriangle, Bell, Calendar, ClipboardCheck, Cpu, FileText, HardDrive, History,
@@ -59,6 +60,9 @@ export default function App() {
   const [reconhecendo, definirReconhecendo] = useState(null)
   const [erroReconhecer, definirErroReconhecer] = useState(null)
   const [qtdAgendados, definirQtdAgendados] = useState(null)
+  // Pedidos de alteração esperando um admin (v1.65.0). Só o admin os conta:
+  // para o usuário comum a contagem não leva a nenhuma ação dele.
+  const [qtdPedidos, definirQtdPedidos] = useState(0)
   // `undefined` = ainda perguntando ao servidor; `null` = não autenticado.
   // A distinção importa: sem ela a tela pisca o login por um instante a cada
   // carga de página de quem JÁ está logado pelo "lembrar-me".
@@ -96,13 +100,19 @@ export default function App() {
     }
   }
 
+  const papel = sessao?.papel
   const atualizarCabecalho = useCallback(() => {
     // `/saude` responde 503 quando algo está errado, e o fetch NÃO rejeita
     // nesse caso — por isso lemos o corpo mesmo assim; ele traz `problemas`.
     api.saude()
       .then((s) => { definirSaude(s); definirQtdAgendados(s.agendamentos_abertos) })
       .catch(() => definirSaude({ ok: false, problemas: ['API fora do ar'] }))
-  }, [])
+    if (papel === 'admin') {
+      api.pedidosDeAlteracao()
+        .then((p) => definirQtdPedidos(p.pendentes.length))
+        .catch(() => {})
+    }
+  }, [papel])
 
   const autenticado = sessao?.autenticado === true
   useEffect(() => {
@@ -158,6 +168,9 @@ export default function App() {
   }
 
   const ehAdmin = sessao.papel === 'admin'
+  // A aba escolhida pode não ser deste papel (o admin saiu e um usuário comum
+  // entrou na mesma tela): mostra-se a primeira que ele pode ver.
+  const abaMostrada = abaEfetiva(aba, ABAS, papel)
 
   // Os chamados que o /saude diz estarem sem aviso. Vem do próprio retrato de
   // saúde, então a lista já chega filtrada pela janela de 24h — a tela não
@@ -282,9 +295,10 @@ export default function App() {
         <nav className="flex gap-1 overflow-x-auto text-sm p-1 bg-zinc-900/60 rounded-xl
                         shadow-[inset_0_0_0_1px_rgba(255,255,255,0.05)]"
              aria-label="Seções do sistema">
-          {ABAS.map(({ id, rotulo, icone: Icone }) => {
-            const ativa = aba === id
+          {abasVisiveis(ABAS, papel).map(({ id, rotulo, icone: Icone }) => {
+            const ativa = abaMostrada === id
             const contagem = id === 'agendados' ? qtdAgendados : null
+            const pedidos = id === 'agendados' && ehAdmin ? qtdPedidos : 0
             return (
               <button key={id} onClick={() => definirAba(id)}
                       aria-current={ativa ? 'page' : undefined}
@@ -300,6 +314,13 @@ export default function App() {
                     {contagem}
                   </span>
                 ) : null}
+                {pedidos > 0 && (
+                  <span className="bg-amber-500/15 text-amber-300 text-xs px-2 py-0.5 rounded-full
+                                   font-semibold tabular-nums"
+                        title={`${pedidos} pedido(s) aguardando sua aprovação`}>
+                    {pedidos} p/ aprovar
+                  </span>
+                )}
               </button>
             )
           })}
@@ -309,18 +330,18 @@ export default function App() {
             tela usa para pular direto ao conteúdo, sem reler cabeçalho e abas a
             cada troca. Era a segunda falha de acessibilidade apontada. */}
         <main className="space-y-5">
-          {aba === 'formulario' && <Formulario aoMudarAgendamentos={atualizarCabecalho} />}
+          {abaMostrada === 'formulario' && <Formulario aoMudarAgendamentos={atualizarCabecalho} />}
           {/* Mesmo componente, outro conjunto de tipos: Agendados e Histórico
               continuam cuidando dos dois fluxos, sem tela nova para nenhum. */}
-          {aba === 'notificacoes' && (
+          {abaMostrada === 'notificacoes' && (
             <Formulario key="notificacoes" aoMudarAgendamentos={atualizarCabecalho}
                         tiposOferecidos={TIPOS_DA_ABA_NOTIFICACOES} />
           )}
-          {aba === 'agendados' && <Agendados aoMudar={atualizarCabecalho} />}
-          {aba === 'historico' && <Historico />}
-          {aba === 'fechamento' && <Fechamento />}
-          {aba === 'config' && <Configuracoes sessao={sessao} />}
-          {aba === 'changelog' && <Changelog />}
+          {abaMostrada === 'agendados' && <Agendados aoMudar={atualizarCabecalho} ehAdmin={ehAdmin} />}
+          {abaMostrada === 'historico' && <Historico />}
+          {abaMostrada === 'fechamento' && <Fechamento />}
+          {abaMostrada === 'config' && <Configuracoes sessao={sessao} />}
+          {abaMostrada === 'changelog' && <Changelog />}
         </main>
       </div>
     </div>

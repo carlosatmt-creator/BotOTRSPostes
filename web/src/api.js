@@ -99,6 +99,14 @@ export const api = {
     pedir(`/agendamentos/${id}`, comJson('PUT', { executar_em: executarEm })),
   cancelar: (id) => pedir(`/agendamentos/${id}`, { method: 'DELETE' }),
   executarAgora: (id) => pedir(`/agendamentos/${id}/executar`, { method: 'POST' }),
+  // Pedidos de alteração (v1.65.0): o usuário comum remarca e cancela por
+  // pedido, e um admin decide. Pedir não muda o agendamento.
+  pedidosDeAlteracao: () => pedir('/pedidos-de-alteracao'),
+  pedirAlteracao: (id, corpo) => pedir(`/agendamentos/${id}/pedidos`, comJson('POST', corpo)),
+  aprovarPedido: (id) => pedir(`/pedidos-de-alteracao/${id}/aprovar`, { method: 'POST' }),
+  recusarPedido: (id, motivo) =>
+    pedir(`/pedidos-de-alteracao/${id}/recusar`, comJson('POST', motivo ? { motivo } : {})),
+
   // Sem `executarEm` = abrir agora. Com valor, remarca — e a API recusa data
   // passada, porque o seletor da tela vem com a hora original, que já passou.
   reabrir: (id, executarEm) =>

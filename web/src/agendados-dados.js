@@ -171,3 +171,46 @@ export function textoDeConfirmacao(acao, ag) {
   }
   return `Cancelar o agendamento ${quem}?\n\nO chamado NÃO será aberto e os anexos são apagados. Isto não tem desfazer.`
 }
+
+// --- pedidos de alteração (v1.65.0) ------------------------------------------
+// O usuário comum não remarca nem cancela direto: pede, e um admin aprova.
+// Enquanto espera, vale o agendamento original (decisão de 10/11/2026).
+
+/** Texto de confirmação de quem PEDE: precisa dizer que nada muda ainda. */
+export function textoDePedido(acao, ag) {
+  const quem = `#${ag?.id} — ${ag?.cidade || '?'} (obra ${ag?.data_obra || '?'})`
+  const verbo = acao === 'dispensar' ? 'a dispensa' : 'o cancelamento'
+  return `Pedir ${verbo} do agendamento ${quem}?\n\nUm administrador precisa aprovar. `
+    + 'Até lá o agendamento continua valendo: se a hora chegar antes, o chamado é aberto normalmente.'
+}
+
+/** {ag_id: pedido} dos pendentes, para cada linha saber se há pedido esperando. */
+export function pendentePorAgendamento(pendentes) {
+  const mapa = {}
+  for (const p of pendentes || []) mapa[p.ag_id] = p
+  return mapa
+}
+
+const DATA_HORA = { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo' }
+
+/** "Cancelamento" ou "Remarcação para 12/11/26 08:00". */
+export function descreverPedido(p) {
+  if (!p) return ''
+  if (p.tipo === 'cancelar') return 'Cancelamento'
+  const quando = p.executar_em_novo
+    ? new Date(p.executar_em_novo).toLocaleString('pt-BR', DATA_HORA) : '?'
+  return `Remarcação para ${quando}`
+}
+
+export const DECISAO = {
+  aprovado: { texto: 'aprovado', tom: 'ok' },
+  recusado: { texto: 'recusado', tom: 'erro' },
+  sem_efeito: { texto: 'sem efeito', tom: 'neutro' },
+}
+
+/** Decisões das últimas `horas`, para quem pediu saber o que aconteceu. */
+export function decisoesRecentes(recentes, agora = new Date(), horas = 24) {
+  const limite = agora.getTime() - horas * 3600 * 1000
+  return (recentes || []).filter((p) =>
+    p.decidido_em && new Date(p.decidido_em).getTime() >= limite)
+}

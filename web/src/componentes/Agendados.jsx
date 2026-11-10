@@ -1,13 +1,14 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from '../api.js'
 import {
-  diaEMes, intervaloDeAtualizacao, mesmaLista, motivoParaNaoReabrir, obraPerto,
-  particionarAgendamentos, podeReabrir, precisamDeAcao, textoDeConfirmacao,
+  DECISAO, decisoesRecentes, descreverPedido, diaEMes, intervaloDeAtualizacao, mesmaLista,
+  motivoParaNaoReabrir, obraPerto, particionarAgendamentos, pendentePorAgendamento, podeReabrir,
+  precisamDeAcao, textoDeConfirmacao, textoDePedido,
 } from '../agendados-dados.js'
 import PainelExecucao from './PainelExecucao.jsx'
 import {
-  AlertCircle, AlertTriangle, Ban, Bot, CalendarClock, CheckCircle2, Clock,
-  FolderArchive, Play, RotateCcw, Save, Trash2, XCircle,
+  AlertCircle, AlertTriangle, Ban, Bot, CalendarClock, Check, CheckCircle2, Clock,
+  FolderArchive, Hourglass, Play, RotateCcw, Save, Send, Trash2, X, XCircle,
 } from 'lucide-react'
 import {
   Aviso, Botao, CABECALHO_TABELA, CAMPO, CORPO_TABELA, Cartao, LINHA_TABELA,
@@ -34,7 +35,12 @@ function SeloStatus({ status }) {
   return <Selo tom={r.tom} icone={r.icone}>{r.texto}</Selo>
 }
 
-export default function Agendados({ aoMudar }) {
+export default function Agendados({ aoMudar, ehAdmin = false }) {
+  // Pedidos de alteração (v1.65.0). O usuário comum remarca e cancela por
+  // PEDIDO; o admin decide aqui mesmo. Falhar ao ler os pedidos não pode
+  // derrubar a lista de agendamentos, por isso vem separado e com reserva.
+  const [pedidos, definirPedidos] = useState({ pendentes: [], recentes: [] })
+  const [aviso, definirAviso] = useState(null)
   const [lista, definirLista] = useState([])
   const [carregando, definirCarregando] = useState(true)
   const [erro, definirErro] = useState(null)
@@ -52,8 +58,11 @@ export default function Agendados({ aoMudar }) {
       // Uma chamada só, trazendo tudo: os abertos viram a lista de cima e os
       // encerrados a de baixo. Pedir as duas separadamente daria duas
       // requisições para um filtro que o front faz sozinho.
-      const todos = await api.agendamentos(false)
+      const [todos, ped] = await Promise.all([
+        api.agendamentos(false), api.pedidosDeAlteracao().catch(() => null),
+      ])
       definirLista(todos)
+      if (ped) definirPedidos(ped)
       definirErro(null)
     } catch (e) {
       definirErro(e.message)
@@ -70,8 +79,13 @@ export default function Agendados({ aoMudar }) {
   // retomada na hora em que ela volta a ser vista.
   const recarregarEmSilencio = useCallback(async () => {
     try {
-      const nova = await api.agendamentos(false)
+      const [nova, ped] = await Promise.all([
+        api.agendamentos(false), api.pedidosDeAlteracao().catch(() => null),
+      ])
       definirLista((atual) => (mesmaLista(atual, nova) ? atual : nova))
+      if (ped) {
+        definirPedidos((atual) => (JSON.stringify(atual) === JSON.stringify(ped) ? atual : ped))
+      }
     } catch {
       // A próxima rodada tenta de novo; falha de fundo não vira aviso.
     }
@@ -119,6 +133,38 @@ export default function Agendados({ aoMudar }) {
   // do mais recente para o mais antigo.
   const { abertos, encerrados } = useMemo(() => particionarAgendamentos(lista), [lista])
   const urgentes = useMemo(() => precisamDeAcao(encerrados), [encerrados])
+  const pendentes = useMemo(() => pendentePorAgendamento(pedidos.pendentes), [pedidos])
+  const decididos = decisoesRecentes(pedidos.recentes)
+  const agPorId = useMemo(() => Object.fromEntries(lista.map((a) => [a.id, a])), [lista])
+  // O usuário comum não vê os botões de alterar enquanto há pedido esperando:
+  // o servidor recusaria o segundo (um pedido pendente por agendamento).
+  const bloqueadoPorPedido = (id) => !ehAdmin && Boolean(pendentes[id])
+
+  /** Cancelar (admin) ou PEDIR o cancelamento (usuário comum). */
+  async function cancelarOuPedir(ag, acao) {
+    if (ehAdmin) {
+      if (window.confirm(textoDeConfirmacao(acao, ag))) agir(api.cancelar, ag.id)
+      return
+    }
+    if (!window.confirm(textoDePedido(acao, ag))) return
+    if (await agir((id) => api.pedirAlteracao(id, { tipo: 'cancelar' }), ag.id)) {
+      definirAviso(`Pedido enviado para o agendamento #${ag.id}. Um administrador precisa aprovar.`)
+    }
+  }
+
+  async function decidir(p, aprovar) {
+    if (aprovar) {
+      const ag = agPorId[p.ag_id]
+      const texto = `Aprovar: ${descreverPedido(p)} do agendamento #${p.ag_id}`
+        + ` — ${ag?.cidade || '?'}, pedido por ${p.pedido_por || '?'}?`
+      if (!window.confirm(texto)) return
+      await agir(() => api.aprovarPedido(p.id))
+      return
+    }
+    const motivo = window.prompt('Motivo da recusa (opcional):', '')
+    if (motivo === null) return
+    await agir(() => api.recusarPedido(p.id, motivo.trim()))
+  }
 
   async function salvarNovaData(ag) {
     const { dia, hora } = edicao[ag.id] || {}
@@ -127,6 +173,15 @@ export default function Agendados({ aoMudar }) {
     // recusa data no passado, mas dizer isso aqui é mais rápido e mais claro.
     if (novo <= new Date()) {
       definirErro('A nova data/hora precisa ser no futuro.')
+      return
+    }
+    if (!ehAdmin) {
+      const ok = await agir(
+        (id) => api.pedirAlteracao(id, { tipo: 'remarcar', executar_em: novo.toISOString() }), ag.id)
+      if (ok) {
+        definirRemarcando(null)
+        definirAviso(`Pedido de remarcação do #${ag.id} enviado. Um administrador precisa aprovar.`)
+      }
       return
     }
     if (await agir((id) => api.remarcar(id, novo.toISOString()), ag.id)) definirRemarcando(null)
@@ -177,6 +232,69 @@ export default function Agendados({ aoMudar }) {
   return (
     <>
       {erro && <Aviso tom="erro" icone={AlertCircle}>{erro}</Aviso>}
+      {aviso && !erro && <Aviso tom="ok" icone={Send}>{aviso}</Aviso>}
+
+      {/* O que o admin tem para decidir, no topo: enquanto espera, vale o
+          original, então um pedido esquecido aqui é uma remarcação que não
+          aconteceu. */}
+      {ehAdmin && pedidos.pendentes.length > 0 && (
+        <section aria-label="Aguardando aprovação" className={`${SUPERFICIE} overflow-hidden`}>
+          <div className="px-5 py-4">
+            <h2 className="text-[15px] font-semibold text-zinc-100 flex items-center gap-2">
+              <Hourglass className="w-4 h-4 text-amber-300" aria-hidden="true" />
+              Aguardando aprovação
+            </h2>
+            <p className="text-[13px] text-zinc-400 mt-1">
+              Pedidos de usuários comuns. Até você decidir, o agendamento continua valendo.
+            </p>
+          </div>
+          <ul className="divide-y divide-white/5 border-t border-white/5">
+            {pedidos.pendentes.map((p) => {
+              const ag = agPorId[p.ag_id]
+              return (
+                <li key={p.id} className="px-5 py-4 flex flex-col md:flex-row md:items-center gap-3 justify-between">
+                  <div className="min-w-0 space-y-1">
+                    <p className="text-sm font-medium text-zinc-100 break-words">
+                      <span className="font-mono tabular-nums text-zinc-400">#{p.ag_id}</span>
+                      {' · '}{ag?.cidade || '?'} — {descreverPedido(p)}
+                    </p>
+                    <p className="text-[13px] text-zinc-400">
+                      Pedido por <strong className="text-zinc-200 font-medium">{p.pedido_por || '?'}</strong>
+                      {' em '}{quando(p.pedido_em)}
+                      {ag && <> · hoje marcado para {quando(ag.executar_em)} · obra {ag.data_obra || '?'}</>}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Botao variante="primario" tamanho="sm" icone={Check}
+                           onClick={() => decidir(p, true)}>Aprovar</Botao>
+                    <Botao variante="fantasma" tamanho="sm" icone={X}
+                           onClick={() => decidir(p, false)}>Recusar</Botao>
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        </section>
+      )}
+
+      {decididos.length > 0 && (
+        <section aria-label="Pedidos decididos" className="space-y-2">
+          {decididos.slice(0, 5).map((p) => {
+            const d = DECISAO[p.status] || { texto: p.status, tom: 'neutro' }
+            return (
+              <p key={p.id} className="text-[13px] text-zinc-400 flex flex-wrap items-center gap-2">
+                <Selo tom={d.tom}>{d.texto}</Selo>
+                <span className="break-words">
+                  #{p.ag_id} · {descreverPedido(p)} · pedido por {p.pedido_por || '?'}
+                  {p.decidido_por && ` · decidido por ${p.decidido_por}`}
+                  {p.motivo && ` — ${p.motivo}`}
+                </span>
+              </p>
+            )
+          })}
+        </section>
+      )}
+
       {acompanhando && (
         <PainelExecucao id={acompanhando} aoFechar={() => { definirAcompanhando(null); carregar() }} />
       )}
@@ -265,6 +383,12 @@ export default function Agendados({ aoMudar }) {
                   {ag.ultimo_erro && (
                     <p className="text-xs text-rose-400 break-words">{ag.ultimo_erro}</p>
                   )}
+                  {pendentes[ag.id] && (
+                    <Selo tom="aviso" icone={Hourglass}>
+                      Aguardando aprovação: {descreverPedido(pendentes[ag.id])}
+                      {pendentes[ag.id].pedido_por && ` · ${pendentes[ag.id].pedido_por}`}
+                    </Selo>
+                  )}
                 </div>
                 </div>
 
@@ -280,17 +404,21 @@ export default function Agendados({ aoMudar }) {
                            onClick={async () => {
                              if (await agir(api.executarAgora, ag.id)) definirAcompanhando(ag.id)
                            }}>Criar agora</Botao>
-                    <Botao variante="secundario" tamanho="sm" icone={CalendarClock}
-                           onClick={() => { definirRemarcando(ag.id); definirErro(null) }}>
-                      Remarcar
-                    </Botao>
+                    {!bloqueadoPorPedido(ag.id) && (
+                      <Botao variante="secundario" tamanho="sm" icone={CalendarClock}
+                             onClick={() => { definirRemarcando(ag.id); definirErro(null); definirAviso(null) }}>
+                        {ehAdmin ? 'Remarcar' : 'Pedir remarcação'}
+                      </Botao>
+                    )}
                     {/* Fantasma, não vermelho: na linha de um agendamento que
                         está certo, o botão destrutivo não pode ser o que mais
                         grita. Continua com ícone e texto claros. */}
-                    <Botao variante="fantasma" tamanho="sm" icone={Ban}
-                           onClick={() => {
-                             if (window.confirm(textoDeConfirmacao('cancelar', ag))) agir(api.cancelar, ag.id)
-                           }}>Cancelar</Botao>
+                    {!bloqueadoPorPedido(ag.id) && (
+                      <Botao variante="fantasma" tamanho="sm" icone={Ban}
+                             onClick={() => cancelarOuPedir(ag, 'cancelar')}>
+                        {ehAdmin ? 'Cancelar' : 'Pedir cancelamento'}
+                      </Botao>
+                    )}
                   </div>
                 )}
               </div>
@@ -317,7 +445,9 @@ export default function Agendados({ aoMudar }) {
                   <div className="flex gap-2 flex-wrap">
                     <Botao variante="primario" tamanho="sm" icone={Save}
                            onClick={() => salvarNovaData(ag)}
-                           disabled={!edicao[ag.id]?.dia || !edicao[ag.id]?.hora}>Salvar</Botao>
+                           disabled={!edicao[ag.id]?.dia || !edicao[ag.id]?.hora}>
+                      {ehAdmin ? 'Salvar' : 'Pedir aprovação'}
+                    </Botao>
                     <Botao variante="secundario" tamanho="sm" onClick={() => {
                       definirRemarcando(null)
                       definirErro(null)
@@ -419,10 +549,14 @@ export default function Agendados({ aoMudar }) {
                               Não dá para reabrir
                             </span>
                           )}
-                          <Botao variante="perigo" tamanho="sm" icone={Trash2}
-                                 onClick={() => {
-                                   if (window.confirm(textoDeConfirmacao('dispensar', a))) agir(api.cancelar, a.id)
-                                 }}>Dispensar</Botao>
+                          {pendentes[a.id] ? (
+                            <Selo tom="aviso" icone={Hourglass}>Aguardando aprovação</Selo>
+                          ) : (
+                            <Botao variante="perigo" tamanho="sm" icone={Trash2}
+                                   onClick={() => cancelarOuPedir(a, 'dispensar')}>
+                              {ehAdmin ? 'Dispensar' : 'Pedir dispensa'}
+                            </Botao>
+                          )}
                         </div>
                       )}
                     </td>

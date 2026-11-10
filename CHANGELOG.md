@@ -5,6 +5,16 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.65.0] — 2026-11-10 — usuário comum: três abas, e remarcar ou cancelar só com aprovação
+
+### Alterado
+- **O usuário comum vê só Troca de Postes, Agendados e Histórico.** Notificações e Mutirões, Fechamento, Configurações e Changelog ficam só para admin. O bloqueio é do servidor, não da tela: o proxy passou a ter uma lista fechada das rotas que o usuário comum alcança, e qualquer outra responde 403 antes de chegar à API. Rota nova nasce proibida para ele. Até a v1.64.1 o usuário comum alcançava Cidades e Notificações; isso deixou de valer.
+- **Remarcar e cancelar viram pedido.** Na aba Agendados, o usuário comum vê "Pedir remarcação", "Pedir cancelamento" e "Pedir dispensa". O pedido não muda nada até um admin aprovar. **Enquanto espera, vale o agendamento original**: se a hora chegar antes da aprovação, o chamado é aberto normalmente e o pedido fica "sem efeito". "Criar agora" e reabrir um agendamento com erro continuam livres, porque reabrir é urgente.
+- O usuário comum não abre Notificação nem Mutirão, nem pela API.
+
+### Adicionado
+- **Aprovação na aba Agendados.** O admin vê "N p/ aprovar" na aba e uma seção "Aguardando aprovação" no topo, com quem pediu, a data atual e a pedida, e os botões Aprovar e Recusar (com motivo opcional). A aprovação passa pelas mesmas barreiras da ação direta: nada alcança um agendamento que já está sendo executado. As decisões das últimas 24h aparecem para todos, com quem decidiu e o motivo.
+
 ## [1.64.1] — 2026-11-06 — chamado "agrupado" conta como fechado
 
 ### Corrigido

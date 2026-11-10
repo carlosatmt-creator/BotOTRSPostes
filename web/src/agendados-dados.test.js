@@ -10,6 +10,7 @@ import {
   ABERTOS, MAX_FALHAS_SEGUIDAS, PREFIXO_JA_EXISTE, continuaAcompanhando, diaEMes, diasAteObra,
   lerDataObra, motivoParaNaoReabrir, obraPerto, precisamDeAcao, particionarAgendamentos, podeReabrir,
   ATUALIZAR_LISTA_EXECUTANDO_MS, ATUALIZAR_LISTA_MS, intervaloDeAtualizacao, mesmaLista, textoDeConfirmacao,
+  decisoesRecentes, descreverPedido, pendentePorAgendamento, textoDePedido,
 } from './agendados-dados.js'
 
 /** Um agendamento com o mínimo que a partição olha. */
@@ -215,5 +216,36 @@ describe('atualização automática e confirmação', () => {
   it('registro incompleto não quebra a mensagem', () => {
     expect(textoDeConfirmacao('cancelar', {})).toMatch(/obra \?/)
     expect(textoDeConfirmacao('cancelar', null)).toMatch(/#undefined|\?/)
+  })
+})
+
+describe('pedidos de alteração (v1.65.0)', () => {
+  it('a confirmação de quem pede diz que o agendamento continua valendo', () => {
+    const t = textoDePedido('cancelar', { id: 7, cidade: 'Unaí', data_obra: '12/11/2026' })
+    expect(t).toMatch(/administrador precisa aprovar/)
+    expect(t).toMatch(/continua valendo/)
+    expect(textoDePedido('dispensar', { id: 7 })).toMatch(/^Pedir a dispensa/)
+  })
+
+  it('cada agendamento acha o seu pedido pendente', () => {
+    const m = pendentePorAgendamento([{ id: 1, ag_id: 7 }, { id: 2, ag_id: 9 }])
+    expect(m[7].id).toBe(1)
+    expect(m[8]).toBeUndefined()
+  })
+
+  it('descreve remarcação com a data no fuso do Brasil', () => {
+    expect(descreverPedido({ tipo: 'cancelar' })).toBe('Cancelamento')
+    expect(descreverPedido({ tipo: 'remarcar', executar_em_novo: '2026-11-12T08:00:00-03:00' }))
+      .toMatch(/^Remarcação para 12\/11\/2026,? 08:00$/)
+  })
+
+  it('só as decisões das últimas 24h viram aviso', () => {
+    const agora = new Date('2026-11-10T15:00:00Z')
+    const recentes = [
+      { id: 1, decidido_em: '2026-11-10T11:00:00-03:00' },
+      { id: 2, decidido_em: '2026-11-09T11:00:00-03:00' },
+      { id: 3, decidido_em: null },
+    ]
+    expect(decisoesRecentes(recentes, agora).map((p) => p.id)).toEqual([1])
   })
 })

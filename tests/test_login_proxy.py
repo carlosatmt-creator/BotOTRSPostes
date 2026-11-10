@@ -197,13 +197,68 @@ def test_admin_alcanca_os_parametros(cliente, contas):
     assert cliente.get("/api/config").status_code == 200
 
 
-def test_operador_continua_com_cidades_e_notificacoes(cliente, contas):
-    """Só os Parâmetros foram restringidos. Tirar o resto seria inventar uma
-    limitação que ninguém pediu — o operador precisa cadastrar cidade."""
-    _entrar(cliente, "joao", "senha-forte-456")
+# ------------------------------------------- o usuário comum (v1.65.0)
+# Pedido de 10/11/2026: o usuário comum vê só Troca de Postes, Agendados e
+# Histórico. Até a v1.64.1 ele alcançava Cidades e Notificações (havia teste
+# exigindo isso); a decisão mudou, e o teste mudou junto.
+ROTAS_DAS_TRES_ABAS = [
+    ("get", "/api/cidades"), ("get", "/api/horario/leitura"), ("post", "/api/anexos"),
+    ("post", "/api/execucoes"), ("get", "/api/execucoes"), ("get", "/api/execucoes/7"),
+    ("get", "/api/agendamentos"), ("post", "/api/agendamentos"),
+    ("get", "/api/agendamentos/7"), ("post", "/api/agendamentos/7/executar"),
+    ("post", "/api/agendamentos/7/reabrir"), ("post", "/api/agendamentos/7/pedidos"),
+    ("get", "/api/pedidos-de-alteracao"), ("get", "/api/status"),
+    ("post", "/api/status/atualizar"), ("get", "/api/historico"),
+]
 
-    assert cliente.get("/api/notificacoes").status_code == 200
-    assert cliente.put("/api/cidades/OnNet", json={}).status_code == 200
+
+@pytest.mark.parametrize("metodo,rota", ROTAS_DAS_TRES_ABAS)
+def test_operador_alcanca_as_tres_abas(cliente, contas, metodo, rota):
+    _entrar(cliente, "joao", "senha-forte-456")
+    ClienteFalso.ultima = {}
+    assert getattr(cliente, metodo)(rota).status_code == 200
+    assert ClienteFalso.ultima["headers"]["X-Usuario-Papel"] == "operador"
+
+
+@pytest.mark.parametrize("metodo,rota", [
+    ("get", "/api/notificacoes"), ("put", "/api/notificacoes"),
+    ("put", "/api/cidades/OnNet"), ("get", "/api/notificacoes/enviadas"),
+    ("get", "/api/fechamentos"), ("post", "/api/fechamentos"),
+    ("get", "/api/changelog"),
+    # Remarcar e cancelar só por pedido; decidir o pedido é do admin.
+    ("put", "/api/agendamentos/7"), ("delete", "/api/agendamentos/7"),
+    ("post", "/api/pedidos-de-alteracao/3/aprovar"),
+    ("post", "/api/pedidos-de-alteracao/3/recusar"),
+    # Rota que ainda não existe nasce PROIBIDA: é o motivo da lista fechada.
+    ("get", "/api/rota-que-alguem-vai-criar-amanha"),
+    # Variações que tentam casar por prefixo ou atravessar.
+    ("put", "/api/agendamentos/7/pedidos/../../7"),
+    ("get", "/api/agendamentos/7/pedidos/x"),
+    ("get", "/api/historicox"),
+])
+def test_operador_fica_fora_do_resto(cliente, contas, metodo, rota):
+    _entrar(cliente, "joao", "senha-forte-456")
+    ClienteFalso.ultima = {}
+    assert getattr(cliente, metodo)(rota).status_code == 403
+    assert ClienteFalso.ultima == {}, "recusado ANTES de falar com a API"
+
+
+def test_admin_alcanca_o_que_o_operador_nao(cliente, contas):
+    _entrar(cliente, "chefe", "senha-forte-123")
+    for metodo, rota in [("get", "/api/fechamentos"), ("put", "/api/agendamentos/7"),
+                         ("delete", "/api/agendamentos/7"),
+                         ("post", "/api/pedidos-de-alteracao/3/aprovar"),
+                         ("get", "/api/notificacoes")]:
+        assert getattr(cliente, metodo)(rota).status_code == 200, rota
+    assert ClienteFalso.ultima["headers"]["X-Usuario-Papel"] == "admin"
+
+
+def test_papel_mandado_pelo_navegador_nao_passa(cliente, contas):
+    """Quem decide o papel é o banco. Um `X-Usuario-Papel: admin` forjado no
+    navegador não pode chegar à API, nem trocar o que o proxy escreveu."""
+    _entrar(cliente, "joao", "senha-forte-456")
+    cliente.get("/api/agendamentos", headers={"X-Usuario-Papel": "admin"})
+    assert ClienteFalso.ultima["headers"]["X-Usuario-Papel"] == "operador"
 
 
 def test_gestao_de_usuarios_e_so_do_admin(cliente, contas):

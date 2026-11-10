@@ -72,6 +72,12 @@ from core.fechamento import (FechamentoRecusado, MODOS, MODO_AUTOMATICO, MODO_MA
                              visao_de_fechamento,
                              _candidato as _candidato_a_fechamento,
                              previa as previa_de_fechamento)
+from core.pedidos_alteracao import (AlteracaoRecusada,
+                                    listar_pedidos as listar_pedidos_de_alteracao,
+                                    pedir_alteracao,
+                                    aprovar as aprovar_pedido_de_alteracao,
+                                    recusar as recusar_pedido_de_alteracao)
+from core.usuarios import PAPEL_ADMIN, PAPEL_OPERADOR
 from core.executor import (EXECUTOR_INTERVALO_S,
                            HORARIOS_STATUS, HORARIOS_STATUS_SABADO,
                            consulta_de_status_em_andamento,
@@ -196,6 +202,9 @@ __all__ = [
     "pedir_fechamento",
     "pedir_respostas_do_filho",
     "pedir_respostas_de_todos",
+    "AlteracaoRecusada", "listar_pedidos_de_alteracao", "pedir_alteracao",
+    "aprovar_pedido_de_alteracao", "recusar_pedido_de_alteracao",
+    "PAPEL_ADMIN", "PAPEL_OPERADOR",
     "previa_de_fechamento",
     "visao_de_fechamento",
     "fechamento_em_andamento",
