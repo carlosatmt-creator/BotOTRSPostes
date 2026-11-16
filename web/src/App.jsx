@@ -5,7 +5,7 @@ import { VERSAO_BUNDLE, bundleDesatualizado } from './versao.js'
 import { chamadosSemAviso, discoSaudavel, executorSaudavel } from './saude-dados.js'
 import { TIPOS_DA_ABA_NOTIFICACOES } from './tipos-servico.js'
 import { abaEfetiva, abasVisiveis } from './papeis.js'
-import { Aviso, Botao } from './ui.jsx'
+import { Aviso, Botao, Vazio } from './ui.jsx'
 import {
   Activity, AlertTriangle, Bell, Calendar, ClipboardCheck, Cpu, FileText, HardDrive, History,
   ScrollText, Settings, ShieldCheck, User, Wrench,
@@ -45,6 +45,7 @@ function SinalDeSaude({ ok, icone: Icone, titulo, children }) {
   )
 }
 import Login from './componentes/Login.jsx'
+import AvisoPausa from './componentes/AvisoPausa.jsx'
 import Formulario from './componentes/Formulario.jsx'
 import Agendados from './componentes/Agendados.jsx'
 import Historico from './componentes/Historico.jsx'
@@ -122,6 +123,14 @@ export default function App() {
     return () => clearInterval(t)
   }, [atualizarCabecalho, autenticado])
 
+  // Sem sessão, a tela de login também precisa saber se a automação está
+  // pausada (v1.66.0): o `/saude` é rota livre, e o aviso é para todo mundo.
+  useEffect(() => {
+    if (sessao === undefined || autenticado) return
+    api.saude().then(definirSaude).catch(() => {})
+  }, [sessao, autenticado])
+  const pausado = saude?.pausado === true
+
   // Cada sinal usa o limiar que o SERVIDOR mandou — é o mesmo que decide o 503
   // em `/saude`. Sem o limiar no payload, a tela ficaria verde com o disco em
   // 95% até alguém lembrar de atualizar o número nos dois lugares. A conta em
@@ -160,6 +169,7 @@ export default function App() {
               valendo neste navegador. Tente sair de novo ou feche o navegador.
             </Aviso>
           )}
+          {pausado && <AvisoPausa />}
           <Login haUsuarios={sessao.ha_usuarios !== false}
                  aoEntrar={() => { definirSaidaIncompleta(false); perguntarQuemSou() }} />
         </div>
@@ -248,6 +258,8 @@ export default function App() {
           )}
         </header>
 
+        {pausado && <AvisoPausa />}
+
         {saude && !saude.ok && saude.problemas?.length > 0 && (
           <Aviso tom="erro" icone={AlertTriangle}>
             <div className="space-y-2">
@@ -330,10 +342,15 @@ export default function App() {
             tela usa para pular direto ao conteúdo, sem reler cabeçalho e abas a
             cada troca. Era a segunda falha de acessibilidade apontada. */}
         <main className="space-y-5">
-          {abaMostrada === 'formulario' && <Formulario aoMudarAgendamentos={atualizarCabecalho} />}
+          {/* Pausado, o formulário sai: a API recusaria o envio, e deixar
+              alguém preencher tudo para só então ouvir "não" é pior. */}
+          {pausado && ['formulario', 'notificacoes'].includes(abaMostrada) && (
+            <Vazio>A abertura de chamados está pausada.</Vazio>
+          )}
+          {abaMostrada === 'formulario' && !pausado && <Formulario aoMudarAgendamentos={atualizarCabecalho} />}
           {/* Mesmo componente, outro conjunto de tipos: Agendados e Histórico
               continuam cuidando dos dois fluxos, sem tela nova para nenhum. */}
-          {abaMostrada === 'notificacoes' && (
+          {abaMostrada === 'notificacoes' && !pausado && (
             <Formulario key="notificacoes" aoMudarAgendamentos={atualizarCabecalho}
                         tiposOferecidos={TIPOS_DA_ABA_NOTIFICACOES} />
           )}

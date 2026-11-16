@@ -5,6 +5,16 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.66.0] — 2026-11-16 — automação do OTRS pausada
+
+### Adicionado
+- **Pausa geral da automação** (`OTRS_AUTOMACAO_PAUSADA=True` no `.env`). O acesso ao OTRS deixou de existir: o login vinha sendo recusado desde 13/11, a cada horário de consulta. Pausado, o sistema não faz **nenhum** login no OTRS: não cria chamado, não consulta status e não fecha pai. O executor continua de pé e dando sinal de vida, então o monitoramento não vira alarme falso. Pausar e despausar é só editar o `.env`, sem deploy nem reinício.
+- **Aviso de pausa na tela**, inclusive na tela de login: o sistema está pausado, trouxe ganhos expressivos e será base de outros projetos. Quem tiver interesse num sistema novo fala com o desenvolvedor Carlos pelo botão do WhatsApp, que já abre a conversa com a mensagem pronta.
+
+### Alterado
+- Enquanto pausado, as abas Troca de Postes e Notificações e Mutirões não mostram o formulário, e a API recusa com uma mensagem clara abrir, agendar, antecipar, reabrir, consultar status e fechar. Cancelar um agendamento e pedir alteração continuam possíveis.
+- Enquanto pausado, o `/saude` deixa de acusar "fila parada" e "login recusado no OTRS", que passam a ser esperados. Os outros alarmes (disco, executor, backup, falhas) continuam valendo.
+
 ## [1.65.0] — 2026-11-10 — usuário comum: três abas, e remarcar ou cancelar só com aprovação
 
 ### Alterado

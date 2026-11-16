@@ -23,7 +23,7 @@ from core.banco import (agendamentos_a_executar, agendamentos_com_erro,
                         chamados_sem_aviso,
                         verificacao_mais_recente)
 from core.arquivos import gravar_json_atomico
-from core.config import FUSO_BRASIL, LOG_DIR, agora_br
+from core.config import FUSO_BRASIL, LOG_DIR, agora_br, automacao_pausada
 from core.notificacoes import carregar_notificacoes, numero_whatsapp_valido
 
 logger = logging.getLogger(__name__)
@@ -258,6 +258,16 @@ def diagnostico():
     """
     problemas = []
 
+    # PAUSA (v1.66.0): fila parada e login recusado deixam de ser problema —
+    # são exatamente o que se pediu. Acusá-los manteria o `/saude` em 503 e o
+    # Telegram tocando por uma situação decidida, e monitor que sempre toca é
+    # monitor que ninguém lê. Os outros cinco motivos continuam valendo.
+    try:
+        pausado = automacao_pausada()
+    except Exception:
+        logger.exception("[saude] falha ao ler a pausa da automação")
+        pausado = False
+
     # Mesma proteção das consultas abaixo, e pelo mesmo motivo: `shutil.disk_usage`
     # estoura quando o caminho some (bind mount que não subiu) ou a permissão
     # muda. Sem o try, essa exceção derrubaria `diagnostico()` INTEIRO, o
@@ -303,7 +313,7 @@ def diagnostico():
             atraso_min = max(atraso_min, int(atraso))
     except Exception:
         logger.exception("[saude] falha ao medir o atraso da fila")
-    if atraso_min > ATRASO_MAX_MIN:
+    if atraso_min > ATRASO_MAX_MIN and not pausado:
         problemas.append(
             f"Há agendamento vencido há {atraso_min} min sem executar — a fila "
             f"pode estar travada mesmo com o executor de pé."
@@ -396,7 +406,7 @@ def diagnostico():
     except Exception:
         logger.exception("[saude] falha ao ler o login recusado")
         login = None
-    if login:
+    if login and not pausado:
         problemas.append(
             f"O login no OTRS falhou na consulta de status de "
             f"{login['em'].astimezone(FUSO_BRASIL):%d/%m %H:%M}: "
@@ -406,6 +416,9 @@ def diagnostico():
     return {
         "ok": not problemas,
         "problemas": problemas,
+        # A tela usa para trocar o formulário pelo aviso de pausa — inclusive na
+        # tela de login, que pode ler o `/saude` porque ele é rota livre.
+        "pausado": pausado,
         "agora": agora_br().isoformat(timespec="seconds"),
         # O limiar viaja junto, como já viajava em `executor` e `fila`: assim a
         # tela acende o sinal pelo mesmo número que decide o 503, em vez de

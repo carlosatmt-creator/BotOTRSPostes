@@ -346,6 +346,8 @@ class ConfigManager:
             # de IA (por onde a equipe fecha chamado) abre em modo genérico.
             # Vazio desliga o recurso e tudo volta a sair por {numero}.
             "OTRS_URL_CHAMADO_ID": "https://atende.sempre.net.br/znuny/index.pl?Action=AgentTicketZoom;TicketID={id}",
+            # Interruptor geral da automação (v1.66.0). Ver `automacao_pausada()`.
+            "OTRS_AUTOMACAO_PAUSADA": "False",
         }
         self.load()
 
@@ -429,3 +431,30 @@ class ConfigManager:
         # uma queda de energia podia publicar um `.env` vazio — com ele, a
         # senha do OTRS.
         escrever(self.filepath, "".join(new_lines).encode("utf-8"))
+
+
+# ==============================================================================
+# 2. PAUSA DA AUTOMAÇÃO (v1.66.0)
+# ==============================================================================
+_VERDADEIROS = ("1", "true", "sim", "yes", "on")
+
+
+def automacao_pausada(config=None):
+    """A automação do OTRS está pausada? (`OTRS_AUTOMACAO_PAUSADA` no `.env`)
+
+    Em 16/11/2026 o acesso ao OTRS deixou de existir (login recusado desde
+    13/11) e o dono do sistema pediu para PARAR as tentativas: cada horário de
+    consulta e cada agendamento abriria um Chromium só para ouvir "login
+    recusado", e insistir numa conta revogada não é inofensivo.
+
+    Pausado, o executor continua de pé e dando sinal de vida (o `/saude` não
+    vira alarme falso), mas não abre navegador para nada. Quem pausa e
+    despausa é o `.env`, sem deploy: `OTRS_AUTOMACAO_PAUSADA=True`/`False`.
+    Despausar com `False`, não apagando a linha: o `load_dotenv` não remove
+    do ambiente uma chave que sumiu do arquivo, e o processo seguiria pausado.
+
+    Lê o `.env` na hora quando não recebe `config` — é o que faz a API e o
+    `/saude`, que não guardam um `ConfigManager` vivo.
+    """
+    cfg = config if config is not None else ConfigManager()
+    return str(cfg.get("OTRS_AUTOMACAO_PAUSADA", "False")).strip().lower() in _VERDADEIROS

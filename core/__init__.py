@@ -61,6 +61,7 @@ from core.cidades import (CIDADES_JSON_PATH, CIDADES_POR_EMPRESA,
                           obter_cidades_empresa, obter_regiao_cidade,
                           recarregar_cidades_se_mudou,
                           salvar_cidades_por_empresa, validar_mapa_cidades)
+from core.config import automacao_pausada
 from core.config import (BASE_DIR, CHANGELOG_PATH, CHAVES_EDITAVEIS_PAINEL,
                          FUSO_BRASIL, LOG_DIR, VERSAO,
                          ConfigManager, agora_br, carregar_changelog,
@@ -153,6 +154,7 @@ __all__ = [
     "consulta_de_status_em_andamento", "deve_consultar_status",
     "progresso_da_consulta",
     "TAMANHO_MAXIMO_ANEXO_BYTES", "TEMP_UPLOADS_DIR", "TIPO_CHAMADO",
+    "automacao_pausada",
     "VERSAO", "AG_ERRO_JANELA_H", "BACKUP_MAX_H", "ultimo_backup",
     "_finalizar_agendamento", "_painel_esta_bloqueado",
     "_registrar_tentativa_falha_painel", "_remover_anexos_agendamento",

@@ -56,7 +56,7 @@ from core import (AG_ERRO, AG_EXECUTANDO, AG_PENDENTE, AnexoInvalido,
                   pedir_respostas_de_todos,
                   AlteracaoRecusada, listar_pedidos_de_alteracao, pedir_alteracao,
                   aprovar_pedido_de_alteracao, recusar_pedido_de_alteracao,
-                  PAPEL_OPERADOR,
+                  PAPEL_OPERADOR, automacao_pausada,
                   visao_de_fechamento, _candidato_a_fechamento,
                   login_recusado_ativo, verificacao_mais_recente,
                   validar_config_painel, validar_dados, validar_mapa_cidades,
@@ -242,6 +242,22 @@ def _ja_venceu(carimbo, agora):
     if quando.tzinfo is None:
         quando = quando.replace(tzinfo=FUSO_BRASIL)
     return quando < agora
+
+
+def exigir_automacao_ativa():
+    """409 enquanto a automação do OTRS estiver pausada (v1.66.0).
+
+    Vale para tudo que pediria trabalho ao robô: abrir, agendar, antecipar,
+    reabrir, consultar status, ler o filho e fechar o pai. Aceitar e deixar
+    na fila seria pior do que recusar: o pedido ficaria parado sem ninguém
+    saber, e dispararia sozinho no dia em que a pausa acabasse. Cancelar e
+    pedir alteração seguem livres — não tocam no OTRS.
+    """
+    if automacao_pausada():
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "A automação do OTRS está pausada: nenhum chamado é aberto, consultado "
+            "ou fechado pelo sistema até ela voltar.")
 
 
 def quem_agiu(x_usuario_sessao: Optional[str] = Header(default=None)) -> str:
@@ -506,7 +522,8 @@ def status_dos_chamados():
 
 
 @app.post("/status/atualizar", tags=["histórico"],
-          dependencies=[Depends(exigir_permissao_de_escrita)])
+          dependencies=[Depends(exigir_permissao_de_escrita),
+                        Depends(exigir_automacao_ativa)])
 def atualizar_status_agora():
     """Pede ao executor que consulte o status agora, sem esperar o ciclo.
 
@@ -593,7 +610,8 @@ def previa_fechamento(chamado_pai: str):
 
 
 @app.post("/fechamentos/respostas", status_code=status.HTTP_202_ACCEPTED,
-          tags=["fechamento"], dependencies=[Depends(exigir_permissao_de_escrita)])
+          tags=["fechamento"], dependencies=[Depends(exigir_permissao_de_escrita),
+                        Depends(exigir_automacao_ativa)])
 def pedir_respostas_todos(quem: str = Depends(quem_agiu)):
     """Pede a leitura do filho de todos os candidatos: uma sessão do OTRS só."""
     try:
@@ -605,7 +623,8 @@ def pedir_respostas_todos(quem: str = Depends(quem_agiu)):
 
 
 @app.post("/fechamentos/{chamado_pai}/respostas", status_code=status.HTTP_202_ACCEPTED,
-          tags=["fechamento"], dependencies=[Depends(exigir_permissao_de_escrita)])
+          tags=["fechamento"], dependencies=[Depends(exigir_permissao_de_escrita),
+                        Depends(exigir_automacao_ativa)])
 def pedir_respostas(chamado_pai: str, quem: str = Depends(quem_agiu)):
     """Pede ao executor que leia o que responderam no filho."""
     try:
@@ -617,7 +636,8 @@ def pedir_respostas(chamado_pai: str, quem: str = Depends(quem_agiu)):
 
 
 @app.post("/fechamentos", status_code=status.HTTP_202_ACCEPTED, tags=["fechamento"],
-          dependencies=[Depends(exigir_permissao_de_escrita)])
+          dependencies=[Depends(exigir_permissao_de_escrita),
+                        Depends(exigir_automacao_ativa)])
 def pedir_fechamento_do_pai(pedido: PedidoFechamento, quem: str = Depends(quem_agiu)):
     """Aprova o fechamento do pai. O executor envia em seguida.
 
@@ -652,7 +672,8 @@ def cancelar_pedido_de_fechamento(fe_id: int, quem: str = Depends(quem_agiu)):
 # ---------------------------------------------------------------- escrita
 @app.post("/agendamentos", response_model=RespostaAgendamento,
           status_code=status.HTTP_201_CREATED, tags=["agendamentos"],
-          dependencies=[Depends(exigir_permissao_de_escrita)])
+          dependencies=[Depends(exigir_permissao_de_escrita),
+                        Depends(exigir_automacao_ativa)])
 def agendar(novo: NovoAgendamento, quem: str = Depends(quem_agiu),
             papel: Optional[str] = Depends(papel_de_quem_agiu)):
     """Cria um agendamento. Sem `executar_em`, sugere D-1 da obra.
@@ -909,7 +930,8 @@ def _estado(ag: dict) -> EstadoExecucao:
 
 @app.post("/execucoes", response_model=EstadoExecucao,
           status_code=status.HTTP_202_ACCEPTED, tags=["execuções"],
-          dependencies=[Depends(exigir_permissao_de_escrita)])
+          dependencies=[Depends(exigir_permissao_de_escrita),
+                        Depends(exigir_automacao_ativa)])
 def iniciar_execucao(nova: NovaExecucao, quem: str = Depends(quem_agiu),
                      papel: Optional[str] = Depends(papel_de_quem_agiu)):
     """Enfileira a criação de um chamado e devolve o id para acompanhar.
@@ -971,7 +993,8 @@ def fila():
 
 @app.post("/agendamentos/{ag_id}/executar", response_model=EstadoExecucao,
           tags=["agendamentos"], summary='"Criar agora": joga um agendamento na fila',
-          dependencies=[Depends(exigir_permissao_de_escrita)])
+          dependencies=[Depends(exigir_permissao_de_escrita),
+                        Depends(exigir_automacao_ativa)])
 def executar_agora(ag_id: int, quem: str = Depends(quem_agiu)):
     """Antecipa um agendamento para a fila de agora, sem esperar a hora marcada.
 
@@ -1008,7 +1031,8 @@ class ReabrirAgendamento(BaseModel):
 
 @app.post("/agendamentos/{ag_id}/reabrir", response_model=RespostaAgendamento,
           tags=["agendamentos"], summary="Devolve à fila um agendamento que falhou",
-          dependencies=[Depends(exigir_permissao_de_escrita)])
+          dependencies=[Depends(exigir_permissao_de_escrita),
+                        Depends(exigir_automacao_ativa)])
 def reabrir(ag_id: int, pedido: ReabrirAgendamento, quem: str = Depends(quem_agiu)):
     """Reabre um agendamento encerrado como `erro`.
 

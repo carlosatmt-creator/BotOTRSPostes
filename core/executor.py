@@ -17,7 +17,7 @@ from core.banco import (AG_ERRO, AG_EXECUTADO, AG_PENDENTE, _finalizar_agendamen
                         destravar_execucoes_interrompidas)
 import core.fechamento as _fe
 from core.cidades import obter_regiao_cidade, recarregar_cidades_se_mudou
-from core.config import LOG_DIR, agora_br
+from core.config import LOG_DIR, agora_br, automacao_pausada
 from core.robo import ChamadoJaExiste, OTRSRobot
 from core.saude import (alertar_chamados_sem_aviso,
                         alertar_execucoes_que_falharam, alertar_se_preciso,
@@ -766,12 +766,38 @@ def _ciclo_fechamento(config):
 def _loop_executor(config, parar=None):
     """Laço principal. `parar` é um Event opcional para encerrar com ordem."""
     logger.info(f"Executor de agendamentos iniciado (ciclo de {EXECUTOR_INTERVALO_S}s).")
+    pausa_anunciada = False
     while not (parar and parar.is_set()):
         # Carimba antes de qualquer trabalho: é o que permite alguém de fora
         # (o `GET /saude`) saber que o executor está vivo. Sem isso, um
         # executor morto é indistinguível de um executor ocioso — a tela segue
         # aceitando pedidos e eles simplesmente não saem.
         registrar_heartbeat()
+
+        # PAUSA (v1.66.0): vivo, mas sem abrir navegador para NADA — nem criar
+        # chamado, nem consultar status, nem fechar pai. Relê o `.env` a cada
+        # volta para despausar sem reiniciar o container. Os alertas seguem
+        # (nenhum abre navegador): disco cheio continua importando.
+        _recarregar_config(config)
+        try:
+            pausado = automacao_pausada(config)
+        except Exception:
+            logger.exception("[executor] não consegui ler a pausa; sigo como pausado")
+            pausado = True      # na dúvida, não tenta login numa conta que pode estar revogada
+        if pausado:
+            if not pausa_anunciada:
+                logger.warning("[executor] automação PAUSADA (OTRS_AUTOMACAO_PAUSADA): "
+                               "nenhum login no OTRS até despausar.")
+                pausa_anunciada = True
+            alertar_se_preciso(config)
+            if parar:
+                parar.wait(EXECUTOR_INTERVALO_S)
+            else:
+                time.sleep(EXECUTOR_INTERVALO_S)
+            continue
+        if pausa_anunciada:
+            logger.warning("[executor] automação DESPAUSADA: voltando a trabalhar.")
+            pausa_anunciada = False
 
         houve_trabalho = False
         try:
