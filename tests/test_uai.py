@@ -269,3 +269,32 @@ def test_api_grava_os_responsaveis(cliente, core, uai):
 def test_api_recusa_uai_sem_responsavel(cliente, core, uai):
     r = cliente.post("/agendamentos", json=_corpo_api(core, UAI))
     assert r.status_code == 422 and "responsável" in r.text
+
+
+# ------------------------------------------------------------------ fase 2: a tela
+def test_destinos_publica_a_regra_do_nucleo(cliente):
+    """A tela decide o que mostrar por aqui; ela não tem cópia da regra."""
+    r = cliente.get("/destinos").json()
+    assert r["padrao"] == "otrs" and r["por_empresa"] == {UAI: "flowisp"}
+    assert r["url_tarefas_flowisp"] == "https://flowisp.uaitelecom.com.br/dashboard/tasks"
+
+
+def test_responsaveis_pela_api_e_502_quando_o_flowisp_falha(cliente, monkeypatch):
+    import api
+    lista = {"time": "INFRA", "responsaveis": [{"id": DOUGLAS, "nome": "Douglas Batista"}],
+             "padrao": [DOUGLAS]}
+    monkeypatch.setattr(api, "responsaveis_do_time", lambda config: lista)
+    assert cliente.get("/flowisp/responsaveis").json() == lista
+
+    def recusa(config):
+        raise fl.LoginRecusado("O FlowISP recusou o e-mail ou a senha.")
+    monkeypatch.setattr(api, "responsaveis_do_time", recusa)
+    r = cliente.get("/flowisp/responsaveis")
+    assert r.status_code == 502 and "recusou o e-mail" in r.json()["detail"]
+
+
+def test_agendamento_diz_o_destino(cliente, core, uai):
+    uai_id = cliente.post("/agendamentos", json=_corpo_api(core, UAI, responsaveis=[DOUGLAS])).json()["id"]
+    onnet_id = cliente.post("/agendamentos", json=_corpo_api(core, "OnNet")).json()["id"]
+    assert cliente.get(f"/agendamentos/{uai_id}").json()["destino"] == "flowisp"
+    assert cliente.get(f"/agendamentos/{onnet_id}").json()["destino"] == "otrs"

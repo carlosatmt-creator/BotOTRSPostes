@@ -178,6 +178,16 @@ CHAVES_EDITAVEIS_PAINEL = {
     "NUMERO_TENTATIVAS": "inteiro",
     "DELAY_ENTRE_TENTATIVAS": "inteiro",
     "MODO_HEADLESS": "booleano",
+    # A conta do FlowISP (Uai Telecom, v1.67.0), a mesma lógica da do OTRS. A
+    # URL do FlowISP NÃO entra: é nela que a senha viaja, e a do OTRS precisou
+    # de lista de hosts permitidos justamente por isso (`erro_da_url_do_otrs`).
+    # Fora do painel, ela só muda pelo `.env` do servidor.
+    # "texto_opcional": em branco é aceito. Diferente do `USUARIO` do OTRS,
+    # sem o qual o robô não anda, o FlowISP só é usado pela Uai — e o `.env`
+    # nasce sem esta chave. Exigir preenchimento faria o ciclo mais óbvio de
+    # quem usa a API (ler, mudar um campo, devolver tudo) responder 422.
+    "FLOWISP_EMAIL": "texto_opcional",
+    "FLOWISP_SENHA": "segredo",
 }
 
 def _relido_do_env(chave, texto):

@@ -194,8 +194,13 @@ def salvar_cidades_por_empresa(dados):
     # gravação, mas também não pode morrer só no log do servidor.
     return aviso_backup
 
-def validar_mapa_cidades(mapa):
+def validar_mapa_cidades(mapa, empresa=None):
     """Confere um mapa {cidade: regional} de UMA empresa. Devolve (erros, avisos).
+
+    `empresa` só muda o aviso de fila ROT: empresa que não vai para o OTRS (a
+    Uai Telecom, que vai para o FlowISP) não tem fila nenhuma, e avisar que
+    "chamados dessas cidades vão falhar" seria mentira que ensina a ignorar
+    aviso.
 
     Erro impede a gravação; aviso não. Regional sem fila ROT mapeada é aviso
     porque o dado já existente pode estar assim (o caso de "São Paulo") e
@@ -218,6 +223,9 @@ def validar_mapa_cidades(mapa):
             erros.append(f"Cidade repetida: '{nome}'.")
         vistas.add(nome.lower())
 
+    from core.destinos import DESTINO_OTRS, destino_da_empresa
+    if destino_da_empresa(empresa) != DESTINO_OTRS:
+        return (erros, [])
     sem_fila = sorted({
         (r or "").strip() for r in mapa.values()
         if (r or "").strip() and (r or "").strip() not in FILA_ROT_POR_REGIONAL

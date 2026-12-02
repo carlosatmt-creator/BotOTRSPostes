@@ -344,6 +344,7 @@ def test_chave_de_regional_inexistente_passa_calada_HOJE():
 #   que é exatamente o formato do bug original.
 TIPO_DO_PAINEL_EM_PYTHON = {
     "texto": str,
+    "texto_opcional": str,   # FLOWISP_EMAIL (v1.67.0): em branco é aceito
     "segredo": str,
     "inteiro": int,
     "booleano": bool,

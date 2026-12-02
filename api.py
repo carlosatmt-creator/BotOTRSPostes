@@ -58,7 +58,9 @@ from core import (AG_ERRO, AG_EXECUTANDO, AG_PENDENTE, AnexoInvalido,
                   AlteracaoRecusada, listar_pedidos_de_alteracao, pedir_alteracao,
                   aprovar_pedido_de_alteracao, recusar_pedido_de_alteracao,
                   PAPEL_OPERADOR, automacao_pausada,
-                  DESTINO_OTRS, destino_da_empresa,
+                  DESTINO_OTRS, DESTINO_POR_EMPRESA, destino_da_empresa,
+                  FLOWISP_URL_PADRAO, ErroFlowISP, limpar_cache_de_responsaveis,
+                  responsaveis_do_time,
                   visao_de_fechamento, _candidato_a_fechamento,
                   login_recusado_ativo, verificacao_mais_recente,
                   validar_config_painel, validar_dados, validar_mapa_cidades,
@@ -220,6 +222,10 @@ class RespostaAgendamento(BaseModel):
     # Quem criou, pelo login. Nulo no que veio de antes da v1.61.0 e de quem
     # entra sem passar pelo proxy.
     criado_por: Optional[str] = None
+    # "otrs" ou "flowisp" (v1.67.0). Na Uai, `chamado_pai` é o id da TAREFA
+    # no FlowISP, e a tela precisa saber disso para não chamá-lo de "chamado
+    # pai no OTRS" — justamente na mensagem que explica por que não reabrir.
+    destino: str = DESTINO_OTRS
 
 
 def _data_ou_nada(valor):
@@ -350,6 +356,7 @@ def _para_resposta(ag: dict) -> RespostaAgendamento:
         chamado_filho=ag.get("chamado_filho"),
         ultimo_erro=ag.get("ultimo_erro"),
         criado_por=ag.get("criado_por"),
+        destino=destino_da_empresa(dados.get("empresa")),
     )
 
 
@@ -469,6 +476,39 @@ def cidades(empresa: Optional[str] = None):
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"Empresa '{empresa}' não existe.")
         return {empresa: CIDADES_POR_EMPRESA[empresa]}
     return CIDADES_POR_EMPRESA
+
+
+@app.get("/destinos", tags=["dados de apoio"])
+def destinos():
+    """Para onde vai o chamado de cada empresa (v1.67.0).
+
+    Só as empresas com destino próprio aparecem em `por_empresa`; as demais vão
+    para o `padrao` (OTRS). A tela usa isto para decidir o que mostrar — a
+    lista de responsáveis só existe para a Uai — e, com o OTRS pausado, quais
+    empresas ainda podem abrir chamado. A regra mora no núcleo
+    (`core/destinos.py`); o front não tem cópia dela.
+    """
+    url = (ConfigManager().get("FLOWISP_URL", "") or FLOWISP_URL_PADRAO).rstrip("/")
+    return {"padrao": DESTINO_OTRS, "por_empresa": dict(DESTINO_POR_EMPRESA),
+            "url_tarefas_flowisp": f"{url}/dashboard/tasks"}
+
+
+@app.get("/flowisp/responsaveis", tags=["dados de apoio"])
+def responsaveis_flowisp():
+    """Os membros do time INFRA no FlowISP, para o formulário da Uai Telecom.
+
+    É a ÚNICA rota que fala com um sistema externo durante a requisição, e
+    pode porque só LÊ (três GETs, ~1-2s) — quem cria tarefa continua sendo o
+    executor. A lista fica 10 minutos na memória (`CACHE_RESPONSAVEIS_S`):
+    sem isso, cada formulário aberto seria um login com a conta do dono.
+
+    502, e não 500, quando o FlowISP falha: o defeito está do outro lado, e a
+    mensagem diz qual (senha recusada, time inexistente, sem resposta).
+    """
+    try:
+        return responsaveis_do_time(ConfigManager())
+    except ErroFlowISP as e:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"FlowISP: {e}")
 
 
 @app.get("/changelog", tags=["dados de apoio"])
@@ -1207,6 +1247,8 @@ class ConfigPainel(BaseModel):
     NUMERO_TENTATIVAS: Optional[int] = None
     DELAY_ENTRE_TENTATIVAS: Optional[int] = None
     MODO_HEADLESS: Optional[bool] = None
+    FLOWISP_EMAIL: Optional[str] = None
+    FLOWISP_SENHA: Optional[str] = Field(default=None, description="Só envie para trocar; nunca é devolvido na leitura.")
 
 
 class Supervisor(BaseModel):
@@ -1292,8 +1334,12 @@ def gravar_config(novo: ConfigPainel, config: ConfigManager = Depends(exigir_sen
     if not valores:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Nada foi enviado para gravar.")
 
-    if "SENHA" in valores and not str(valores["SENHA"]).strip():
-        valores.pop("SENHA")   # campo vazio = manter, não apagar
+    # Segredo em branco = manter, não apagar. Vale para TODO segredo da lista
+    # (a senha do OTRS e, desde a v1.67.0, a do FlowISP): apagar a credencial
+    # por omissão deixaria o robô sem login na próxima execução.
+    for chave, tipo in CHAVES_EDITAVEIS_PAINEL.items():
+        if tipo == "segredo" and chave in valores and not str(valores[chave]).strip():
+            valores.pop(chave)
 
     erros = validar_config_painel(valores)
     if erros:
@@ -1304,6 +1350,9 @@ def gravar_config(novo: ConfigPainel, config: ConfigManager = Depends(exigir_sen
             valor = str(bool(valor))
         config.set(chave, str(valor))
     config.save()
+    if any(c.startswith("FLOWISP_") for c in valores):
+        # A lista de responsáveis guardada veio da conta ANTIGA.
+        limpar_cache_de_responsaveis()
 
     alteradas = sorted(valores)
     # SÓ as chaves, nunca os valores: `SENHA` passa por aqui. E o autor — é o
@@ -1360,13 +1409,17 @@ def gravar_cidades(empresa: str, mapa: dict[str, str], quem: str = Depends(quem_
     Substitui, não mescla: é como a aba funciona (a grade inteira é o estado
     desejado), e mesclar tornaria impossível remover cidade.
     """
-    if empresa not in CIDADES_POR_EMPRESA:
+    # Empresa conhecida = a que já tem cidades OU a que tem destino próprio
+    # (v1.67.0). A Uai Telecom nasce sem cidade nenhuma, e sem a segunda parte
+    # não haveria como cadastrar a primeira pela aba.
+    conhecidas = set(CIDADES_POR_EMPRESA) | set(DESTINO_POR_EMPRESA)
+    if empresa not in conhecidas:
         raise HTTPException(
             status.HTTP_404_NOT_FOUND,
-            f"Empresa '{empresa}' não existe. Conhecidas: {', '.join(sorted(CIDADES_POR_EMPRESA))}.",
+            f"Empresa '{empresa}' não existe. Conhecidas: {', '.join(sorted(conhecidas))}.",
         )
     limpo = {(c or "").strip(): (r or "").strip() for c, r in mapa.items()}
-    erros, avisos = validar_mapa_cidades(limpo)
+    erros, avisos = validar_mapa_cidades(limpo, empresa)
     if erros:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "; ".join(erros))
 

@@ -567,3 +567,47 @@ def test_url_de_outro_host_nao_e_gravada(cliente, tmp_path):
 
     assert _env(tmp_path) == antes
     assert cliente.put("/config", json={"URL_SISTEMA": "https://otrs.exemplo/novo"}).status_code == 200
+
+
+# --------------------------------------------------------------------------
+# Uai Telecom / FlowISP (v1.67.0)
+# --------------------------------------------------------------------------
+def test_credenciais_do_flowisp_pelo_painel(cliente, tmp_path, monkeypatch):
+    for chave in ("FLOWISP_EMAIL", "FLOWISP_SENHA"):
+        monkeypatch.delenv(chave, raising=False)
+    lido = cliente.get("/config").json()
+    assert lido["FLOWISP_SENHA"] is None and lido["flowisp_senha_configurada"] is False
+
+    r = cliente.put("/config", json={"FLOWISP_EMAIL": "carlos@uai", "FLOWISP_SENHA": "s3nh@"})
+    assert r.status_code == 200, r.text
+    assert "FLOWISP_EMAIL=carlos@uai" in _env(tmp_path)
+    lido = cliente.get("/config").json()
+    assert lido["flowisp_senha_configurada"] is True
+    assert "s3nh@" not in json.dumps(lido), "segredo nunca sai na leitura"
+
+    # Em branco = manter, igual à senha do OTRS.
+    assert cliente.put("/config", json={"FLOWISP_SENHA": "  "}).status_code == 200
+    assert "s3nh@" in _env(tmp_path)
+
+
+def test_trocar_a_conta_do_flowisp_esquece_os_responsaveis(cliente, monkeypatch):
+    import api
+    chamadas = []
+    monkeypatch.setattr(api, "limpar_cache_de_responsaveis", lambda: chamadas.append(1))
+    cliente.put("/config", json={"TIMEOUT_PADRAO": 25})
+    assert chamadas == [], "mudar outra coisa não precisa reler o FlowISP"
+    cliente.put("/config", json={"FLOWISP_EMAIL": "outro@uai"})
+    assert chamadas == [1]
+
+
+def test_uai_ganha_cidades_pela_aba_sem_aviso_de_fila(cliente, core):
+    """A Uai nasce sem cidade nenhuma; sem isto a primeira não teria como entrar.
+    E ela não tem fila no OTRS, então o aviso de 'fila ROT' seria mentira."""
+    from core import CIDADES_POR_EMPRESA
+    assert "Uai Telecom" not in CIDADES_POR_EMPRESA
+    r = cliente.put("/cidades/Uai Telecom", json={"Paracatu": "Noroeste"})
+    assert r.status_code == 200, r.text
+    assert r.json()["avisos"] == []
+    assert CIDADES_POR_EMPRESA["Uai Telecom"] == {"Paracatu": "Noroeste"}
+    # Empresa inventada continua recusada.
+    assert cliente.put("/cidades/Inventada", json={"X": "Y"}).status_code == 404

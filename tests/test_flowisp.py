@@ -227,3 +227,62 @@ def test_prazo_iso():
     assert fl.prazo_iso("05/01/2027") == "2027-01-05"
     with pytest.raises(ValueError):
         fl.prazo_iso("2027-01-05")
+
+
+# ------------------------------------------------------------------ responsáveis (fase 2)
+class ConfigFalsa(dict):
+    def get(self, chave, padrao=None):
+        return super().get(chave, padrao)
+
+
+def _config(email="carlos@uai"):
+    return ConfigFalsa(FLOWISP_URL="https://flowisp.teste", FLOWISP_EMAIL=email,
+                       FLOWISP_SENHA="segredo")
+
+
+@pytest.fixture
+def sem_cache():
+    fl.limpar_cache_de_responsaveis()
+    yield
+    fl.limpar_cache_de_responsaveis()
+
+
+def test_responsaveis_trazem_o_padrao_marcado_pelo_nome(sem_cache):
+    r = fl.responsaveis_do_time(_config(), sessao=SessaoFalsa())
+    assert r == {"time": "INFRA",
+                 "responsaveis": [{"id": DOUGLAS, "nome": "Douglas Batista"},
+                                  {"id": CARLOS, "nome": "Carlos Matias"}],
+                 "padrao": [DOUGLAS]}
+
+
+def test_responsaveis_ficam_em_cache_ate_expirar(sem_cache):
+    """Sem o cache, cada formulário aberto seria um login com a conta do dono."""
+    relogio = [1000.0]
+    fl.responsaveis_do_time(_config(), sessao=SessaoFalsa(), agora=lambda: relogio[0])
+    s = SessaoFalsa()
+    relogio[0] += fl.CACHE_RESPONSAVEIS_S - 1
+    fl.responsaveis_do_time(_config(), sessao=s, agora=lambda: relogio[0])
+    assert s.chamadas == [], "dentro da validade não pode entrar de novo"
+    relogio[0] += 2
+    fl.responsaveis_do_time(_config(), sessao=s, agora=lambda: relogio[0])
+    assert ("POST", "/auth/login") in s.rotas(), "vencido, relê"
+
+
+def test_conta_trocada_nao_herda_a_lista_da_antiga(sem_cache):
+    fl.responsaveis_do_time(_config("a@uai"), sessao=SessaoFalsa())
+    s = SessaoFalsa()
+    fl.responsaveis_do_time(_config("b@uai"), sessao=s)
+    assert s.chamadas, "outra conta pode enxergar outro time"
+    fl.limpar_cache_de_responsaveis()
+    s = SessaoFalsa()
+    fl.responsaveis_do_time(_config("b@uai"), sessao=s)
+    assert s.chamadas, "limpar o cache obriga a reler"
+
+
+def test_erro_nao_fica_guardado(sem_cache):
+    with pytest.raises(fl.LoginRecusado):
+        fl.responsaveis_do_time(_config(),
+                                sessao=SessaoFalsa(falhas={("POST", "/auth/login"): 401}))
+    s = SessaoFalsa()
+    fl.responsaveis_do_time(_config(), sessao=s)
+    assert s.chamadas, "uma senha corrigida tem de valer na próxima abertura"

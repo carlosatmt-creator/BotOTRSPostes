@@ -209,6 +209,8 @@ ROTAS_DAS_TRES_ABAS = [
     ("post", "/api/agendamentos/7/reabrir"), ("post", "/api/agendamentos/7/pedidos"),
     ("get", "/api/pedidos-de-alteracao"), ("get", "/api/status"),
     ("post", "/api/status/atualizar"), ("get", "/api/historico"),
+    # O formulário da Uai Telecom (v1.67.0) é da aba Troca de Postes.
+    ("get", "/api/destinos"), ("get", "/api/flowisp/responsaveis"),
 ]
 
 

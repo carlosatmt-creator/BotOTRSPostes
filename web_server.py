@@ -108,6 +108,10 @@ PREFIXOS_ADMIN = ("config", "reconhecimentos")
 _ID = r"\d+"
 ROTAS_DO_OPERADOR = (
     ("GET", "cidades"),
+    # A Uai Telecom no formulário (v1.67.0): para onde vai cada empresa e a
+    # lista de responsáveis do FlowISP. As duas só leem.
+    ("GET", "destinos"),
+    ("GET", "flowisp/responsaveis"),
     ("GET", "horario/leitura"),
     ("POST", "anexos"),
     ("POST", "execucoes"),

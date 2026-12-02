@@ -62,8 +62,10 @@ from core.cidades import (CIDADES_JSON_PATH, CIDADES_POR_EMPRESA,
                           recarregar_cidades_se_mudou,
                           salvar_cidades_por_empresa, validar_mapa_cidades)
 from core.config import automacao_pausada
-from core.destinos import (DESTINO_FLOWISP, DESTINO_OTRS, EMPRESA_UAI,
-                           destino_da_empresa, destino_do_agendamento)
+from core.destinos import (DESTINO_FLOWISP, DESTINO_OTRS, DESTINO_POR_EMPRESA,
+                           EMPRESA_UAI, destino_da_empresa, destino_do_agendamento)
+from core.flowisp import (FLOWISP_URL_PADRAO, ErroFlowISP,
+                          limpar_cache_de_responsaveis, responsaveis_do_time)
 from core.config import (BASE_DIR, CHANGELOG_PATH, CHAVES_EDITAVEIS_PAINEL,
                          FUSO_BRASIL, LOG_DIR, VERSAO,
                          ConfigManager, agora_br, carregar_changelog,
@@ -157,7 +159,9 @@ __all__ = [
     "progresso_da_consulta",
     "TAMANHO_MAXIMO_ANEXO_BYTES", "TEMP_UPLOADS_DIR", "TIPO_CHAMADO",
     "automacao_pausada",
-    "DESTINO_FLOWISP", "DESTINO_OTRS", "EMPRESA_UAI",
+    "DESTINO_FLOWISP", "DESTINO_OTRS", "DESTINO_POR_EMPRESA", "EMPRESA_UAI",
+    "FLOWISP_URL_PADRAO", "ErroFlowISP", "limpar_cache_de_responsaveis",
+    "responsaveis_do_time",
     "destino_da_empresa", "destino_do_agendamento",
     "VERSAO", "AG_ERRO_JANELA_H", "BACKUP_MAX_H", "ultimo_backup",
     "_finalizar_agendamento", "_painel_esta_bloqueado",

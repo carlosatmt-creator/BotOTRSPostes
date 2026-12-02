@@ -37,6 +37,8 @@ Duas regras que não podem cair:
 """
 import logging
 import os
+import threading
+import time as _relogio
 from datetime import datetime
 
 import requests
@@ -51,6 +53,15 @@ TIME_PADRAO = "INFRA"
 TIPO_PADRAO = "Troca de Poste"        # NÃO "Troca de Poste Global": é o que as
                                       # tarefas criadas à mão até hoje usam
 PRIORIDADE_PADRAO = "normal"
+# Quem a tela já traz marcado. É sugestão, não regra: o operador desmarca e
+# escolhe outro. Pelo NOME, como o time e o tipo — quem não estiver no time
+# simplesmente não vem marcado.
+RESPONSAVEIS_PADRAO = ("Douglas Batista",)
+
+# Quanto tempo a lista de responsáveis vale na memória da API. A lista muda
+# quando alguém entra ou sai do time INFRA, coisa de semanas; sem o cache, cada
+# formulário aberto seria um login no FlowISP com a conta do dono.
+CACHE_RESPONSAVEIS_S = 600
 
 TIMEOUT_PADRAO_S = 20
 
@@ -254,6 +265,43 @@ class ClienteFlowISP:
             except Exception as e:
                 avisos.append(f"anexo {nome} não foi enviado ({e})")
         return {"id": tid, "titulo": titulo, "avisos": avisos}
+
+
+_cache_responsaveis = {}
+_trava_cache = threading.Lock()
+
+
+def limpar_cache_de_responsaveis():
+    """Esquece a lista guardada. A troca de credencial pelo painel chama isto:
+    a conta nova pode enxergar outro time."""
+    with _trava_cache:
+        _cache_responsaveis.clear()
+
+
+def responsaveis_do_time(config, sessao=None, agora=_relogio.monotonic):
+    """A lista que o formulário mostra: `{time, responsaveis: [{id, nome}], padrao: [ids]}`.
+
+    SÓ LEITURA, e é por isso que pode rodar dentro de uma requisição HTTP da
+    API: são três GETs (~1-2s), nada é criado. Quem cria tarefa continua sendo
+    o executor. Erro levanta `ErroFlowISP` para a rota traduzir; erro não é
+    guardado no cache — a próxima abertura tenta de novo.
+    """
+    chave = ((config.get("FLOWISP_URL") or FLOWISP_URL_PADRAO).rstrip("/"),
+             (config.get("FLOWISP_EMAIL") or "").strip().lower())
+    with _trava_cache:
+        guardado = _cache_responsaveis.get(chave)
+        if guardado and agora() - guardado[0] < CACHE_RESPONSAVEIS_S:
+            return guardado[1]
+    with ClienteFlowISP.da_config(config, sessao=sessao) as cliente:
+        membros = cliente.membros(cliente.time_por_nome(TIME_PADRAO))
+    resultado = {
+        "time": TIME_PADRAO,
+        "responsaveis": membros,
+        "padrao": [m["id"] for m in membros if m["nome"].strip() in RESPONSAVEIS_PADRAO],
+    }
+    with _trava_cache:
+        _cache_responsaveis[chave] = (agora(), resultado)
+    return resultado
 
 
 def _mensagem(resp):
