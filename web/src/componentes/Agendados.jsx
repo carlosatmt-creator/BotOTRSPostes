@@ -5,6 +5,7 @@ import {
   motivoParaNaoReabrir, obraPerto, particionarAgendamentos, pendentePorAgendamento, podeReabrir,
   precisamDeAcao, textoDeConfirmacao, textoDePedido,
 } from '../agendados-dados.js'
+import { DESTINO_FLOWISP, idCurto } from '../destinos.js'
 import PainelExecucao from './PainelExecucao.jsx'
 import {
   AlertCircle, AlertTriangle, Ban, Bot, CalendarClock, Check, CheckCircle2, Clock,
@@ -504,7 +505,14 @@ export default function Agendados({ aoMudar, ehAdmin = false }) {
                     <td className={TD}>{a.cidade || <span className="text-zinc-600">—</span>}</td>
                     <td className={TD}><SeloStatus status={a.status} /></td>
                     <td className={TD}>
-                      {a.chamado_pai
+                      {a.chamado_pai && a.destino === DESTINO_FLOWISP ? (
+                        // Uai Telecom: o id da tarefa no FlowISP é um UUID.
+                        <span className="flex items-center gap-1.5 whitespace-nowrap"
+                              title={a.chamado_pai}>
+                          <NumeroChamado>{idCurto(a.chamado_pai)}</NumeroChamado>
+                          <Selo tom="info">FlowISP</Selo>
+                        </span>
+                      ) : a.chamado_pai
                         ? <NumeroChamado>{a.chamado_pai}</NumeroChamado>
                         : <span className="text-zinc-600">—</span>}
                     </td>

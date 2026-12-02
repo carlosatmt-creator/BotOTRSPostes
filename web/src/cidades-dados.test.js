@@ -7,7 +7,7 @@
 // colapsado. Sem a conferência da tela, ninguém recusa nada.
 import { describe, expect, it } from 'vitest'
 
-import { cidadesRepetidas, montarMapaCidades } from './cidades-dados.js'
+import { cidadesRepetidas, comEmpresasDeDestino, montarMapaCidades } from './cidades-dados.js'
 
 describe('cidades repetidas', () => {
   it('não acusa nada numa lista sem repetição', () => {
@@ -97,5 +97,23 @@ describe('mapa enviado à API', () => {
 
   it('lista vazia vira mapa vazio, não erro', () => {
     expect(montarMapaCidades([])).toEqual({})
+  })
+})
+
+describe('comEmpresasDeDestino', () => {
+  const DESTINOS = { padrao: 'otrs', por_empresa: { 'Uai Telecom': 'flowisp' } }
+
+  it('a Uai aparece vazia para receber a primeira cidade', () => {
+    expect(comEmpresasDeDestino({ OnNet: { A: 'r' } }, DESTINOS))
+      .toEqual({ 'Uai Telecom': {}, OnNet: { A: 'r' } })
+  })
+
+  it('quem já tem cidades fica como veio', () => {
+    const cidades = { 'Uai Telecom': { Paracatu: 'Noroeste' } }
+    expect(comEmpresasDeDestino(cidades, DESTINOS)).toEqual(cidades)
+  })
+
+  it('sem destinos, nada muda', () => {
+    expect(comEmpresasDeDestino({ OnNet: {} }, null)).toEqual({ OnNet: {} })
   })
 })

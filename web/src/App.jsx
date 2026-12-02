@@ -342,12 +342,20 @@ export default function App() {
             tela usa para pular direto ao conteúdo, sem reler cabeçalho e abas a
             cada troca. Era a segunda falha de acessibilidade apontada. */}
         <main className="space-y-5">
-          {/* Pausado, o formulário sai: a API recusaria o envio, e deixar
-              alguém preencher tudo para só então ouvir "não" é pior. */}
-          {pausado && ['formulario', 'notificacoes'].includes(abaMostrada) && (
+          {/* Pausado, o OTRS sai do formulário: a API recusaria o envio, e
+              deixar alguém preencher tudo para só então ouvir "não" é pior.
+              Desde a v1.67.0 a pausa é SÓ do OTRS — a Troca de Postes segue
+              oferecendo a Uai Telecom (FlowISP), e é o `Formulario` que
+              filtra as empresas. Notificações e Mutirões são só do OTRS. */}
+          {pausado && abaMostrada === 'notificacoes' && (
             <Vazio>A abertura de chamados está pausada.</Vazio>
           )}
-          {abaMostrada === 'formulario' && !pausado && <Formulario aoMudarAgendamentos={atualizarCabecalho} />}
+          {abaMostrada === 'formulario' && (
+            // `key` muda com a pausa: o formulário remonta e reescolhe a empresa
+            // em vez de herdar uma do OTRS escolhida antes de pausar.
+            <Formulario key={pausado ? 'formulario-pausado' : 'formulario'}
+                        aoMudarAgendamentos={atualizarCabecalho} pausado={pausado} />
+          )}
           {/* Mesmo componente, outro conjunto de tipos: Agendados e Histórico
               continuam cuidando dos dois fluxos, sem tela nova para nenhum. */}
           {abaMostrada === 'notificacoes' && !pausado && (

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../api.js'
-import { cidadesRepetidas, montarMapaCidades } from '../cidades-dados.js'
+import { cidadesRepetidas, comEmpresasDeDestino, montarMapaCidades } from '../cidades-dados.js'
+import { ehFlowisp } from '../destinos.js'
 import { AlertCircle, AlertTriangle, Building2, CheckCircle2, Plus, Save,
          X } from 'lucide-react'
 import { Aviso, Botao, CABECALHO_TABELA, CAMPO, CORPO_TABELA, Cartao,
@@ -15,10 +16,16 @@ export default function ConfigCidades() {
   const [avisos, definirAvisos] = useState([])
   const [salvando, definirSalvando] = useState(false)
 
+  // Os destinos só acrescentam a empresa que ainda não tem cidade (a Uai, na
+  // v1.67.0). Se a rota falhar, a aba segue como antes.
+  const [destinos, definirDestinos] = useState(null)
+
   useEffect(() => {
-    api.cidades().then((d) => {
-      definirPorEmpresa(d)
-      definirEmpresa(Object.keys(d).sort()[0] || '')
+    Promise.all([api.cidades(), api.destinos().catch(() => null)]).then(([d, dest]) => {
+      definirDestinos(dest)
+      const completo = comEmpresasDeDestino(d, dest)
+      definirPorEmpresa(completo)
+      definirEmpresa(Object.keys(completo).sort()[0] || '')
     }).catch((e) => definirErro(e.message))
   }, [])
 
@@ -75,7 +82,7 @@ export default function ConfigCidades() {
       definirAvisos(r.avisos || [])
       // Recarrega do servidor: é a única forma de refletir o que ficou de fato
       // gravado, incluindo eventual normalização.
-      definirPorEmpresa(await api.cidades())
+      definirPorEmpresa(comEmpresasDeDestino(await api.cidades(), destinos))
     } catch (e) {
       definirErro(e.message)
     } finally {
@@ -94,12 +101,22 @@ export default function ConfigCidades() {
       ))}
 
       <Cartao icone={Building2} titulo="Cidades por empresa" className="space-y-4">
-        <p className="text-xs text-zinc-500 leading-relaxed">
-          Cada cidade precisa de uma <strong className="text-zinc-300">regional</strong>, que
-          decide para qual fila ROT o chamado filho vai. Regional sem fila mapeada faz a
-          automação parar depois de criar o chamado pai — por isso o servidor avisa quando
-          isso acontece.
-        </p>
+        {ehFlowisp(destinos, empresa) ? (
+          // A Uai (v1.67.0) não passa pelo OTRS: a regional só aparece no texto
+          // da tarefa. Repetir aqui a explicação da fila ROT ensinaria errado.
+          <p className="text-xs text-zinc-500 leading-relaxed">
+            A {empresa} recebe a tarefa no FlowISP, sem fila do OTRS: a{' '}
+            <strong className="text-zinc-300">regional</strong> é obrigatória, mas só
+            aparece no texto da tarefa.
+          </p>
+        ) : (
+          <p className="text-xs text-zinc-500 leading-relaxed">
+            Cada cidade precisa de uma <strong className="text-zinc-300">regional</strong>, que
+            decide para qual fila ROT o chamado filho vai. Regional sem fila mapeada faz a
+            automação parar depois de criar o chamado pai — por isso o servidor avisa quando
+            isso acontece.
+          </p>
+        )}
 
         <div className="max-w-xs">
           <Rotulo htmlFor="emp-cid">Empresa</Rotulo>

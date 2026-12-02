@@ -96,10 +96,20 @@ export function assuntoSugerido({ perfil, cidade, dataObra, origem }) {
  * do chamado, onde a quebra de linha e o recuo que o operador colou são
  * conteúdo. Dos anexos vai só o `id`, que é o que o servidor usa para achar o
  * arquivo em `temp_uploads/`; o nome e o tamanho existem para a tela mostrar.
+ *
+ * `flowisp` (v1.67.0, Uai Telecom) muda dois campos, pelo mesmo motivo do
+ * `horario` acima — trocar de empresa não apaga o que já foi marcado:
+ *
+ * - `responsaveis` só viaja para o FlowISP. Para o OTRS vai VAZIO, nunca a
+ *   sobra de quando a Uai estava escolhida;
+ * - `enviar_whatsapp` vai FALSE para o FlowISP: a Uai não avisa ninguém por
+ *   enquanto (decisão de 02/12/2026), e a caixa marcada numa empresa do OTRS
+ *   não pode atravessar a troca.
  */
 export function montarChamado({
   perfil, empresa, cidade, tipoServico, dataObra, assunto, localizacao, texto,
   horario, qtdPostes, qtdNaoInformada, enviarWhats, arquivos,
+  flowisp = false, responsaveis = [],
 }) {
   return {
     empresa, cidade, tipo_servico: tipoServico,
@@ -108,7 +118,20 @@ export function montarChamado({
     horario: perfil.temHorario ? horario : '',
     qtd_postes: !perfil.temQtdPostes ? 'Não informada'
       : (qtdNaoInformada ? 'Não informada' : String(qtdPostes)),
-    enviar_whatsapp: enviarWhats,
+    enviar_whatsapp: flowisp ? false : enviarWhats,
     anexos: arquivos.map((a) => a.id),
+    responsaveis: flowisp ? [...responsaveis] : [],
   }
+}
+
+/**
+ * O que falta para mandar à Uai Telecom: ao menos um responsável.
+ *
+ * O servidor recusa do mesmo jeito (`validar_dados`), mas a recusa de lá
+ * chega como texto solto; aqui ela marca o campo e leva o foco até ele, como
+ * os outros erros do formulário. Fora do FlowISP não há o que cobrar.
+ */
+export function problemasDoDestino({ flowisp, responsaveis }) {
+  if (!flowisp || (responsaveis || []).length > 0) return []
+  return [{ campo: 'responsaveis', mensagem: 'Escolha ao menos um responsável no FlowISP.' }]
 }

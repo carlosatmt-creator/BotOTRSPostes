@@ -42,10 +42,14 @@ export const NUMERICOS = ['TIMEOUT_PADRAO', 'TIMEOUT_LOGIN', 'TIMEOUT_NAVEGACAO'
  * legítimo `false` é indistinguível de "vazio" no teste do item 2. Sem enviar
  * sempre, desmarcar a caixa não teria efeito nenhum — a caixa voltaria marcada
  * na próxima carga e ninguém entenderia por quê.
+ *
+ * A conta do FlowISP (v1.67.0, Uai Telecom) segue as mesmas regras: o e-mail
+ * só viaja preenchido, e a senha em branco é MANTER — apagá-la deixaria a Uai
+ * sem tarefa na próxima execução, com o mesmo "erro longe daqui" do OTRS.
  */
-export function montarParametros(config, senhaOtrs) {
+export function montarParametros(config, senhaOtrs, senhaFlowisp = '') {
   const enviar = {}
-  for (const chave of ['USUARIO', 'URL_SISTEMA', ...NUMERICOS]) {
+  for (const chave of ['USUARIO', 'URL_SISTEMA', 'FLOWISP_EMAIL', ...NUMERICOS]) {
     if (config[chave] !== undefined && config[chave] !== null && config[chave] !== '') {
       enviar[chave] = NUMERICOS.includes(chave) ? Number(config[chave]) : config[chave]
     }
@@ -55,5 +59,6 @@ export function montarParametros(config, senhaOtrs) {
   // vazio apagaria a credencial e o robô ficaria sem login na próxima
   // execução — erro que só apareceria longe daqui.
   if (senhaOtrs.trim()) enviar.SENHA = senhaOtrs
+  if (senhaFlowisp.trim()) enviar.FLOWISP_SENHA = senhaFlowisp
   return enviar
 }

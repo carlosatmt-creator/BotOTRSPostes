@@ -249,3 +249,15 @@ describe('pedidos de alteração (v1.65.0)', () => {
     expect(decisoesRecentes(recentes, agora).map((p) => p.id)).toEqual([1])
   })
 })
+
+describe('motivoParaNaoReabrir na Uai Telecom (FlowISP)', () => {
+  it('tarefa já criada: fala de TAREFA no FlowISP, não de chamado no OTRS', () => {
+    const m = motivoParaNaoReabrir({ status: 'erro', destino: 'flowisp', chamado_pai: 'tarefa-1' })
+    expect(m).toContain('A tarefa tarefa-1 já existe no FlowISP')
+    expect(m).not.toContain('OTRS')
+  })
+
+  it('sem tarefa criada, reabrir é permitido', () => {
+    expect(motivoParaNaoReabrir({ status: 'erro', destino: 'flowisp', chamado_pai: null })).toBe(null)
+  })
+})

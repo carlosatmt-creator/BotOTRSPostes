@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api.js'
+import { DESTINO_FLOWISP, idCurto } from '../destinos.js'
 import {
   OPCOES_POR_PAGINA,
   carregarHistoricoInteiro,
@@ -95,8 +96,28 @@ function Chamado({ numero, situacao, ticketId, modelo, modeloId }) {
   )
 }
 
+/**
+ * A tarefa do FlowISP (Uai Telecom, v1.67.0) no lugar do chamado pai.
+ *
+ * O id é um UUID de 36 caracteres; a célula mostra os 8 primeiros e o id
+ * inteiro no `title`. O link leva à lista de tarefas do FlowISP — o endereço
+ * de UMA tarefa ainda não foi confirmado, e um link que abre página de erro
+ * é pior que um que abre a lista.
+ */
+function Tarefa({ id, urlTarefas }) {
+  const n = (id || '').trim()
+  if (!n) return <>—</>
+  return (
+    <span className="flex items-center gap-1.5 whitespace-nowrap" title={n}>
+      <NumeroChamado href={urlTarefas || undefined}>{idCurto(n)}</NumeroChamado>
+      <Selo tom="info">FlowISP</Selo>
+    </span>
+  )
+}
+
 export default function Historico() {
   const [registros, definirRegistros] = useState([])
+  const [urlTarefas, definirUrlTarefas] = useState('')
   const [status, definirStatus] = useState(null)
   const [busca, definirBusca] = useState('')
   const [filtro, definirFiltro] = useState('todos')
@@ -131,6 +152,11 @@ export default function Historico() {
   useEffect(() => {
     carregar().catch((e) => definirErro(e.message)).finally(() => definirCarregando(false))
   }, [carregar])
+
+  // Só para o link das tarefas do FlowISP; se falhar, a célula fica sem link.
+  useEffect(() => {
+    api.destinos().then((d) => definirUrlTarefas(d?.url_tarefas_flowisp || '')).catch(() => {})
+  }, [])
 
   // O detalhe dos envios traz número de telefone. Até a v1.42.0 a tela só o
   // buscava depois que o operador digitava a senha do painel em Configurações;
@@ -411,9 +437,11 @@ export default function Historico() {
                     </td>
                     <td className={`${TD} font-medium text-zinc-100`}>{r.assunto}</td>
                     <td className={TD}>
-                      <Chamado numero={r.chamado_pai} situacao={r.status_pai}
-                               ticketId={r.ticket_id_pai}
-                               modelo={modelo} modeloId={modeloId} />
+                      {r.destino === DESTINO_FLOWISP
+                        ? <Tarefa id={r.chamado_pai} urlTarefas={urlTarefas} />
+                        : <Chamado numero={r.chamado_pai} situacao={r.status_pai}
+                                   ticketId={r.ticket_id_pai}
+                                   modelo={modelo} modeloId={modeloId} />}
                     </td>
                     <td className={TD}>
                       <Chamado numero={r.chamado_filho} situacao={r.status_filho}

@@ -49,6 +49,13 @@ export const PREFIXO_JA_EXISTE = 'Ja existe chamado com este assunto'
 
 export function motivoParaNaoReabrir(ag) {
   if (ag?.status !== 'erro') return 'Só agendamento encerrado com erro pode ser reaberto.'
+  if (ag.chamado_pai && ag.destino === 'flowisp') {
+    // Uai Telecom (v1.67.0): o `chamado_pai` é a TAREFA no FlowISP, e o perigo
+    // é o mesmo — reabrir criaria a segunda tarefa igual.
+    return `A tarefa ${ag.chamado_pai} já existe no FlowISP: a falha veio depois de criá-la. `
+      + 'Reabrir criaria uma segunda tarefa para a mesma solicitação — '
+      + 'confira e complete a tarefa no FlowISP.'
+  }
   if (ag.chamado_pai) {
     return `O chamado pai ${ag.chamado_pai} já existe no OTRS: a falha veio depois de criá-lo. `
       + 'Reabrir abriria um segundo chamado para a mesma solicitação — '

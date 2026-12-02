@@ -94,12 +94,17 @@ export async function carregarHistoricoInteiro() {
  * "Só com chamado aberto" olha os DOIS chamados: basta um aberto para a
  * solicitação ainda pedir atenção. "Só totalmente fechados" é o complemento
  * exato disso — se algum dos dois estiver aberto, não entra.
+ *
+ * A tarefa do FlowISP (Uai Telecom, v1.67.0) fica FORA de "fechados": ninguém
+ * consulta o estado dela ainda, e sem estado o complemento acima a contaria
+ * como fechada — justamente a que acabou de nascer.
  */
 export function filtrar(registros, { busca = '', filtro = 'todos' } = {}) {
   const termo = busca.trim().toLowerCase()
   return registros.filter((r) => {
     if (filtro === 'abertos' && r.status_pai !== 'Aberto' && r.status_filho !== 'Aberto') return false
     if (filtro === 'fechados' && (r.status_pai === 'Aberto' || r.status_filho === 'Aberto')) return false
+    if (filtro === 'fechados' && r.destino === 'flowisp') return false
     if (!termo) return true
     return `${r.assunto} ${r.chamado_pai} ${r.chamado_filho}`.toLowerCase().includes(termo)
   })

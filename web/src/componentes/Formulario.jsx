@@ -1,15 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api.js'
-import { assuntoSugerido, dataDoChamado, montarChamado } from '../formulario-dados.js'
+import {
+  assuntoSugerido, dataDoChamado, montarChamado, problemasDoDestino,
+} from '../formulario-dados.js'
+import { ehFlowisp, empresasDoFormulario } from '../destinos.js'
 import PainelExecucao from './PainelExecucao.jsx'
 import Agendamento from './Agendamento.jsx'
 import { TIPO_TROCA_POSTES, perfilDoTipo, validarDetalhado } from '../tipos-servico.js'
 import {
   AlertCircle, Building2, CalendarClock, CheckCircle2, ClipboardList, Clock,
-  File as FileIcon, Layers, Loader2, Mail, MessageSquare, Paperclip, Play, X,
+  File as FileIcon, Info, Layers, Loader2, Mail, MessageSquare, Paperclip, Play,
+  RefreshCw, Users, X,
 } from 'lucide-react'
 import {
   Aviso, Botao, CAMPO, CaixaDeMarcar, Cartao, DICA, Linha, MARCADOR, ROTULO, Rotulo,
+  Vazio,
 } from '../ui.jsx'
 
 const hoje = () => new Date().toISOString().slice(0, 10)
@@ -24,12 +29,26 @@ const hoje = () => new Date().toISOString().slice(0, 10)
  * Um componente parametrizado, e não dois: 80% do formulário é igual, e uma
  * cópia significaria corrigir cada bug em dois lugares — com o segundo
  * sempre esquecido.
+ *
+ * A Uai Telecom (v1.67.0) também cabe aqui, pelo mesmo motivo: a tarefa no
+ * FlowISP leva o MESMO corpo do chamado do OTRS. O que muda é só um cartão a
+ * mais (responsáveis) e um a menos (WhatsApp). `pausado` é o OTRS pausado: o
+ * formulário passa a oferecer só as empresas que não passam por ele.
  */
-export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }) {
+export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [], pausado = false }) {
   const [tipoServico, definirTipoServico] = useState(
     tiposOferecidos[0] || TIPO_TROCA_POSTES)
   const perfil = perfilDoTipo(tipoServico)
   const [cidadesPorEmpresa, definirCidades] = useState({})
+  const [carregouCidades, definirCarregouCidades] = useState(false)
+  // `null` até chegar — e, se a rota falhar, fica null: tudo conta como OTRS
+  // (ver `destinos.js`), que é o comportamento de antes da v1.67.0.
+  const [destinos, definirDestinos] = useState(null)
+  // Responsáveis do FlowISP: a lista do time e os marcados.
+  const [equipe, definirEquipe] = useState(null)          // {time, responsaveis, padrao}
+  const [erroEquipe, definirErroEquipe] = useState(null)
+  const [carregandoEquipe, definirCarregandoEquipe] = useState(false)
+  const [responsaveis, definirResponsaveis] = useState([])
   const [empresa, definirEmpresa] = useState('OnNet')
   const [cidade, definirCidade] = useState('')
   const [dataObra, definirDataObra] = useState(hoje())
@@ -71,7 +90,41 @@ export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }
   useEffect(() => {
     api.cidades().then(definirCidades)
       .catch((e) => definirErros([{ campo: null, mensagem: e.message }]))
+      .finally(() => definirCarregouCidades(true))
+    api.destinos().then(definirDestinos).catch(() => {})
   }, [])
+
+  const empresas = useMemo(() => empresasDoFormulario({
+    cidadesPorEmpresa, destinos, pausado, comTipos: tiposOferecidos.length > 0,
+  }), [cidadesPorEmpresa, destinos, pausado, tiposOferecidos.length])
+
+  // A empresa escolhida precisa estar entre as oferecidas. O estado nasce
+  // 'OnNet', que some da lista com o OTRS pausado — e um `<select>` com valor
+  // fora das opções MOSTRA a primeira opção enquanto o estado guarda outra:
+  // a tela diria "Uai Telecom" e o chamado iria para a OnNet.
+  useEffect(() => {
+    if (empresas.length && !empresas.includes(empresa)) definirEmpresa(empresas[0])
+  }, [empresas, empresa])
+
+  const flowisp = ehFlowisp(destinos, empresa)
+
+  const carregarEquipe = () => {
+    definirCarregandoEquipe(true); definirErroEquipe(null)
+    api.responsaveisFlowisp()
+      .then((r) => { definirEquipe(r); definirResponsaveis(r.padrao || []) })
+      .catch((e) => definirErroEquipe(e.message))
+      .finally(() => definirCarregandoEquipe(false))
+  }
+  // Só busca quando a Uai é escolhida: quem abre chamado da OnNet não precisa
+  // que o servidor entre no FlowISP. Uma vez carregada, a lista fica; depois
+  // de um erro, só o botão "Tentar de novo" busca outra vez — sem isso o
+  // efeito tentaria em laço contra uma senha errada.
+  useEffect(() => {
+    if (flowisp && !equipe && !carregandoEquipe && !erroEquipe) carregarEquipe()
+  }, [flowisp, equipe, carregandoEquipe, erroEquipe])
+
+  const alternarResponsavel = (id) => definirResponsaveis((atuais) => (
+    atuais.includes(id) ? atuais.filter((x) => x !== id) : [...atuais, id]))
 
   const cidades = useMemo(
     () => Object.keys(cidadesPorEmpresa[empresa] || {}).sort((a, b) => a.localeCompare(b, 'pt-BR')),
@@ -157,12 +210,16 @@ export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }
     definirLocalizacao(''); definirTexto(''); definirArquivos([]); definirEnviarWhats(false)
     definirQtdPostes('1'); definirQtdNaoInformada(false)
     definirOrigem('whatsapp'); definirDataAg(''); definirHoraAg('')
+    definirResponsaveis(equipe?.padrao || [])
   }
 
   async function enviar() {
-    const problemas = validarDetalhado(tipoServico, {
-      cidade, assunto, localizacao, agendar, dataAg, horaAg, qtdPostes, qtdNaoInformada,
-    })
+    const problemas = [
+      ...validarDetalhado(tipoServico, {
+        cidade, assunto, localizacao, agendar, dataAg, horaAg, qtdPostes, qtdNaoInformada,
+      }),
+      ...problemasDoDestino({ flowisp, responsaveis }),
+    ]
     if (problemas.length) {
       definirErros(problemas)
       definirSucesso(null)
@@ -173,7 +230,7 @@ export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }
     definirErros([]); definirSalvando(true)
     const dados = montarChamado({
       perfil, empresa, cidade, tipoServico, dataObra: dataObraEfetiva, assunto, localizacao, texto,
-      horario, qtdPostes, qtdNaoInformada, enviarWhats, arquivos,
+      horario, qtdPostes, qtdNaoInformada, enviarWhats, arquivos, flowisp, responsaveis,
     })
     try {
       if (agendar && perfil.agendavel) {
@@ -195,8 +252,22 @@ export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }
     }
   }
 
+  if (pausado && carregouCidades && empresas.length === 0) {
+    return (
+      <Vazio>
+        A abertura de chamados pelo OTRS está pausada, e nenhuma empresa fora dele
+        tem cidade cadastrada.
+      </Vazio>
+    )
+  }
+
   return (
     <>
+      {pausado && (
+        <Aviso tom="info" icone={Info}>
+          O OTRS está pausado: aqui aparecem só as empresas que não passam por ele.
+        </Aviso>
+      )}
       {erros.length > 0 && (
         <Aviso tom="erro" icone={AlertCircle}>
           {/* `tabIndex={-1}` torna o resumo focável por código sem entrar na
@@ -239,7 +310,7 @@ export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }
             <Rotulo htmlFor="empresa">Empresa</Rotulo>
             <select id="empresa" className={CAMPO} value={empresa}
                     onChange={(e) => definirEmpresa(e.target.value)}>
-              {Object.keys(cidadesPorEmpresa).sort().map((e) => <option key={e}>{e}</option>)}
+              {empresas.map((e) => <option key={e}>{e}</option>)}
             </select>
           </div>
           <div>
@@ -295,6 +366,46 @@ export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }
           </Linha>
         )}
       </Cartao>
+
+      {flowisp && (
+        <Cartao icone={Users} titulo="Responsáveis no FlowISP">
+          <p className={`${DICA} mt-0 mb-3`}>
+            A {empresa} recebe a tarefa no FlowISP, time{' '}
+            <strong className="text-zinc-300">{equipe?.time || 'INFRA'}</strong>. Marque
+            quem fica responsável.
+          </p>
+          {carregandoEquipe && (
+            <p className="text-xs text-indigo-400 flex items-center gap-1.5">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+              Buscando o time no FlowISP…
+            </p>
+          )}
+          {erroEquipe && (
+            <Aviso tom="erro" icone={AlertCircle}>
+              Não foi possível ler o time: {erroEquipe}
+              <div className="mt-2">
+                <Botao tamanho="sm" icone={RefreshCw} onClick={carregarEquipe}>
+                  Tentar de novo
+                </Botao>
+              </div>
+            </Aviso>
+          )}
+          {equipe && (
+            <fieldset {...comErro('responsaveis')}>
+              <legend className="sr-only">Responsáveis</legend>
+              <div className="grid gap-x-6 gap-y-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                {equipe.responsaveis.map((m) => (
+                  <CaixaDeMarcar key={m.id} id={`resp-${m.id}`}
+                                 checked={responsaveis.includes(m.id)}
+                                 onChange={() => alternarResponsavel(m.id)}>
+                    {m.nome}
+                  </CaixaDeMarcar>
+                ))}
+              </div>
+            </fieldset>
+          )}
+        </Cartao>
+      )}
 
       <Cartao icone={ClipboardList} titulo="Detalhes do chamado" className="space-y-4">
         {/* A origem decide só o assunto padrão: vindo do grupo de WhatsApp o
@@ -370,8 +481,10 @@ export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }
             </span>
           </div>
           <p className={DICA}>
-            Imagens aparecem no corpo do chamado; PDFs vão como anexo. O WhatsApp leva
-            um anexo, com preferência para a imagem.
+            {flowisp
+              ? 'Os arquivos vão anexados à tarefa no FlowISP, depois de ela ser criada.'
+              : 'Imagens aparecem no corpo do chamado; PDFs vão como anexo. O WhatsApp '
+                + 'leva um anexo, com preferência para a imagem.'}
           </p>
           {enviandoAnexo && (
             <p className="text-xs text-indigo-400 mt-1.5 flex items-center gap-1.5">
@@ -403,13 +516,18 @@ export default function Formulario({ aoMudarAgendamentos, tiposOferecidos = [] }
           )}
         </div>
 
-        <div className="pt-4 border-t border-zinc-800/60">
-          <CaixaDeMarcar id="avisar-whats" checked={enviarWhats}
-                         onChange={(e) => definirEnviarWhats(e.target.checked)}>
-            <MessageSquare className="w-4 h-4 text-emerald-400" aria-hidden="true" />
-            Avisar o supervisor por WhatsApp
-          </CaixaDeMarcar>
-        </div>
+        {/* A Uai não avisa por WhatsApp por enquanto (02/12/2026). A caixa some
+            em vez de ficar desabilitada: marcada, ela prometeria um aviso que
+            o `montarChamado` descarta. */}
+        {!flowisp && (
+          <div className="pt-4 border-t border-zinc-800/60">
+            <CaixaDeMarcar id="avisar-whats" checked={enviarWhats}
+                           onChange={(e) => definirEnviarWhats(e.target.checked)}>
+              <MessageSquare className="w-4 h-4 text-emerald-400" aria-hidden="true" />
+              Avisar o supervisor por WhatsApp
+            </CaixaDeMarcar>
+          </div>
+        )}
 
         {perfil.agendavel ? (
           <Agendamento

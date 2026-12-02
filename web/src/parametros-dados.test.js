@@ -176,3 +176,22 @@ describe('montarParametros — MODO_HEADLESS', () => {
     expect(montarParametros({ ...CONFIG, MODO_HEADLESS: 0 }, '').MODO_HEADLESS).toBe(false)
   })
 })
+
+describe('conta do FlowISP (v1.67.0)', () => {
+  it('e-mail e senha viajam quando preenchidos', () => {
+    const enviar = montarParametros({ ...CONFIG, FLOWISP_EMAIL: 'carlos@uai' }, '', 'S3nh@')
+    expect(enviar.FLOWISP_EMAIL).toBe('carlos@uai')
+    expect(enviar.FLOWISP_SENHA).toBe('S3nh@')
+  })
+
+  it('senha em branco MANTÉM: a chave nem viaja', () => {
+    for (const branco of ['', '   ']) {
+      expect('FLOWISP_SENHA' in montarParametros(CONFIG, '', branco)).toBe(false)
+    }
+    expect('FLOWISP_SENHA' in montarParametros(CONFIG, '')).toBe(false)
+  })
+
+  it('e-mail vazio não viaja (vazio seria apagar)', () => {
+    expect('FLOWISP_EMAIL' in montarParametros({ ...CONFIG, FLOWISP_EMAIL: '' }, '')).toBe(false)
+  })
+})

@@ -400,3 +400,12 @@ describe('avisoDeLoginRecusado', () => {
     expect(avisoDeLoginRecusado({ login_recusado_em: 'lixo' })).toBeNull()
   })
 })
+
+describe('tarefa do FlowISP no filtro (v1.67.0)', () => {
+  it('sem estado consultado, ela não conta como "fechada"', () => {
+    const tarefa = { assunto: 'Troca', chamado_pai: 'abc', chamado_filho: null,
+                     status_pai: null, status_filho: null, destino: 'flowisp' }
+    expect(filtrar([tarefa], { filtro: 'fechados' })).toEqual([])
+    expect(filtrar([tarefa], { filtro: 'todos' })).toEqual([tarefa])
+  })
+})

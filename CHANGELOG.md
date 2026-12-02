@@ -5,6 +5,23 @@ Todas as mudanças notáveis deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.67.0] — 2026-12-02 — Uai Telecom, com tarefa no FlowISP
+
+### Adicionado
+- **Nova empresa: Uai Telecom.** O pedido dela não vai para o OTRS: vira uma **tarefa no FlowISP**, o sistema da própria Uai. A tarefa sai no time INFRA, tipo "Troca de Poste", prioridade normal, sem projeto, com prazo na data da obra e a mesma descrição que ia para o OTRS. As fotos são anexadas à tarefa logo depois de ela ser criada. O FlowISP é acessado direto, sem navegador: a tarefa leva poucos segundos, contra cerca de um minuto e meio do OTRS.
+- **Responsáveis no formulário.** Ao escolher a Uai Telecom aparece a lista de quem é do time INFRA no FlowISP, com o Douglas Batista já marcado. É preciso deixar ao menos um marcado. A lista é lida do próprio FlowISP, então quem entrar ou sair do time aparece sem mexer no sistema.
+- **Credenciais do FlowISP** em Configurações → Parâmetros (e-mail e senha), no mesmo esquema da conta do OTRS: a senha nunca é reexibida e, em branco, continua a atual.
+- **Cidades da Uai** em Configurações → Cidades. A empresa já aparece no seletor, mesmo sem nenhuma cidade cadastrada.
+- No Histórico e em Agendados, a tarefa aparece com o selo **FlowISP** e o começo do número dela (o número inteiro aparece ao passar o mouse).
+
+### Alterado
+- **A pausa agora é só do OTRS.** Com ela ligada, a aba Troca de Postes continua aberta, mas oferece só a Uai Telecom; OnNet e Sempre seguem pausadas, e o aviso da pausa continua no topo. Notificações e Mutirões continuam pausadas, porque a Uai só recebe troca de postes.
+- A Uai Telecom não avisa ninguém por WhatsApp por enquanto: a caixa "Avisar o supervisor" não aparece para ela.
+
+### Segurança contra tarefa duplicada
+- Se a tarefa for criada e só a atribuição de um responsável ou o envio de uma foto falhar, o agendamento fica como **executado**, com o aviso do que completar à mão — nunca como erro, porque reabrir criaria outra tarefa igual.
+- Se o FlowISP não responder no momento de criar, o erro manda **conferir no FlowISP antes de reabrir**. Ao reabrir, o sistema procura antes uma tarefa com o mesmo título.
+
 ## [1.66.0] — 2026-11-16 — automação do OTRS pausada
 
 ### Adicionado

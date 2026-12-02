@@ -84,6 +84,12 @@ export const api = {
   reconhecerSemAviso: (chamado, quem, motivo = '') =>
     pedir('/reconhecimentos', comJson('POST', { chamado, quem, motivo })),
   cidades: () => pedir('/cidades'),
+  // Para onde vai cada empresa (v1.67.0). A regra mora no servidor; a tela só
+  // a consulta — ver `destinos.js`.
+  destinos: () => pedir('/destinos'),
+  // Membros do time INFRA no FlowISP, para a Uai Telecom. Só leitura; o
+  // servidor guarda a lista por 10 minutos.
+  responsaveisFlowisp: () => pedir('/flowisp/responsaveis'),
   lerHorario: (texto) => pedir(`/horario/leitura?texto=${encodeURIComponent(texto)}`),
 
   // Execução imediata: devolve 202 + id. Quem executa é o executor, sempre —

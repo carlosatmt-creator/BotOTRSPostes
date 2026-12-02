@@ -9,7 +9,9 @@
 // partir da mesma expressão que está sendo testada.
 import { describe, expect, it } from 'vitest'
 
-import { assuntoSugerido, dataDoChamado, montarChamado } from './formulario-dados.js'
+import {
+  assuntoSugerido, dataDoChamado, montarChamado, problemasDoDestino,
+} from './formulario-dados.js'
 import {
   TIPO_MUTIRAO, TIPO_NOTIFICACAO, TIPO_TROCA_POSTES, perfilDoTipo,
 } from './tipos-servico.js'
@@ -224,5 +226,27 @@ describe('montarChamado', () => {
       .toBe('12')
     expect(montarChamado({ ...CHEIO, qtdPostes: 12, qtdNaoInformada: false }).qtd_postes)
       .toBe('12')
+  })
+})
+
+describe('Uai Telecom (FlowISP)', () => {
+  it('responsáveis viajam para o FlowISP; WhatsApp não', () => {
+    const d = montarChamado({ ...CHEIO, empresa: 'Uai Telecom', flowisp: true,
+                              responsaveis: ['u-douglas', 'u-carlos'] })
+    expect(d.responsaveis).toEqual(['u-douglas', 'u-carlos'])
+    expect(d.enviar_whatsapp).toBe(false)
+  })
+
+  it('para o OTRS os responsáveis vão vazios, mesmo com sobra marcada', () => {
+    const d = montarChamado({ ...CHEIO, flowisp: false, responsaveis: ['u-douglas'] })
+    expect(d.responsaveis).toEqual([])
+    expect(d.enviar_whatsapp).toBe(true)
+  })
+
+  it('FlowISP sem responsável é recusado no campo certo', () => {
+    expect(problemasDoDestino({ flowisp: true, responsaveis: [] }))
+      .toEqual([{ campo: 'responsaveis', mensagem: 'Escolha ao menos um responsável no FlowISP.' }])
+    expect(problemasDoDestino({ flowisp: true, responsaveis: ['u'] })).toEqual([])
+    expect(problemasDoDestino({ flowisp: false, responsaveis: [] })).toEqual([])
   })
 })

@@ -32,6 +32,19 @@ export function cidadesRepetidas(linhas) {
 }
 
 /**
+ * O mapa de cidades com as empresas de destino próprio já presentes.
+ *
+ * A Uai Telecom (v1.67.0) nasce SEM cidade nenhuma, e o seletor da aba lista
+ * as empresas do mapa de cidades — sem isto ela não apareceria, e a primeira
+ * cidade não teria por onde entrar. Quem já tem cidades fica como veio.
+ */
+export function comEmpresasDeDestino(porEmpresa, destinos) {
+  const vazias = Object.fromEntries(
+    Object.keys(destinos?.por_empresa || {}).map((e) => [e, {}]))
+  return { ...vazias, ...porEmpresa }
+}
+
+/**
  * O mapa `cidade → regional` que vai para a API.
  *
  * Linha sem cidade é descartada (a tabela ganha linha vazia a cada clique em
