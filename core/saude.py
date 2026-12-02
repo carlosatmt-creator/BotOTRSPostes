@@ -24,6 +24,7 @@ from core.banco import (agendamentos_a_executar, agendamentos_com_erro,
                         verificacao_mais_recente)
 from core.arquivos import gravar_json_atomico
 from core.config import FUSO_BRASIL, LOG_DIR, agora_br, automacao_pausada
+from core.destinos import DESTINO_OTRS, destino_do_agendamento
 from core.notificacoes import carregar_notificacoes, numero_whatsapp_valido
 
 logger = logging.getLogger(__name__)
@@ -309,11 +310,15 @@ def diagnostico():
     try:
         executar, _revisar = agendamentos_a_executar()
         for ag in executar:
+            # Pausado, o OTRS não executa — de propósito. Mas a pausa é SÓ do
+            # OTRS (v1.67.0): tarefa da Uai atrasada continua sendo problema.
+            if pausado and destino_do_agendamento(ag) == DESTINO_OTRS:
+                continue
             atraso = (agora_br() - datetime.fromisoformat(ag["executar_em"])).total_seconds() / 60
             atraso_min = max(atraso_min, int(atraso))
     except Exception:
         logger.exception("[saude] falha ao medir o atraso da fila")
-    if atraso_min > ATRASO_MAX_MIN and not pausado:
+    if atraso_min > ATRASO_MAX_MIN:
         problemas.append(
             f"Há agendamento vencido há {atraso_min} min sem executar — a fila "
             f"pode estar travada mesmo com o executor de pé."

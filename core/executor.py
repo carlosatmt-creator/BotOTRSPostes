@@ -18,7 +18,9 @@ from core.banco import (AG_ERRO, AG_EXECUTADO, AG_PENDENTE, _finalizar_agendamen
 import core.fechamento as _fe
 from core.cidades import obter_regiao_cidade, recarregar_cidades_se_mudou
 from core.config import LOG_DIR, agora_br, automacao_pausada
-from core.robo import ChamadoJaExiste, OTRSRobot
+from core.destinos import DESTINO_FLOWISP, destino_da_empresa, destino_do_agendamento
+from core.flowisp import ClienteFlowISP, ErroFlowISP, TalvezCriou
+from core.robo import ChamadoJaExiste, OTRSRobot, montar_corpo_do_chamado
 from core.saude import (alertar_chamados_sem_aviso,
                         alertar_execucoes_que_falharam, alertar_se_preciso,
                         ler_login_recusado, limpar_login_recusado,
@@ -149,6 +151,7 @@ def executar_agendamento(config, ag, status_cb=None):
     # quem é derrubava a trava de outro dono se esta execução passasse dos 15
     # min de expiração e alguém já a tivesse assumido.
     quem_da_trava = f"agendamento #{ag['id']}"
+    no_flowisp = False
 
     # Da reivindicação até a trava, tudo dentro de um try/except: qualquer
     # coisa inesperada aqui (JSON corrompido no banco, erro de I/O ao reler
@@ -193,11 +196,22 @@ def executar_agendamento(config, ag, status_cb=None):
             avisar(f"🔁 Regional atualizada: {dados.get('regiao') or '—'} → {regiao_atual}")
             dados["regiao"] = regiao_atual
 
-        lock_obtido, dono = adquirir_lock_automacao(quem=quem_da_trava)
+        # Uai Telecom (v1.67.0): vai para o FlowISP, por API. NÃO pega a trava
+        # de automação — ela existe para o OTRS não ter duas sessões do mesmo
+        # usuário (convenção 13/14), e o FlowISP não abre navegador nem sessão
+        # concorrente. Segurar a trava ali faria uma tarefa de 2s esperar uma
+        # consulta de status do OTRS.
+        if destino_da_empresa(dados.get("empresa")) == DESTINO_FLOWISP:
+            no_flowisp = True
+        else:
+            lock_obtido, dono = adquirir_lock_automacao(quem=quem_da_trava)
     except Exception as e:
         logger.exception(f"[agendamento #{ag['id']}] erro inesperado antes de abrir o navegador")
         _encerrar_como_erro(ag["id"], f"{type(e).__name__}: {e}")
         return False, None, None
+
+    if no_flowisp:
+        return _executar_no_flowisp(config, ag, dados, avisar)
 
     if not lock_obtido:
         # Não é erro: outra automação está rodando. Fica pendente e tenta
@@ -321,6 +335,71 @@ def executar_agendamento(config, ag, status_cb=None):
     finally:
         liberar_lock_automacao(quem=quem_da_trava)
 
+def _executar_no_flowisp(config, ag, dados, avisar):
+    """Cria a tarefa da Uai Telecom no FlowISP. Devolve (sucesso, tarefa_id, None).
+
+    O agendamento JÁ está reivindicado e validado. Três desfechos:
+
+    - erro ANTES de a tarefa existir (login, time/tipo/responsável, 4xx):
+      AG_ERRO, e reabrir é seguro;
+    - `TalvezCriou` (o POST não respondeu): AG_ERRO mandando conferir no
+      FlowISP antes de reabrir;
+    - tarefa criada: AG_EXECUTADO, mesmo que responsável ou anexo tenham
+      falhado — isso vai para `ultimo_erro` como aviso, e NUNCA vira erro,
+      porque reabrir criaria a segunda tarefa igual.
+
+    Em retentativa (`tentativas > 0`) confere antes se já existe tarefa com o
+    mesmo título, pela mesma razão do guarda de duplicata do OTRS.
+    """
+    titulo = (dados.get("assunto") or "").strip()
+    tarefa_id = None
+    try:
+        avisar("🌐 Abrindo a tarefa no FlowISP (Uai Telecom)…")
+        with ClienteFlowISP.da_config(config) as cliente:
+            if int(ag.get("tentativas") or 0) > 0:
+                existentes = cliente.tarefas_com_titulo(titulo)
+                if existentes:
+                    msg = (f"Já existe tarefa com este título no FlowISP "
+                           f"({', '.join(existentes)}). Confira antes de abrir outra.")
+                    _encerrar_como_erro(ag["id"], msg)
+                    avisar(f"🛑 {msg}")
+                    return False, None, None
+            res = cliente.criar_tarefa(titulo, montar_corpo_do_chamado(dados),
+                                       dados.get("data"), dados.get("responsaveis"),
+                                       dados.get("arquivos") or [])
+        tarefa_id = res["id"]
+        salvar_chamado_historico(titulo, tarefa_id, None, destino=DESTINO_FLOWISP)
+        avisos = "; ".join(res["avisos"])
+        _finalizar_agendamento(ag["id"], AG_EXECUTADO, tarefa_id, None,
+                               erro=f"Tarefa criada, mas: {avisos}" if avisos else None)
+        _remover_anexos_agendamento(ag["id"])
+        if avisos:
+            avisar(f"⚠️ Tarefa criada no FlowISP, mas: {avisos}")
+        else:
+            avisar(f"✅ Tarefa criada no FlowISP: {titulo}")
+        return True, tarefa_id, None
+    except TalvezCriou as e:
+        logger.warning(f"[agendamento #{ag['id']}] {e}")
+        _encerrar_como_erro(ag["id"], str(e))
+        avisar(f"❓ {e}")
+        return False, None, None
+    except ErroFlowISP as e:
+        logger.warning(f"[agendamento #{ag['id']}] FlowISP: {e}")
+        _encerrar_como_erro(ag["id"], f"FlowISP: {e}")
+        avisar(f"❌ FlowISP: {e}")
+        return False, None, None
+    except Exception as e:
+        logger.exception(f"[agendamento #{ag['id']}] erro inesperado no FlowISP")
+        # Se a tarefa já existe, o erro PRECISA dizer qual: sem o id, alguém
+        # reabriria e nasceria a segunda tarefa.
+        if tarefa_id:
+            _encerrar_como_erro(ag["id"], f"Tarefa {tarefa_id} JÁ CRIADA no FlowISP, mas "
+                                          f"{type(e).__name__}: {e}", tarefa_id)
+        else:
+            _encerrar_como_erro(ag["id"], f"{type(e).__name__}: {e}")
+        return False, tarefa_id, None
+
+
 # --- EXECUTOR ---
 # O laço roda como PROCESSO PRÓPRIO (`executor_main.py`, container
 # `otrs_executor`), e não como cron/systemd: assim ele sobe junto com o
@@ -335,9 +414,16 @@ def executar_agendamento(config, ag, status_cb=None):
 # eternidade. Havendo fila, o executor não dorme entre um item e outro.
 EXECUTOR_INTERVALO_S = int(os.getenv("OTRS_EXECUTOR_INTERVALO_S", "15"))
 
-def _ciclo_executor(config):
-    """Um passo: manda para revisão o que expirou e executa o que está na hora."""
+def _ciclo_executor(config, destinos=None):
+    """Um passo: manda para revisão o que expirou e executa o que está na hora.
+
+    `destinos` (v1.67.0) restringe QUEM executa: com o OTRS pausado, o laço
+    passa `{"flowisp"}` e os agendamentos do OTRS ficam pendentes, intocados.
+    A revisão (obra que já passou) vale para todos: só marca, não abre nada.
+    """
     executar, revisar = agendamentos_a_executar()
+    if destinos is not None:
+        executar = [ag for ag in executar if destino_do_agendamento(ag) in destinos]
 
     # Cada agendamento isolado no seu próprio try/except: uma falha ao marcar
     # UM para revisão (ou ao executar UM) não pode abortar o `for` e deixar os
@@ -786,10 +872,21 @@ def _loop_executor(config, parar=None):
             pausado = True      # na dúvida, não tenta login numa conta que pode estar revogada
         if pausado:
             if not pausa_anunciada:
-                logger.warning("[executor] automação PAUSADA (OTRS_AUTOMACAO_PAUSADA): "
-                               "nenhum login no OTRS até despausar.")
+                logger.warning("[executor] automação do OTRS PAUSADA (OTRS_AUTOMACAO_PAUSADA): "
+                               "nenhum login no OTRS até despausar; o FlowISP segue.")
                 pausa_anunciada = True
+            # A pausa é do OTRS (v1.67.0): as tarefas da Uai, que vão para o
+            # FlowISP por API, continuam saindo. Fechamento e consulta de status
+            # são do OTRS e ficam parados.
+            executados = 0
+            try:
+                executados, _ = _ciclo_executor(config, destinos={DESTINO_FLOWISP})
+            except Exception:
+                logger.exception("[executor] erro no ciclo do FlowISP; seguindo.")
             alertar_se_preciso(config)
+            alertar_execucoes_que_falharam(config)
+            if executados:
+                continue
             if parar:
                 parar.wait(EXECUTOR_INTERVALO_S)
             else:

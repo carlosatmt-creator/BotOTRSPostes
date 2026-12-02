@@ -1,6 +1,7 @@
 """Validação dos dados do formulário de solicitação."""
 from core.cidades import CIDADES_POR_EMPRESA
-from core.tipos_servico import normalizar_tipo
+from core.destinos import DESTINO_FLOWISP, destino_da_empresa
+from core.tipos_servico import TIPO_TROCA_POSTES, normalizar_tipo
 
 def validar_dados(dados):
     erros = []
@@ -35,6 +36,16 @@ def validar_dados(dados):
     else:
         if empresa in CIDADES_POR_EMPRESA and city not in CIDADES_POR_EMPRESA[empresa]:
             erros.append(f"A cidade '{city}' não é válida para a empresa '{empresa}'.")
+
+    # Uai Telecom (FlowISP, v1.67.0): só troca de postes — o tipo de serviço
+    # lá é fixo ("Troca de Poste") e notificação/mutirão não têm destino — e
+    # ao menos um responsável, escolhido entre os membros do time INFRA.
+    if destino_da_empresa(empresa) == DESTINO_FLOWISP:
+        if normalizar_tipo(dados.get("tipo_servico")) != TIPO_TROCA_POSTES:
+            erros.append(f"A {empresa} só recebe troca de postes.")
+        resp = dados.get("responsaveis")
+        if not isinstance(resp, list) or not any(isinstance(r, str) and r.strip() for r in resp):
+            erros.append("Escolha ao menos um responsável no FlowISP.")
 
     # Sem os espaços: "  ab   " tinha 7 caracteres e passava.
     if len(assunto.strip()) < 5:

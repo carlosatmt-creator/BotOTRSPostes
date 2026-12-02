@@ -348,6 +348,11 @@ class ConfigManager:
             "OTRS_URL_CHAMADO_ID": "https://atende.sempre.net.br/znuny/index.pl?Action=AgentTicketZoom;TicketID={id}",
             # Interruptor geral da automação (v1.66.0). Ver `automacao_pausada()`.
             "OTRS_AUTOMACAO_PAUSADA": "False",
+            # FlowISP, o sistema de tarefas da Uai Telecom (v1.67.0). A conta é a
+            # do dono do sistema, como a do OTRS; a senha nunca é versionada.
+            "FLOWISP_URL": "https://flowisp.uaitelecom.com.br",
+            "FLOWISP_EMAIL": "",
+            "FLOWISP_SENHA": "",
         }
         self.load()
 

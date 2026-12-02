@@ -28,8 +28,13 @@ class PararDepoisDeUmaVolta:
 @pytest.fixture
 def ciclos(executor_mod, monkeypatch):
     chamados = []
+    # Aceita `destinos` (v1.67.0) e REGISTRA com qual foi chamado. Um dublê
+    # que não aceitasse o argumento estouraria TypeError, o laço engoliria, e
+    # o teste da pausa passaria sem testar nada — foi o que aconteceu.
     monkeypatch.setattr(executor_mod, "_ciclo_executor",
-                        lambda config: chamados.append("criar") or (0, 0))
+                        lambda config, destinos=None: chamados.append(
+                            "criar" if destinos is None else
+                            "criar:" + ",".join(sorted(destinos))) or (0, 0))
     monkeypatch.setattr(executor_mod, "_ciclo_fechamento",
                         lambda config: chamados.append("fechar"))
     monkeypatch.setattr(executor_mod, "_ciclo_status",
@@ -51,7 +56,9 @@ def test_pausado_o_executor_nao_abre_navegador_mas_da_sinal(core, executor_mod, 
                                                             monkeypatch):
     monkeypatch.setenv("OTRS_AUTOMACAO_PAUSADA", "True")
     executor_mod._loop_executor(core.ConfigManager(), parar=PararDepoisDeUmaVolta())
-    assert ciclos == [], "nenhum ciclo que abre navegador pode rodar pausado"
+    # A pausa é do OTRS: só o FlowISP (API, sem navegador) segue criando; nem
+    # fechamento nem consulta de status, que são do OTRS.
+    assert ciclos == ["criar:flowisp"], "pausado, só o FlowISP pode criar"
     assert core.diagnostico()["executor"]["ultimo_sinal"] is not None, \
         "sem o sinal de vida o /saude acusaria executor morto"
 
@@ -99,13 +106,14 @@ def test_pausado_a_api_recusa_trabalho_para_o_robo(cliente, core, agendar, monke
     for metodo, rota, json in [
         ("post", "/execucoes", corpo), ("post", "/agendamentos", corpo),
         ("post", f"/agendamentos/{ag_id}/executar", None),
-        ("post", f"/agendamentos/{ag_id}/reabrir", None),
+        ("post", f"/agendamentos/{ag_id}/reabrir", {}),     # o front manda {}
         ("post", "/status/atualizar", None),
         ("post", "/fechamentos", {"chamado_pai": "1", "modo": "automatico"}),
         ("post", "/fechamentos/respostas", None),
         ("post", "/fechamentos/1/respostas", None),
     ]:
-        r = getattr(cliente, metodo)(rota, json=json) if json else getattr(cliente, metodo)(rota)
+        r = (getattr(cliente, metodo)(rota, json=json) if json is not None
+             else getattr(cliente, metodo)(rota))
         assert r.status_code == 409, rota
         assert "pausada" in r.json()["detail"], rota
     # O que não toca no OTRS segue livre: cancelar o que ficou na fila.

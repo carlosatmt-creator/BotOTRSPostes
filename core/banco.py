@@ -8,6 +8,7 @@ import time
 from datetime import datetime
 
 from core.config import LOG_DIR, BASE_DIR, FUSO_BRASIL, agora_br
+from core.destinos import DESTINO_FLOWISP
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +41,11 @@ _COLUNAS_STATUS = {
     # a tela e o WhatsApp montam o link pelo caminho que funciona.
     "ticket_id_pai": "TEXT",
     "ticket_id_filho": "TEXT",
+    # Onde o chamado nasceu (v1.67.0): vazio/NULL = OTRS, que é tudo o que
+    # existia antes; "flowisp" = tarefa da Uai Telecom, com o UUID da tarefa
+    # em `chamado_pai` e sem filho. É o que impede a consulta de status do
+    # OTRS de procurar um UUID do FlowISP — e a tela de montar o link errado.
+    "destino": "TEXT",
 }
 
 def _garantir_colunas(conn, tabela, colunas):
@@ -112,15 +118,16 @@ def classificar_estado_otrs(texto_estado):
                   "removed", "cancelad")
     return "Fechado" if t.startswith(encerrados) else "Aberto"
 
-def salvar_chamado_historico(assunto, chamado_pai, chamado_filho):
+def salvar_chamado_historico(assunto, chamado_pai, chamado_filho, destino=None):
     with _conexao_historico() as conn:
         conn.execute(
             "INSERT INTO chamados (data_criacao, assunto, chamado_pai, chamado_filho,"
-            " status_pai, status_filho) VALUES (?, ?, ?, ?, ?, ?)",
+            " status_pai, status_filho, destino) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (agora_br().strftime("%d/%m/%Y %H:%M:%S"), assunto, chamado_pai, chamado_filho,
              # Recém-criado no OTRS nasce aberto; a verificação real vem depois.
              "Aberto" if chamado_pai else None,
-             "Aberto" if chamado_filho else None),
+             "Aberto" if chamado_filho else None,
+             destino),
         )
 
 def listar_chamados_historico(limite=None, deslocamento=0):
@@ -138,7 +145,7 @@ def listar_chamados_historico(limite=None, deslocamento=0):
     """
     sql = ("SELECT data_criacao, assunto, chamado_pai, chamado_filho, status_pai, estado_pai,"
            " status_filho, estado_filho, status_verificado_em,"
-           " ticket_id_pai, ticket_id_filho FROM chamados ORDER BY id DESC")
+           " ticket_id_pai, ticket_id_filho, destino FROM chamados ORDER BY id DESC")
     parametros = ()
     if limite is not None:
         sql += " LIMIT ? OFFSET ?"
@@ -196,6 +203,10 @@ def numeros_para_verificar(somente_pendentes=True, maximo=None):
     """
     registros = []
     for reg in listar_chamados_historico():
+        # Tarefa do FlowISP não é chamado do OTRS: perguntar por ela na busca
+        # do OTRS devolveria "não encontrado" e a marcaria como Desconhecido.
+        if (reg.get("destino") or "") == DESTINO_FLOWISP:
+            continue
         nums = []
         # "Aberto" EXATO, e só com o número do filho presente: "Desconhecido"
         # (leitura que falhou) e vazio não provam nada sobre o pai.

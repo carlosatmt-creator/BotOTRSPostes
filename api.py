@@ -15,6 +15,7 @@ melhor recusar do que abrir por omissão. Leitura é livre, então suba escutand
 em `127.0.0.1` enquanto não houver necessidade de expor.
 """
 import hmac
+import json
 import logging
 import os
 from datetime import date, datetime, timedelta
@@ -57,6 +58,7 @@ from core import (AG_ERRO, AG_EXECUTANDO, AG_PENDENTE, AnexoInvalido,
                   AlteracaoRecusada, listar_pedidos_de_alteracao, pedir_alteracao,
                   aprovar_pedido_de_alteracao, recusar_pedido_de_alteracao,
                   PAPEL_OPERADOR, automacao_pausada,
+                  DESTINO_OTRS, destino_da_empresa,
                   visao_de_fechamento, _candidato_a_fechamento,
                   login_recusado_ativo, verificacao_mais_recente,
                   validar_config_painel, validar_dados, validar_mapa_cidades,
@@ -189,6 +191,11 @@ class NovoAgendamento(BaseModel):
         description="Ids devolvidos por POST /anexos. A foto da localização é o "
                     "campo que a equipe de campo mais usa.",
     )
+    responsaveis: list[str] = Field(
+        default_factory=list, max_length=30,
+        description="Só Uai Telecom (FlowISP): ids dos membros do time INFRA que "
+                    "ficam responsáveis pela tarefa. Ignorado nas empresas do OTRS.",
+    )
 
 
 class RespostaAgendamento(BaseModel):
@@ -242,6 +249,25 @@ def _ja_venceu(carimbo, agora):
     if quando.tzinfo is None:
         quando = quando.replace(tzinfo=FUSO_BRASIL)
     return quando < agora
+
+
+def _recusar_se_otrs_pausado(empresa):
+    """409 se a empresa vai para o OTRS e ele está pausado (v1.67.0).
+
+    A pausa é do OTRS: a Uai Telecom vai para o FlowISP, por API, e continua
+    saindo. Por isso as rotas de criar/antecipar/reabrir olham a EMPRESA, e só
+    as que são exclusivamente do OTRS (status, fechamento) usam a dependência
+    `exigir_automacao_ativa` direto.
+    """
+    if destino_da_empresa(empresa) == DESTINO_OTRS:
+        exigir_automacao_ativa()
+
+
+def _empresa_do_agendamento(ag):
+    try:
+        return (json.loads(ag.get("dados_json") or "{}") or {}).get("empresa")
+    except (TypeError, ValueError, AttributeError):
+        return None
 
 
 def exigir_automacao_ativa():
@@ -672,8 +698,7 @@ def cancelar_pedido_de_fechamento(fe_id: int, quem: str = Depends(quem_agiu)):
 # ---------------------------------------------------------------- escrita
 @app.post("/agendamentos", response_model=RespostaAgendamento,
           status_code=status.HTTP_201_CREATED, tags=["agendamentos"],
-          dependencies=[Depends(exigir_permissao_de_escrita),
-                        Depends(exigir_automacao_ativa)])
+          dependencies=[Depends(exigir_permissao_de_escrita)])
 def agendar(novo: NovoAgendamento, quem: str = Depends(quem_agiu),
             papel: Optional[str] = Depends(papel_de_quem_agiu)):
     """Cria um agendamento. Sem `executar_em`, sugere D-1 da obra.
@@ -683,6 +708,7 @@ def agendar(novo: NovoAgendamento, quem: str = Depends(quem_agiu),
     requisição HTTP — por isso não existe rota para isso.
     """
     _so_troca_de_postes_para_operador(papel, novo.tipo_servico)
+    _recusar_se_otrs_pausado(novo.empresa)
     regiao = obter_regiao_cidade(novo.empresa, novo.cidade)
     dados = {
         "empresa": novo.empresa, "cidade": novo.cidade, "regiao": regiao,
@@ -690,6 +716,7 @@ def agendar(novo: NovoAgendamento, quem: str = Depends(quem_agiu),
         "localizacao": novo.localizacao, "horario": novo.horario,
         "qtd_postes": novo.qtd_postes, "texto": novo.texto,
         "tipo_servico": novo.tipo_servico,
+        "responsaveis": novo.responsaveis,
     }
 
     erros = validar_dados(dados)
@@ -889,6 +916,11 @@ class NovaExecucao(BaseModel):
         description="Ids devolvidos por POST /anexos. A foto da localização é o "
                     "campo que a equipe de campo mais usa.",
     )
+    responsaveis: list[str] = Field(
+        default_factory=list, max_length=30,
+        description="Só Uai Telecom (FlowISP): ids dos membros do time INFRA que "
+                    "ficam responsáveis pela tarefa. Ignorado nas empresas do OTRS.",
+    )
 
 
 class EstadoExecucao(BaseModel):
@@ -930,8 +962,7 @@ def _estado(ag: dict) -> EstadoExecucao:
 
 @app.post("/execucoes", response_model=EstadoExecucao,
           status_code=status.HTTP_202_ACCEPTED, tags=["execuções"],
-          dependencies=[Depends(exigir_permissao_de_escrita),
-                        Depends(exigir_automacao_ativa)])
+          dependencies=[Depends(exigir_permissao_de_escrita)])
 def iniciar_execucao(nova: NovaExecucao, quem: str = Depends(quem_agiu),
                      papel: Optional[str] = Depends(papel_de_quem_agiu)):
     """Enfileira a criação de um chamado e devolve o id para acompanhar.
@@ -941,6 +972,7 @@ def iniciar_execucao(nova: NovaExecucao, quem: str = Depends(quem_agiu),
     requisição HTTP. Acompanhe por `GET /execucoes/{id}`.
     """
     _so_troca_de_postes_para_operador(papel, nova.tipo_servico)
+    _recusar_se_otrs_pausado(nova.empresa)
     regiao = obter_regiao_cidade(nova.empresa, nova.cidade)
     dados = {
         "empresa": nova.empresa, "cidade": nova.cidade, "regiao": regiao,
@@ -948,6 +980,7 @@ def iniciar_execucao(nova: NovaExecucao, quem: str = Depends(quem_agiu),
         "localizacao": nova.localizacao, "horario": nova.horario,
         "qtd_postes": nova.qtd_postes, "texto": nova.texto,
         "tipo_servico": nova.tipo_servico,
+        "responsaveis": nova.responsaveis,
     }
     erros = validar_dados(dados)
     if erros:
@@ -993,8 +1026,7 @@ def fila():
 
 @app.post("/agendamentos/{ag_id}/executar", response_model=EstadoExecucao,
           tags=["agendamentos"], summary='"Criar agora": joga um agendamento na fila',
-          dependencies=[Depends(exigir_permissao_de_escrita),
-                        Depends(exigir_automacao_ativa)])
+          dependencies=[Depends(exigir_permissao_de_escrita)])
 def executar_agora(ag_id: int, quem: str = Depends(quem_agiu)):
     """Antecipa um agendamento para a fila de agora, sem esperar a hora marcada.
 
@@ -1004,6 +1036,7 @@ def executar_agora(ag_id: int, quem: str = Depends(quem_agiu)):
     ag = obter_agendamento(ag_id)
     if not ag:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Agendamento {ag_id} não existe.")
+    _recusar_se_otrs_pausado(_empresa_do_agendamento(ag))
     if not antecipar_agendamento(ag_id):
         if ag["status"] == AG_EXECUTANDO:
             raise HTTPException(
@@ -1031,8 +1064,7 @@ class ReabrirAgendamento(BaseModel):
 
 @app.post("/agendamentos/{ag_id}/reabrir", response_model=RespostaAgendamento,
           tags=["agendamentos"], summary="Devolve à fila um agendamento que falhou",
-          dependencies=[Depends(exigir_permissao_de_escrita),
-                        Depends(exigir_automacao_ativa)])
+          dependencies=[Depends(exigir_permissao_de_escrita)])
 def reabrir(ag_id: int, pedido: ReabrirAgendamento, quem: str = Depends(quem_agiu)):
     """Reabre um agendamento encerrado como `erro`.
 
@@ -1054,6 +1086,7 @@ def reabrir(ag_id: int, pedido: ReabrirAgendamento, quem: str = Depends(quem_agi
     ag = obter_agendamento(ag_id)
     if not ag:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Agendamento {ag_id} não existe.")
+    _recusar_se_otrs_pausado(_empresa_do_agendamento(ag))
 
     quando = pedido.executar_em
     if quando is not None:
